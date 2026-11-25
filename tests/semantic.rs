@@ -6,7 +6,7 @@ use mochi::semantic::components::{self, tree_edit_distance};
 use mochi::semantic::emit::{self, EmitOptions};
 use mochi::semantic::ir::Doc;
 use mochi::semantic::js::{self, EffectFact, Ex, KeyRef, Lit, StateEffect};
-use mochi::semantic::patterns::{Primitive, StateModel, recognize};
+use mochi::semantic::patterns::{Primitive, RULES, StateModel, recognize};
 use std::path::Path;
 
 fn fixture(name: &str) -> String {
@@ -1720,7 +1720,9 @@ fn garden_and_microsoft_controls_are_recognized() {
 //
 // Byte goldens of today's TanStack output, under tests/golden/tanstack/. Nothing here skips: a
 // missing golden is a failure. `MOCHI_GOLDEN_WRITE=1 cargo test --test semantic golden` rewrites
-// them; commit the result only after reviewing its diff.
+// them; commit the result only after reviewing its diff. The assembled set holds the template's
+// `.gitignore`, which git applies there: `git status --ignored tests/golden` shows what a plain
+// `git add` leaves out.
 
 #[allow(
     dead_code,
@@ -1798,7 +1800,8 @@ fn golden(set: &str, files: &Files) {
 }
 
 /// A bridge shaped like the style translation: it answers for every element and takes over what
-/// the inline `style` attribute declares.
+/// the inline `style` attribute declares. Unlike `EveryElement` and its one class, the answer
+/// names the element and its captured classes, so a golden shows what the bridge was asked.
 struct Translated;
 impl emit::StyleBridge for Translated {
     fn class_name(&self, doc: &Doc, node: usize, original: &[String]) -> String {
@@ -2035,51 +2038,31 @@ fn golden_assembled_project_of_the_fixture_capture() {
 
 #[test]
 fn golden_sets_hold_every_emitter_both_effects_and_the_two_markup_rewrites() {
-    // `emit::patterns::supported` is private, so its list is repeated here and checked against
-    // what the emitter does: a listed primitive must be emitted, never skipped for want of an
-    // emitter, and nothing outside the list may be emitted. (A primitive that gains an emitter
-    // is only noticed once a case recognizes it; `controls.html` recognizes ten.)
-    const SUPPORTED: [Primitive; 8] = [
-        Primitive::Tabs,
-        Primitive::ToggleGroup,
-        Primitive::Toggle,
-        Primitive::Accordion,
-        Primitive::Collapsible,
-        Primitive::Dialog,
-        Primitive::Switch,
-        Primitive::NavigationMenu,
-    ];
+    // Every primitive a rule recognizes that has an emitter. One that no rule recognizes never
+    // reaches the emitter, so no golden of it can exist.
+    let supported: BTreeSet<Primitive> = RULES
+        .iter()
+        .map(|rule| rule.primitive)
+        .filter(|p| emit::supported(*p))
+        .collect();
+    // Emitted sources only: the reports and `emitted.json` describe a rewrite in prose.
     let text = |files: &Files| -> String {
         files
-            .values()
-            .map(|bytes| String::from_utf8_lossy(bytes))
+            .iter()
+            .filter(|(path, _)| path.starts_with("src/") || *path == "page.jsx")
+            .map(|(_, bytes)| String::from_utf8_lossy(bytes))
             .collect()
     };
     let mut emitted = BTreeSet::new();
     let mut captured = text(&golden_project());
     let mut translated = String::new();
-    for (case, a) in golden_cases() {
+    for (_, a) in golden_cases() {
         let (e, files) = golden_emit(&a, &emit::OriginalClasses);
-        for c in &e.components {
-            assert!(
-                SUPPORTED.contains(&c.primitive),
-                "{case} emits a {:?} composition: list it so that a golden of it is required",
-                c.primitive
-            );
-            emitted.insert(c.primitive);
-        }
-        for s in &e.skipped {
-            assert!(
-                !SUPPORTED.contains(&s.primitive) || !s.reason.starts_with("no composition"),
-                "{case}: {:?} has no emitter any more: {}",
-                s.primitive,
-                s.reason
-            );
-        }
+        emitted.extend(e.components.iter().map(|c| c.primitive));
         captured.push_str(&text(&files));
         translated.push_str(&text(&golden_emit(&a, &Translated).1));
     }
-    for p in SUPPORTED {
+    for p in supported {
         assert!(emitted.contains(&p), "no golden holds a {p:?} composition");
     }
     for (what, needle) in [
@@ -2135,12 +2118,21 @@ fn golden_coupling_counts_do_not_rise() {
         }
     }
     let ledger = Path::new(GOLDEN).join("coupling.json");
+    let mut committed: BTreeMap<String, usize> =
+        serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
     if golden_write() {
-        let json = serde_json::to_string_pretty(&counts).unwrap();
+        // Regeneration only lowers the ledger; a rise is a hand edit of coupling.json.
+        committed = committed
+            .into_iter()
+            .map(|(file, before)| {
+                let now = counts.get(&file).copied().unwrap_or(0);
+                (file, now.min(before))
+            })
+            .filter(|(_, count)| *count > 0)
+            .collect();
+        let json = serde_json::to_string_pretty(&committed).unwrap();
         std::fs::write(&ledger, json + "\n").unwrap();
     }
-    let committed: BTreeMap<String, usize> =
-        serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
     let risen: Vec<String> = counts
         .iter()
         .map(|(file, count)| (file, committed.get(file).copied().unwrap_or(0), count))
