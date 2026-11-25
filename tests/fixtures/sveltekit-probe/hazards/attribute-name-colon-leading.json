@@ -1,0 +1,60 @@
+{
+  "server": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 1,
+        "code": "attribute_illegal_colon",
+        "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+      },
+      {
+        "line": 1,
+        "code": "attribute_illegal_colon",
+        "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+      }
+    ]
+  },
+  "client": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 1,
+        "code": "attribute_illegal_colon",
+        "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+      },
+      {
+        "line": 1,
+        "code": "attribute_illegal_colon",
+        "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+      }
+    ]
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><div :class=\"cls\" :key=\"id\"></div><!--]-->"
+  },
+  "css": null,
+  "check": [
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 1,
+      "code": "attribute_illegal_colon",
+      "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 1,
+      "code": "attribute_illegal_colon",
+      "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 1,
+      "code": 2353,
+      "message": "Object literal may only specify known properties, and '\":class\"' does not exist in type 'HTMLProps<\"div\", HTMLAttributes<any>>'."
+    }
+  ]
+}

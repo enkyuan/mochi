@@ -1,0 +1,16 @@
+{
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><noscript><img src=\"/pixel.gif\" alt=\"\"/><p>enable js</p></noscript><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

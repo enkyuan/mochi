@@ -1,0 +1,16 @@
+{
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><!---->\n<p>foo<span> - bar</span></p>\n<p> lead <b> inner </b> trail </p>\n<div>\n  <span>a</span>\n  <span>b</span>\n</div><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

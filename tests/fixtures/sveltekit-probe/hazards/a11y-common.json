@@ -1,0 +1,601 @@
+{
+  "server": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 1,
+        "code": "a11y_missing_attribute",
+        "message": "`<img>` element should have an alt attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+      },
+      {
+        "line": 2,
+        "code": "a11y_img_redundant_alt",
+        "message": "Screenreaders already announce `<img>` elements as an image\nhttps://svelte.dev/e/a11y_img_redundant_alt"
+      },
+      {
+        "line": 3,
+        "code": "a11y_missing_attribute",
+        "message": "`<a>` element should have an href attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+      },
+      {
+        "line": 4,
+        "code": "a11y_invalid_attribute",
+        "message": "'#' is not a valid href attribute\nhttps://svelte.dev/e/a11y_invalid_attribute"
+      },
+      {
+        "line": 5,
+        "code": "a11y_invalid_attribute",
+        "message": "'javascript:void(0)' is not a valid href attribute\nhttps://svelte.dev/e/a11y_invalid_attribute"
+      },
+      {
+        "line": 6,
+        "code": "a11y_consider_explicit_label",
+        "message": "Buttons and links should either contain text or have an `aria-label`, `aria-labelledby` or `title` attribute\nhttps://svelte.dev/e/a11y_consider_explicit_label"
+      },
+      {
+        "line": 7,
+        "code": "a11y_missing_content",
+        "message": "`<h2>` element should contain text\nhttps://svelte.dev/e/a11y_missing_content"
+      },
+      {
+        "line": 8,
+        "code": "a11y_hidden",
+        "message": "`<h3>` element should not be hidden\nhttps://svelte.dev/e/a11y_hidden"
+      },
+      {
+        "line": 9,
+        "code": "a11y_consider_explicit_label",
+        "message": "Buttons and links should either contain text or have an `aria-label`, `aria-labelledby` or `title` attribute\nhttps://svelte.dev/e/a11y_consider_explicit_label"
+      },
+      {
+        "line": 10,
+        "code": "a11y_label_has_associated_control",
+        "message": "A form label must be associated with a control\nhttps://svelte.dev/e/a11y_label_has_associated_control"
+      },
+      {
+        "line": 11,
+        "code": "a11y_missing_attribute",
+        "message": "`<iframe>` element should have a title attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+      },
+      {
+        "line": 12,
+        "code": "a11y_media_has_caption",
+        "message": "`<video>` elements must have a `<track kind=\"captions\">`\nhttps://svelte.dev/e/a11y_media_has_caption"
+      },
+      {
+        "line": 13,
+        "code": "a11y_distracting_elements",
+        "message": "Avoid `<marquee>` elements\nhttps://svelte.dev/e/a11y_distracting_elements"
+      },
+      {
+        "line": 15,
+        "code": "a11y_unknown_aria_attribute",
+        "message": "Unknown aria attribute 'aria-foo'\nhttps://svelte.dev/e/a11y_unknown_aria_attribute"
+      },
+      {
+        "line": 16,
+        "code": "a11y_no_redundant_roles",
+        "message": "Redundant role 'navigation'\nhttps://svelte.dev/e/a11y_no_redundant_roles"
+      },
+      {
+        "line": 17,
+        "code": "a11y_unknown_role",
+        "message": "Unknown role 'notarole'\nhttps://svelte.dev/e/a11y_unknown_role"
+      },
+      {
+        "line": 18,
+        "code": "a11y_role_has_required_aria_props",
+        "message": "Elements with the ARIA role \"checkbox\" must have the following attributes defined: \"aria-checked\"\nhttps://svelte.dev/e/a11y_role_has_required_aria_props"
+      },
+      {
+        "line": 19,
+        "code": "a11y_no_noninteractive_tabindex",
+        "message": "noninteractive element cannot have nonnegative tabIndex value\nhttps://svelte.dev/e/a11y_no_noninteractive_tabindex"
+      },
+      {
+        "line": 20,
+        "code": "a11y_positive_tabindex",
+        "message": "Avoid tabindex values above zero\nhttps://svelte.dev/e/a11y_positive_tabindex"
+      },
+      {
+        "line": 20,
+        "code": "a11y_no_noninteractive_tabindex",
+        "message": "noninteractive element cannot have nonnegative tabIndex value\nhttps://svelte.dev/e/a11y_no_noninteractive_tabindex"
+      },
+      {
+        "line": 21,
+        "code": "a11y_role_has_required_aria_props",
+        "message": "Elements with the ARIA role \"heading\" must have the following attributes defined: \"aria-level\"\nhttps://svelte.dev/e/a11y_role_has_required_aria_props"
+      },
+      {
+        "line": 21,
+        "code": "a11y_no_interactive_element_to_noninteractive_role",
+        "message": "`<button>` cannot have role 'heading'\nhttps://svelte.dev/e/a11y_no_interactive_element_to_noninteractive_role"
+      },
+      {
+        "line": 22,
+        "code": "a11y_no_noninteractive_element_to_interactive_role",
+        "message": "Non-interactive element `<ul>` cannot have interactive role 'button'\nhttps://svelte.dev/e/a11y_no_noninteractive_element_to_interactive_role"
+      },
+      {
+        "line": 23,
+        "code": "a11y_accesskey",
+        "message": "Avoid using accesskey\nhttps://svelte.dev/e/a11y_accesskey"
+      },
+      {
+        "line": 24,
+        "code": "a11y_autocomplete_valid",
+        "message": "'nope' is an invalid value for 'autocomplete' on `<input type=\"text\">`\nhttps://svelte.dev/e/a11y_autocomplete_valid"
+      },
+      {
+        "line": 25,
+        "code": "a11y_incorrect_aria_attribute_type_boolean",
+        "message": "The value of 'aria-hidden' must be either 'true' or 'false'. It cannot be empty\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type_boolean"
+      },
+      {
+        "line": 26,
+        "code": "a11y_aria_activedescendant_has_tabindex",
+        "message": "An element with an aria-activedescendant attribute should have a tabindex value\nhttps://svelte.dev/e/a11y_aria_activedescendant_has_tabindex"
+      },
+      {
+        "line": 27,
+        "code": "a11y_misplaced_scope",
+        "message": "The scope attribute should only be used with `<th>` elements\nhttps://svelte.dev/e/a11y_misplaced_scope"
+      },
+      {
+        "line": 28,
+        "code": "a11y_figcaption_parent",
+        "message": "`<figcaption>` must be an immediate child of `<figure>`\nhttps://svelte.dev/e/a11y_figcaption_parent"
+      },
+      {
+        "line": 29,
+        "code": "a11y_missing_attribute",
+        "message": "`<area>` element should have an alt, aria-label or aria-labelledby attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+      },
+      {
+        "line": 30,
+        "code": "a11y_missing_attribute",
+        "message": "`<object>` element should have a title, aria-label or aria-labelledby attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+      },
+      {
+        "line": 31,
+        "code": "a11y_missing_attribute",
+        "message": "`<input type=\"image\">` element should have an alt, aria-label or aria-labelledby attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+      },
+      {
+        "line": 32,
+        "code": "a11y_misplaced_role",
+        "message": "`<meta>` should not have role attribute\nhttps://svelte.dev/e/a11y_misplaced_role"
+      }
+    ]
+  },
+  "client": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 1,
+        "code": "a11y_missing_attribute",
+        "message": "`<img>` element should have an alt attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+      },
+      {
+        "line": 2,
+        "code": "a11y_img_redundant_alt",
+        "message": "Screenreaders already announce `<img>` elements as an image\nhttps://svelte.dev/e/a11y_img_redundant_alt"
+      },
+      {
+        "line": 3,
+        "code": "a11y_missing_attribute",
+        "message": "`<a>` element should have an href attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+      },
+      {
+        "line": 4,
+        "code": "a11y_invalid_attribute",
+        "message": "'#' is not a valid href attribute\nhttps://svelte.dev/e/a11y_invalid_attribute"
+      },
+      {
+        "line": 5,
+        "code": "a11y_invalid_attribute",
+        "message": "'javascript:void(0)' is not a valid href attribute\nhttps://svelte.dev/e/a11y_invalid_attribute"
+      },
+      {
+        "line": 6,
+        "code": "a11y_consider_explicit_label",
+        "message": "Buttons and links should either contain text or have an `aria-label`, `aria-labelledby` or `title` attribute\nhttps://svelte.dev/e/a11y_consider_explicit_label"
+      },
+      {
+        "line": 7,
+        "code": "a11y_missing_content",
+        "message": "`<h2>` element should contain text\nhttps://svelte.dev/e/a11y_missing_content"
+      },
+      {
+        "line": 8,
+        "code": "a11y_hidden",
+        "message": "`<h3>` element should not be hidden\nhttps://svelte.dev/e/a11y_hidden"
+      },
+      {
+        "line": 9,
+        "code": "a11y_consider_explicit_label",
+        "message": "Buttons and links should either contain text or have an `aria-label`, `aria-labelledby` or `title` attribute\nhttps://svelte.dev/e/a11y_consider_explicit_label"
+      },
+      {
+        "line": 10,
+        "code": "a11y_label_has_associated_control",
+        "message": "A form label must be associated with a control\nhttps://svelte.dev/e/a11y_label_has_associated_control"
+      },
+      {
+        "line": 11,
+        "code": "a11y_missing_attribute",
+        "message": "`<iframe>` element should have a title attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+      },
+      {
+        "line": 12,
+        "code": "a11y_media_has_caption",
+        "message": "`<video>` elements must have a `<track kind=\"captions\">`\nhttps://svelte.dev/e/a11y_media_has_caption"
+      },
+      {
+        "line": 13,
+        "code": "a11y_distracting_elements",
+        "message": "Avoid `<marquee>` elements\nhttps://svelte.dev/e/a11y_distracting_elements"
+      },
+      {
+        "line": 15,
+        "code": "a11y_unknown_aria_attribute",
+        "message": "Unknown aria attribute 'aria-foo'\nhttps://svelte.dev/e/a11y_unknown_aria_attribute"
+      },
+      {
+        "line": 16,
+        "code": "a11y_no_redundant_roles",
+        "message": "Redundant role 'navigation'\nhttps://svelte.dev/e/a11y_no_redundant_roles"
+      },
+      {
+        "line": 17,
+        "code": "a11y_unknown_role",
+        "message": "Unknown role 'notarole'\nhttps://svelte.dev/e/a11y_unknown_role"
+      },
+      {
+        "line": 18,
+        "code": "a11y_role_has_required_aria_props",
+        "message": "Elements with the ARIA role \"checkbox\" must have the following attributes defined: \"aria-checked\"\nhttps://svelte.dev/e/a11y_role_has_required_aria_props"
+      },
+      {
+        "line": 19,
+        "code": "a11y_no_noninteractive_tabindex",
+        "message": "noninteractive element cannot have nonnegative tabIndex value\nhttps://svelte.dev/e/a11y_no_noninteractive_tabindex"
+      },
+      {
+        "line": 20,
+        "code": "a11y_positive_tabindex",
+        "message": "Avoid tabindex values above zero\nhttps://svelte.dev/e/a11y_positive_tabindex"
+      },
+      {
+        "line": 20,
+        "code": "a11y_no_noninteractive_tabindex",
+        "message": "noninteractive element cannot have nonnegative tabIndex value\nhttps://svelte.dev/e/a11y_no_noninteractive_tabindex"
+      },
+      {
+        "line": 21,
+        "code": "a11y_role_has_required_aria_props",
+        "message": "Elements with the ARIA role \"heading\" must have the following attributes defined: \"aria-level\"\nhttps://svelte.dev/e/a11y_role_has_required_aria_props"
+      },
+      {
+        "line": 21,
+        "code": "a11y_no_interactive_element_to_noninteractive_role",
+        "message": "`<button>` cannot have role 'heading'\nhttps://svelte.dev/e/a11y_no_interactive_element_to_noninteractive_role"
+      },
+      {
+        "line": 22,
+        "code": "a11y_no_noninteractive_element_to_interactive_role",
+        "message": "Non-interactive element `<ul>` cannot have interactive role 'button'\nhttps://svelte.dev/e/a11y_no_noninteractive_element_to_interactive_role"
+      },
+      {
+        "line": 23,
+        "code": "a11y_accesskey",
+        "message": "Avoid using accesskey\nhttps://svelte.dev/e/a11y_accesskey"
+      },
+      {
+        "line": 24,
+        "code": "a11y_autocomplete_valid",
+        "message": "'nope' is an invalid value for 'autocomplete' on `<input type=\"text\">`\nhttps://svelte.dev/e/a11y_autocomplete_valid"
+      },
+      {
+        "line": 25,
+        "code": "a11y_incorrect_aria_attribute_type_boolean",
+        "message": "The value of 'aria-hidden' must be either 'true' or 'false'. It cannot be empty\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type_boolean"
+      },
+      {
+        "line": 26,
+        "code": "a11y_aria_activedescendant_has_tabindex",
+        "message": "An element with an aria-activedescendant attribute should have a tabindex value\nhttps://svelte.dev/e/a11y_aria_activedescendant_has_tabindex"
+      },
+      {
+        "line": 27,
+        "code": "a11y_misplaced_scope",
+        "message": "The scope attribute should only be used with `<th>` elements\nhttps://svelte.dev/e/a11y_misplaced_scope"
+      },
+      {
+        "line": 28,
+        "code": "a11y_figcaption_parent",
+        "message": "`<figcaption>` must be an immediate child of `<figure>`\nhttps://svelte.dev/e/a11y_figcaption_parent"
+      },
+      {
+        "line": 29,
+        "code": "a11y_missing_attribute",
+        "message": "`<area>` element should have an alt, aria-label or aria-labelledby attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+      },
+      {
+        "line": 30,
+        "code": "a11y_missing_attribute",
+        "message": "`<object>` element should have a title, aria-label or aria-labelledby attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+      },
+      {
+        "line": 31,
+        "code": "a11y_missing_attribute",
+        "message": "`<input type=\"image\">` element should have an alt, aria-label or aria-labelledby attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+      },
+      {
+        "line": 32,
+        "code": "a11y_misplaced_role",
+        "message": "`<meta>` should not have role attribute\nhttps://svelte.dev/e/a11y_misplaced_role"
+      }
+    ]
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><img src=\"/a.png\"/> <img src=\"/b.png\" alt=\"image of a cat\"/> <a>no href</a> <a href=\"#\">hash href</a> <a href=\"javascript:void(0)\">script href</a> <a href=\"/empty\"></a> <h2></h2> <h3 aria-hidden=\"true\">hidden heading</h3> <button></button> <label>no control</label> <iframe src=\"/frame\"></iframe> <video src=\"/v.mp4\"></video> <marquee>moving</marquee> <div role=\"button\">static role</div> <div role=\"navigation\" aria-foo=\"x\">unknown aria</div> <nav role=\"navigation\">redundant role</nav> <div role=\"notarole\">unknown role</div> <div role=\"checkbox\">missing required aria props</div> <div tabindex=\"0\">focusable static</div> <div tabindex=\"3\">positive tabindex</div> <button role=\"heading\">interactive to non-interactive</button> <ul role=\"button\"><li>non-interactive to interactive</li></ul> <input accesskey=\"s\"/> <input autocomplete=\"nope\" type=\"text\"/> <div aria-hidden=\"yes\">bad aria type</div> <span aria-activedescendant=\"x\">active descendant</span> <table><tbody><tr><td scope=\"row\">scope on td</td></tr></tbody></table> <figcaption>outside figure</figcaption> <map name=\"m\"><area shape=\"rect\" coords=\"0,0,1,1\" href=\"/x\"/></map> <object data=\"/o.swf\"></object> <input type=\"image\" src=\"/i.png\"/> <meta role=\"banner\"/><!--]-->"
+  },
+  "css": null,
+  "check": [
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 1,
+      "code": "a11y_missing_attribute",
+      "message": "`<img>` element should have an alt attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 2,
+      "code": "a11y_img_redundant_alt",
+      "message": "Screenreaders already announce `<img>` elements as an image\nhttps://svelte.dev/e/a11y_img_redundant_alt"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 3,
+      "code": "a11y_missing_attribute",
+      "message": "`<a>` element should have an href attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 4,
+      "code": "a11y_invalid_attribute",
+      "message": "'#' is not a valid href attribute\nhttps://svelte.dev/e/a11y_invalid_attribute"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 5,
+      "code": "a11y_invalid_attribute",
+      "message": "'javascript:void(0)' is not a valid href attribute\nhttps://svelte.dev/e/a11y_invalid_attribute"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 6,
+      "code": "a11y_consider_explicit_label",
+      "message": "Buttons and links should either contain text or have an `aria-label`, `aria-labelledby` or `title` attribute\nhttps://svelte.dev/e/a11y_consider_explicit_label"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 7,
+      "code": "a11y_missing_content",
+      "message": "`<h2>` element should contain text\nhttps://svelte.dev/e/a11y_missing_content"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 8,
+      "code": "a11y_hidden",
+      "message": "`<h3>` element should not be hidden\nhttps://svelte.dev/e/a11y_hidden"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 9,
+      "code": "a11y_consider_explicit_label",
+      "message": "Buttons and links should either contain text or have an `aria-label`, `aria-labelledby` or `title` attribute\nhttps://svelte.dev/e/a11y_consider_explicit_label"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 10,
+      "code": "a11y_label_has_associated_control",
+      "message": "A form label must be associated with a control\nhttps://svelte.dev/e/a11y_label_has_associated_control"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 11,
+      "code": "a11y_missing_attribute",
+      "message": "`<iframe>` element should have a title attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 12,
+      "code": "a11y_media_has_caption",
+      "message": "`<video>` elements must have a `<track kind=\"captions\">`\nhttps://svelte.dev/e/a11y_media_has_caption"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 13,
+      "code": "a11y_distracting_elements",
+      "message": "Avoid `<marquee>` elements\nhttps://svelte.dev/e/a11y_distracting_elements"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 15,
+      "code": "a11y_unknown_aria_attribute",
+      "message": "Unknown aria attribute 'aria-foo'\nhttps://svelte.dev/e/a11y_unknown_aria_attribute"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 16,
+      "code": "a11y_no_redundant_roles",
+      "message": "Redundant role 'navigation'\nhttps://svelte.dev/e/a11y_no_redundant_roles"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 17,
+      "code": "a11y_unknown_role",
+      "message": "Unknown role 'notarole'\nhttps://svelte.dev/e/a11y_unknown_role"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 18,
+      "code": "a11y_role_has_required_aria_props",
+      "message": "Elements with the ARIA role \"checkbox\" must have the following attributes defined: \"aria-checked\"\nhttps://svelte.dev/e/a11y_role_has_required_aria_props"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 19,
+      "code": "a11y_no_noninteractive_tabindex",
+      "message": "noninteractive element cannot have nonnegative tabIndex value\nhttps://svelte.dev/e/a11y_no_noninteractive_tabindex"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 20,
+      "code": "a11y_positive_tabindex",
+      "message": "Avoid tabindex values above zero\nhttps://svelte.dev/e/a11y_positive_tabindex"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 20,
+      "code": "a11y_no_noninteractive_tabindex",
+      "message": "noninteractive element cannot have nonnegative tabIndex value\nhttps://svelte.dev/e/a11y_no_noninteractive_tabindex"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 21,
+      "code": "a11y_role_has_required_aria_props",
+      "message": "Elements with the ARIA role \"heading\" must have the following attributes defined: \"aria-level\"\nhttps://svelte.dev/e/a11y_role_has_required_aria_props"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 21,
+      "code": "a11y_no_interactive_element_to_noninteractive_role",
+      "message": "`<button>` cannot have role 'heading'\nhttps://svelte.dev/e/a11y_no_interactive_element_to_noninteractive_role"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 22,
+      "code": "a11y_no_noninteractive_element_to_interactive_role",
+      "message": "Non-interactive element `<ul>` cannot have interactive role 'button'\nhttps://svelte.dev/e/a11y_no_noninteractive_element_to_interactive_role"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 23,
+      "code": "a11y_accesskey",
+      "message": "Avoid using accesskey\nhttps://svelte.dev/e/a11y_accesskey"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 24,
+      "code": "a11y_autocomplete_valid",
+      "message": "'nope' is an invalid value for 'autocomplete' on `<input type=\"text\">`\nhttps://svelte.dev/e/a11y_autocomplete_valid"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 25,
+      "code": "a11y_incorrect_aria_attribute_type_boolean",
+      "message": "The value of 'aria-hidden' must be either 'true' or 'false'. It cannot be empty\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type_boolean"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 26,
+      "code": "a11y_aria_activedescendant_has_tabindex",
+      "message": "An element with an aria-activedescendant attribute should have a tabindex value\nhttps://svelte.dev/e/a11y_aria_activedescendant_has_tabindex"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 27,
+      "code": "a11y_misplaced_scope",
+      "message": "The scope attribute should only be used with `<th>` elements\nhttps://svelte.dev/e/a11y_misplaced_scope"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 28,
+      "code": "a11y_figcaption_parent",
+      "message": "`<figcaption>` must be an immediate child of `<figure>`\nhttps://svelte.dev/e/a11y_figcaption_parent"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 29,
+      "code": "a11y_missing_attribute",
+      "message": "`<area>` element should have an alt, aria-label or aria-labelledby attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 30,
+      "code": "a11y_missing_attribute",
+      "message": "`<object>` element should have a title, aria-label or aria-labelledby attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 31,
+      "code": "a11y_missing_attribute",
+      "message": "`<input type=\"image\">` element should have an alt, aria-label or aria-labelledby attribute\nhttps://svelte.dev/e/a11y_missing_attribute"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 32,
+      "code": "a11y_misplaced_role",
+      "message": "`<meta>` should not have role attribute\nhttps://svelte.dev/e/a11y_misplaced_role"
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 15,
+      "code": 2353,
+      "message": "Object literal may only specify known properties, and '\"aria-foo\"' does not exist in type 'HTMLProps<\"div\", HTMLAttributes<any>>'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 24,
+      "code": 2322,
+      "message": "Type '\"nope\"' is not assignable to type 'FullAutoFill | null | undefined'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 25,
+      "code": 2322,
+      "message": "Type '\"yes\"' is not assignable to type 'Booleanish | null | undefined'."
+    }
+  ]
+}

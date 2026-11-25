@@ -1,0 +1,1 @@
+<svelte:head><title>T &amp; U</title><meta name="description" content="d &amp; e" /><meta name="viewport" content="width=device-width, initial-scale=1" /><link rel="canonical" href="https://example.com/" /><base href="/" /></svelte:head>

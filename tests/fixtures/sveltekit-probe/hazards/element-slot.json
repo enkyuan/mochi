@@ -1,0 +1,52 @@
+{
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><my-card><template shadowrootmode=\"open\"><slot name=\"title\"></slot><slot></slot></template><span slot=\"title\">t</span></my-card><!--]-->"
+  },
+  "css": null,
+  "check": [
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 1,
+      "code": 1005,
+      "message": "',' expected."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 1,
+      "code": 1135,
+      "message": "Argument expression expected."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 1,
+      "code": 1128,
+      "message": "Declaration or statement expected."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 1,
+      "code": 2304,
+      "message": "Cannot find name '__sveltets_createSlot'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 1,
+      "code": 2304,
+      "message": "Cannot find name '__sveltets_createSlot'."
+    }
+  ]
+}

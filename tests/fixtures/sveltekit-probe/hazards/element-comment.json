@@ -1,0 +1,16 @@
+{
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><p>ab</p><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

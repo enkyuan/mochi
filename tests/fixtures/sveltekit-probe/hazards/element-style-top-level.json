@@ -1,0 +1,53 @@
+{
+  "server": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 1,
+        "code": "css_unused_selector",
+        "message": "Unused CSS selector \".unused\"\nhttps://svelte.dev/e/css_unused_selector"
+      },
+      {
+        "line": 1,
+        "code": "css_unused_selector",
+        "message": "Unused CSS selector \"body\"\nhttps://svelte.dev/e/css_unused_selector"
+      }
+    ]
+  },
+  "client": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 1,
+        "code": "css_unused_selector",
+        "message": "Unused CSS selector \".unused\"\nhttps://svelte.dev/e/css_unused_selector"
+      },
+      {
+        "line": 1,
+        "code": "css_unused_selector",
+        "message": "Unused CSS selector \"body\"\nhttps://svelte.dev/e/css_unused_selector"
+      }
+    ]
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><p class=\"a svelte-1ytlhhj\">x</p><!--]-->"
+  },
+  "css": ".a.svelte-1ytlhhj { color: red } /* (unused) .unused { color: blue }*/ /* (unused) body { margin: 0 }*/",
+  "check": [
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 1,
+      "code": "css_unused_selector",
+      "message": "Unused CSS selector \".unused\"\nhttps://svelte.dev/e/css_unused_selector"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 1,
+      "code": "css_unused_selector",
+      "message": "Unused CSS selector \"body\"\nhttps://svelte.dev/e/css_unused_selector"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><svg viewBox=\"0 0 10 10\" preserveAspectRatio=\"xMidYMid meet\" xmlns=\"http://www.w3.org/2000/svg\"><defs><linearGradient id=\"g\" gradientUnits=\"userSpaceOnUse\" gradientTransform=\"rotate(45)\"><stop offset=\"0\" stop-color=\"red\"></stop></linearGradient><clipPath id=\"c\" clipPathUnits=\"objectBoundingBox\"><rect width=\"1\" height=\"1\"></rect></clipPath><filter id=\"f\"><feGaussianBlur stdDeviation=\"2\"></feGaussianBlur></filter></defs><foreignObject width=\"10\" height=\"10\"><div xmlns=\"http://www.w3.org/1999/xhtml\">html</div></foreignObject><text><textPath href=\"#p\" startOffset=\"50%\">t</textPath></text></svg><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

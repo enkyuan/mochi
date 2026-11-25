@@ -1,0 +1,85 @@
+{
+  "server": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 3,
+        "code": "a11y_unknown_aria_attribute",
+        "message": "Unknown aria attribute 'aria-foo'\nhttps://svelte.dev/e/a11y_unknown_aria_attribute"
+      }
+    ]
+  },
+  "client": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 3,
+        "code": "a11y_unknown_aria_attribute",
+        "message": "Unknown aria attribute 'aria-foo'\nhttps://svelte.dev/e/a11y_unknown_aria_attribute"
+      }
+    ]
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><div foo=\"bar\"></div> <div data-x=\"1\"></div> <div aria-foo=\"x\"></div> <div x-data=\"dropdown\"></div> <div v-cloak=\"\"></div> <div _ngcontent-ng-c123=\"\"></div> <div ng-reflect-router-link=\"/x\"></div> <div itemprop=\"name\"></div> <div nonce=\"abc\"></div> <div popover=\"auto\"></div> <div inert=\"\"></div><!--]-->"
+  },
+  "css": null,
+  "check": [
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 3,
+      "code": "a11y_unknown_aria_attribute",
+      "message": "Unknown aria attribute 'aria-foo'\nhttps://svelte.dev/e/a11y_unknown_aria_attribute"
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 1,
+      "code": 2353,
+      "message": "Object literal may only specify known properties, and '\"foo\"' does not exist in type 'HTMLProps<\"div\", HTMLAttributes<any>>'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 3,
+      "code": 2353,
+      "message": "Object literal may only specify known properties, and '\"aria-foo\"' does not exist in type 'HTMLProps<\"div\", HTMLAttributes<any>>'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 4,
+      "code": 2353,
+      "message": "Object literal may only specify known properties, and '\"x-data\"' does not exist in type 'HTMLProps<\"div\", HTMLAttributes<any>>'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 5,
+      "code": 2353,
+      "message": "Object literal may only specify known properties, and '\"v-cloak\"' does not exist in type 'HTMLProps<\"div\", HTMLAttributes<any>>'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 6,
+      "code": 2353,
+      "message": "Object literal may only specify known properties, and '\"_ngcontent-ng-c123\"' does not exist in type 'HTMLProps<\"div\", HTMLAttributes<any>>'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 7,
+      "code": 2353,
+      "message": "Object literal may only specify known properties, and '\"ng-reflect-router-link\"' does not exist in type 'HTMLProps<\"div\", HTMLAttributes<any>>'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 9,
+      "code": 2353,
+      "message": "Object literal may only specify known properties, and '\"nonce\"' does not exist in type 'HTMLProps<\"div\", HTMLAttributes<any>>'."
+    }
+  ]
+}

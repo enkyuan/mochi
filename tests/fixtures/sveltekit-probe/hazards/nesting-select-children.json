@@ -1,0 +1,16 @@
+{
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><select><div>x</div><hr/><optgroup label=\"g\"><option>a</option></optgroup><!></select><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

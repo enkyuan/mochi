@@ -1,0 +1,16 @@
+{
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "<!--zrj0zl--><style>.a { color: red } .unused { color: blue }</style><!---->",
+    "body": "<!--[--><p class=\"a\">x</p><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

@@ -1,0 +1,16 @@
+{
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><div data-state=\"{&quot;open&quot;:true,&quot;items&quot;:[1,2]}\" title=\"Use {name} here\"></div><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

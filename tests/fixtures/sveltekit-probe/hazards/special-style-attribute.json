@@ -1,0 +1,16 @@
+{
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><div style=\"color: red; --gap: 4px; background: url('/a.png')\">x</div> <div style=\"\">y</div><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

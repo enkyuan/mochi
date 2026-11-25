@@ -1,0 +1,36 @@
+{
+  "server": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 1,
+        "code": "a11y_consider_explicit_label",
+        "message": "Buttons and links should either contain text or have an `aria-label`, `aria-labelledby` or `title` attribute\nhttps://svelte.dev/e/a11y_consider_explicit_label"
+      }
+    ]
+  },
+  "client": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 1,
+        "code": "a11y_consider_explicit_label",
+        "message": "Buttons and links should either contain text or have an `aria-label`, `aria-labelledby` or `title` attribute\nhttps://svelte.dev/e/a11y_consider_explicit_label"
+      }
+    ]
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><svg viewBox=\"0 0 1 1\"><title>Logo</title><desc>description</desc><a href=\"/x\"><path d=\"M0 0h1v1z\"></path></a><style>.a { fill: red }</style></svg><!--]-->"
+  },
+  "css": null,
+  "check": [
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 1,
+      "code": "a11y_consider_explicit_label",
+      "message": "Buttons and links should either contain text or have an `aria-label`, `aria-labelledby` or `title` attribute\nhttps://svelte.dev/e/a11y_consider_explicit_label"
+    }
+  ]
+}

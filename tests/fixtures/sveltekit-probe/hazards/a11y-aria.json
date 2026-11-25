@@ -1,0 +1,258 @@
+{
+  "server": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 1,
+        "code": "a11y_aria_attributes",
+        "message": "`<meta>` should not have aria-* attributes\nhttps://svelte.dev/e/a11y_aria_attributes"
+      },
+      {
+        "line": 2,
+        "code": "a11y_figcaption_index",
+        "message": "`<figcaption>` must be first or last child of `<figure>`\nhttps://svelte.dev/e/a11y_figcaption_index"
+      },
+      {
+        "line": 3,
+        "code": "a11y_incorrect_aria_attribute_type",
+        "message": "The value of 'aria-valuenow' must be a number\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type"
+      },
+      {
+        "line": 4,
+        "code": "a11y_incorrect_aria_attribute_type_integer",
+        "message": "The value of 'aria-level' must be an integer\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type_integer"
+      },
+      {
+        "line": 5,
+        "code": "a11y_incorrect_aria_attribute_type",
+        "message": "The value of 'aria-errormessage' must be a non-empty string\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type"
+      },
+      {
+        "line": 6,
+        "code": "a11y_incorrect_aria_attribute_type_idlist",
+        "message": "The value of 'aria-labelledby' must be a space-separated list of strings that represent DOM element IDs\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type_idlist"
+      },
+      {
+        "line": 7,
+        "code": "a11y_incorrect_aria_attribute_type_token",
+        "message": "The value of 'aria-sort' must be exactly one of \"ascending\", \"descending\", \"none\" or \"other\"\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type_token"
+      },
+      {
+        "line": 8,
+        "code": "a11y_incorrect_aria_attribute_type_tokenlist",
+        "message": "The value of 'aria-relevant' must be a space-separated list of one or more of \"additions\", \"all\", \"removals\" or \"text\"\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type_tokenlist"
+      },
+      {
+        "line": 9,
+        "code": "a11y_incorrect_aria_attribute_type_tristate",
+        "message": "The value of 'aria-checked' must be exactly one of true, false, or mixed\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type_tristate"
+      },
+      {
+        "line": 10,
+        "code": "a11y_no_abstract_role",
+        "message": "Abstract role 'widget' is forbidden\nhttps://svelte.dev/e/a11y_no_abstract_role"
+      },
+      {
+        "line": 11,
+        "code": "a11y_role_supports_aria_props",
+        "message": "The attribute 'aria-checked' is not supported by the role 'link'\nhttps://svelte.dev/e/a11y_role_supports_aria_props"
+      },
+      {
+        "line": 12,
+        "code": "a11y_role_supports_aria_props_implicit",
+        "message": "The attribute 'aria-checked' is not supported by the role 'link'. This role is implicit on the element `<a>`\nhttps://svelte.dev/e/a11y_role_supports_aria_props_implicit"
+      }
+    ]
+  },
+  "client": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 1,
+        "code": "a11y_aria_attributes",
+        "message": "`<meta>` should not have aria-* attributes\nhttps://svelte.dev/e/a11y_aria_attributes"
+      },
+      {
+        "line": 2,
+        "code": "a11y_figcaption_index",
+        "message": "`<figcaption>` must be first or last child of `<figure>`\nhttps://svelte.dev/e/a11y_figcaption_index"
+      },
+      {
+        "line": 3,
+        "code": "a11y_incorrect_aria_attribute_type",
+        "message": "The value of 'aria-valuenow' must be a number\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type"
+      },
+      {
+        "line": 4,
+        "code": "a11y_incorrect_aria_attribute_type_integer",
+        "message": "The value of 'aria-level' must be an integer\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type_integer"
+      },
+      {
+        "line": 5,
+        "code": "a11y_incorrect_aria_attribute_type",
+        "message": "The value of 'aria-errormessage' must be a non-empty string\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type"
+      },
+      {
+        "line": 6,
+        "code": "a11y_incorrect_aria_attribute_type_idlist",
+        "message": "The value of 'aria-labelledby' must be a space-separated list of strings that represent DOM element IDs\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type_idlist"
+      },
+      {
+        "line": 7,
+        "code": "a11y_incorrect_aria_attribute_type_token",
+        "message": "The value of 'aria-sort' must be exactly one of \"ascending\", \"descending\", \"none\" or \"other\"\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type_token"
+      },
+      {
+        "line": 8,
+        "code": "a11y_incorrect_aria_attribute_type_tokenlist",
+        "message": "The value of 'aria-relevant' must be a space-separated list of one or more of \"additions\", \"all\", \"removals\" or \"text\"\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type_tokenlist"
+      },
+      {
+        "line": 9,
+        "code": "a11y_incorrect_aria_attribute_type_tristate",
+        "message": "The value of 'aria-checked' must be exactly one of true, false, or mixed\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type_tristate"
+      },
+      {
+        "line": 10,
+        "code": "a11y_no_abstract_role",
+        "message": "Abstract role 'widget' is forbidden\nhttps://svelte.dev/e/a11y_no_abstract_role"
+      },
+      {
+        "line": 11,
+        "code": "a11y_role_supports_aria_props",
+        "message": "The attribute 'aria-checked' is not supported by the role 'link'\nhttps://svelte.dev/e/a11y_role_supports_aria_props"
+      },
+      {
+        "line": 12,
+        "code": "a11y_role_supports_aria_props_implicit",
+        "message": "The attribute 'aria-checked' is not supported by the role 'link'. This role is implicit on the element `<a>`\nhttps://svelte.dev/e/a11y_role_supports_aria_props_implicit"
+      }
+    ]
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><meta aria-hidden=\"true\"/> <figure><img src=\"/a.png\" alt=\"\"/><figcaption>middle caption</figcaption><p>after</p></figure> <div aria-valuenow=\"abc\">number</div> <div aria-level=\"x\">integer</div> <div aria-errormessage=\"\">id</div> <div aria-labelledby=\"\">id list</div> <div aria-sort=\"sideways\">token</div> <div aria-relevant=\"bogus\">token list</div> <div aria-checked=\"maybe\">tristate</div> <div role=\"widget\">abstract role</div> <div role=\"link\" tabindex=\"0\" aria-checked=\"true\">unsupported on an explicit role</div> <a href=\"/x\" aria-checked=\"true\">unsupported on an implicit role</a><!--]-->"
+  },
+  "css": null,
+  "check": [
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 1,
+      "code": "a11y_aria_attributes",
+      "message": "`<meta>` should not have aria-* attributes\nhttps://svelte.dev/e/a11y_aria_attributes"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 2,
+      "code": "a11y_figcaption_index",
+      "message": "`<figcaption>` must be first or last child of `<figure>`\nhttps://svelte.dev/e/a11y_figcaption_index"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 3,
+      "code": "a11y_incorrect_aria_attribute_type",
+      "message": "The value of 'aria-valuenow' must be a number\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 4,
+      "code": "a11y_incorrect_aria_attribute_type_integer",
+      "message": "The value of 'aria-level' must be an integer\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type_integer"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 5,
+      "code": "a11y_incorrect_aria_attribute_type",
+      "message": "The value of 'aria-errormessage' must be a non-empty string\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 6,
+      "code": "a11y_incorrect_aria_attribute_type_idlist",
+      "message": "The value of 'aria-labelledby' must be a space-separated list of strings that represent DOM element IDs\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type_idlist"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 7,
+      "code": "a11y_incorrect_aria_attribute_type_token",
+      "message": "The value of 'aria-sort' must be exactly one of \"ascending\", \"descending\", \"none\" or \"other\"\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type_token"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 8,
+      "code": "a11y_incorrect_aria_attribute_type_tokenlist",
+      "message": "The value of 'aria-relevant' must be a space-separated list of one or more of \"additions\", \"all\", \"removals\" or \"text\"\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type_tokenlist"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 9,
+      "code": "a11y_incorrect_aria_attribute_type_tristate",
+      "message": "The value of 'aria-checked' must be exactly one of true, false, or mixed\nhttps://svelte.dev/e/a11y_incorrect_aria_attribute_type_tristate"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 10,
+      "code": "a11y_no_abstract_role",
+      "message": "Abstract role 'widget' is forbidden\nhttps://svelte.dev/e/a11y_no_abstract_role"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 11,
+      "code": "a11y_role_supports_aria_props",
+      "message": "The attribute 'aria-checked' is not supported by the role 'link'\nhttps://svelte.dev/e/a11y_role_supports_aria_props"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 12,
+      "code": "a11y_role_supports_aria_props_implicit",
+      "message": "The attribute 'aria-checked' is not supported by the role 'link'. This role is implicit on the element `<a>`\nhttps://svelte.dev/e/a11y_role_supports_aria_props_implicit"
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 3,
+      "code": 2322,
+      "message": "Type 'string' is not assignable to type 'number'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 4,
+      "code": 2322,
+      "message": "Type 'string' is not assignable to type 'number'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 7,
+      "code": 2322,
+      "message": "Type '\"sideways\"' is not assignable to type '\"none\" | \"ascending\" | \"descending\" | \"other\" | null | undefined'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 8,
+      "code": 2322,
+      "message": "Type '\"bogus\"' is not assignable to type '\"text\" | \"additions\" | \"additions removals\" | \"additions text\" | \"all\" | \"removals\" | \"removals additions\" | \"removals text\" | \"text additions\" | \"text removals\" | null | undefined'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 9,
+      "code": 2322,
+      "message": "Type '\"maybe\"' is not assignable to type 'boolean | \"true\" | \"false\" | \"mixed\" | null | undefined'."
+    }
+  ]
+}

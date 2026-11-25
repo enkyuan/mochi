@@ -1,0 +1,104 @@
+{
+  "server": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 1,
+        "code": "element_invalid_self_closing_tag",
+        "message": "Self-closing HTML tags for non-void elements are ambiguous — use `<div ...></div>` rather than `<div ... />`\nhttps://svelte.dev/e/element_invalid_self_closing_tag"
+      },
+      {
+        "line": 1,
+        "code": "element_invalid_self_closing_tag",
+        "message": "Self-closing HTML tags for non-void elements are ambiguous — use `<span ...></span>` rather than `<span ... />`\nhttps://svelte.dev/e/element_invalid_self_closing_tag"
+      },
+      {
+        "line": 1,
+        "code": "element_invalid_self_closing_tag",
+        "message": "Self-closing HTML tags for non-void elements are ambiguous — use `<textarea ...></textarea>` rather than `<textarea ... />`\nhttps://svelte.dev/e/element_invalid_self_closing_tag"
+      },
+      {
+        "line": 1,
+        "code": "element_invalid_self_closing_tag",
+        "message": "Self-closing HTML tags for non-void elements are ambiguous — use `<iframe ...></iframe>` rather than `<iframe ... />`\nhttps://svelte.dev/e/element_invalid_self_closing_tag"
+      },
+      {
+        "line": 1,
+        "code": "element_invalid_self_closing_tag",
+        "message": "Self-closing HTML tags for non-void elements are ambiguous — use `<my-el ...></my-el>` rather than `<my-el ... />`\nhttps://svelte.dev/e/element_invalid_self_closing_tag"
+      }
+    ]
+  },
+  "client": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 1,
+        "code": "element_invalid_self_closing_tag",
+        "message": "Self-closing HTML tags for non-void elements are ambiguous — use `<div ...></div>` rather than `<div ... />`\nhttps://svelte.dev/e/element_invalid_self_closing_tag"
+      },
+      {
+        "line": 1,
+        "code": "element_invalid_self_closing_tag",
+        "message": "Self-closing HTML tags for non-void elements are ambiguous — use `<span ...></span>` rather than `<span ... />`\nhttps://svelte.dev/e/element_invalid_self_closing_tag"
+      },
+      {
+        "line": 1,
+        "code": "element_invalid_self_closing_tag",
+        "message": "Self-closing HTML tags for non-void elements are ambiguous — use `<textarea ...></textarea>` rather than `<textarea ... />`\nhttps://svelte.dev/e/element_invalid_self_closing_tag"
+      },
+      {
+        "line": 1,
+        "code": "element_invalid_self_closing_tag",
+        "message": "Self-closing HTML tags for non-void elements are ambiguous — use `<iframe ...></iframe>` rather than `<iframe ... />`\nhttps://svelte.dev/e/element_invalid_self_closing_tag"
+      },
+      {
+        "line": 1,
+        "code": "element_invalid_self_closing_tag",
+        "message": "Self-closing HTML tags for non-void elements are ambiguous — use `<my-el ...></my-el>` rather than `<my-el ... />`\nhttps://svelte.dev/e/element_invalid_self_closing_tag"
+      }
+    ]
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><div></div><span></span><textarea></textarea><iframe src=\"about:blank\" title=\"t\"></iframe><my-el></my-el><svg viewBox=\"0 0 1 1\"><path d=\"M0 0\"></path><g></g></svg><br/><img src=\"/a.png\" alt=\"\"/><!--]-->"
+  },
+  "css": null,
+  "check": [
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 1,
+      "code": "element_invalid_self_closing_tag",
+      "message": "Self-closing HTML tags for non-void elements are ambiguous — use `<div ...></div>` rather than `<div ... />`\nhttps://svelte.dev/e/element_invalid_self_closing_tag"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 1,
+      "code": "element_invalid_self_closing_tag",
+      "message": "Self-closing HTML tags for non-void elements are ambiguous — use `<span ...></span>` rather than `<span ... />`\nhttps://svelte.dev/e/element_invalid_self_closing_tag"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 1,
+      "code": "element_invalid_self_closing_tag",
+      "message": "Self-closing HTML tags for non-void elements are ambiguous — use `<textarea ...></textarea>` rather than `<textarea ... />`\nhttps://svelte.dev/e/element_invalid_self_closing_tag"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 1,
+      "code": "element_invalid_self_closing_tag",
+      "message": "Self-closing HTML tags for non-void elements are ambiguous — use `<iframe ...></iframe>` rather than `<iframe ... />`\nhttps://svelte.dev/e/element_invalid_self_closing_tag"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 1,
+      "code": "element_invalid_self_closing_tag",
+      "message": "Self-closing HTML tags for non-void elements are ambiguous — use `<my-el ...></my-el>` rather than `<my-el ... />`\nhttps://svelte.dev/e/element_invalid_self_closing_tag"
+    }
+  ]
+}

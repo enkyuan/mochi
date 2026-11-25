@@ -1,0 +1,16 @@
+{
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><textarea>\n  first\n  second </textarea><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

@@ -1,0 +1,16 @@
+{
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><div title=\"Use 2 here\" data-tpl=\"$6\"></div><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

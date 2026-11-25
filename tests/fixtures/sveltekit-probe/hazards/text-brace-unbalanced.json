@@ -1,0 +1,36 @@
+{
+  "server": {
+    "error": {
+      "line": 1,
+      "code": "js_parse_error",
+      "message": "Unterminated regular expression\nhttps://svelte.dev/e/js_parse_error"
+    },
+    "warnings": []
+  },
+  "client": {
+    "error": {
+      "line": 1,
+      "code": "js_parse_error",
+      "message": "Unterminated regular expression\nhttps://svelte.dev/e/js_parse_error"
+    },
+    "warnings": []
+  },
+  "render": null,
+  "css": null,
+  "check": [
+    {
+      "type": "ERROR",
+      "source": "svelte",
+      "line": 1,
+      "code": "js_parse_error",
+      "message": "Unterminated regular expression\nhttps://svelte.dev/e/js_parse_error"
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 1,
+      "code": -1,
+      "message": "Unterminated regular expression\nhttps://svelte.dev/e/js_parse_error"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><div xml:lang=\"en\" aria-hidden=\"yes\" hidden=\"until-found\" foo=\"bar\">x</div> <input type=\"checkbox\" checked=\"\"/><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

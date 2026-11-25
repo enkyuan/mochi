@@ -1,0 +1,16 @@
+{
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "<!--dj8qv7--><script type=\"application/ld+json\">{\"@context\":\"https://schema.org\"}</script><script src=\"/a.js\" async=\"\"></script><!---->",
+    "body": "<!--[--><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

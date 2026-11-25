@@ -1,0 +1,16 @@
+{
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><p>&amp; &lt; > \" ' © a b ¬anentity; AT&amp;T &amp;lt; 😀 &lt;b></p><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

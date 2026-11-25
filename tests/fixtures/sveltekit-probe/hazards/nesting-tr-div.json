@@ -1,0 +1,29 @@
+{
+  "server": {
+    "error": {
+      "line": 1,
+      "code": "node_invalid_placement",
+      "message": "`<tr>` must be the child of a `<thead>`, `<tbody>`, or `<tfoot>`, not a `<div>`. The browser will 'repair' the HTML (by moving, removing, or inserting elements) which breaks Svelte's assumptions about the structure of your components.\nhttps://svelte.dev/e/node_invalid_placement"
+    },
+    "warnings": []
+  },
+  "client": {
+    "error": {
+      "line": 1,
+      "code": "node_invalid_placement",
+      "message": "`<tr>` must be the child of a `<thead>`, `<tbody>`, or `<tfoot>`, not a `<div>`. The browser will 'repair' the HTML (by moving, removing, or inserting elements) which breaks Svelte's assumptions about the structure of your components.\nhttps://svelte.dev/e/node_invalid_placement"
+    },
+    "warnings": []
+  },
+  "render": null,
+  "css": null,
+  "check": [
+    {
+      "type": "ERROR",
+      "source": "svelte",
+      "line": 1,
+      "code": "node_invalid_placement",
+      "message": "`<tr>` must be the child of a `<thead>`, `<tbody>`, or `<tfoot>`, not a `<div>`. The browser will 'repair' the HTML (by moving, removing, or inserting elements) which breaks Svelte's assumptions about the structure of your components.\nhttps://svelte.dev/e/node_invalid_placement"
+    }
+  ]
+}

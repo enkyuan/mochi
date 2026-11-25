@@ -1,0 +1,36 @@
+{
+  "server": {
+    "error": {
+      "line": 1,
+      "code": "void_element_invalid_content",
+      "message": "Void elements cannot have children or closing tags\nhttps://svelte.dev/e/void_element_invalid_content"
+    },
+    "warnings": []
+  },
+  "client": {
+    "error": {
+      "line": 1,
+      "code": "void_element_invalid_content",
+      "message": "Void elements cannot have children or closing tags\nhttps://svelte.dev/e/void_element_invalid_content"
+    },
+    "warnings": []
+  },
+  "render": null,
+  "css": null,
+  "check": [
+    {
+      "type": "ERROR",
+      "source": "svelte",
+      "line": 1,
+      "code": "void_element_invalid_content",
+      "message": "Void elements cannot have children or closing tags\nhttps://svelte.dev/e/void_element_invalid_content"
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 1,
+      "code": -1,
+      "message": "Void elements cannot have children or closing tags\nhttps://svelte.dev/e/void_element_invalid_content"
+    }
+  ]
+}

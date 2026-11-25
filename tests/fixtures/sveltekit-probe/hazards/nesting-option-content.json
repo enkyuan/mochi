@@ -1,0 +1,16 @@
+{
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><select><option value=\"a\"><b>bold</b> <img src=\"/a.png\" alt=\"\"/> text<!></option></select><!--]-->"
+  },
+  "css": null,
+  "check": []
+}
