@@ -1,0 +1,473 @@
+{
+  "schema_version": 1,
+  "capture": "<capture>",
+  "viewport_policy": "widest captured viewport per route",
+  "routes": [
+    {
+      "plan": {
+        "path": "/",
+        "file": "index",
+        "id": "/",
+        "ns": "home",
+        "component": "HomePage",
+        "url": "https://example.test/",
+        "evidence": "reconstruction/pages/0-0.json",
+        "title": "Fixture home"
+      },
+      "semantic": {
+        "url": "https://example.test/",
+        "viewport": [
+          200,
+          200
+        ],
+        "controls": 7,
+        "recognized_controls": 6,
+        "native_links": 1,
+        "unrecognized_controls": 0,
+        "by_primitive": {
+          "dialog": 1,
+          "navigation-menu": 2,
+          "tabs": 3
+        },
+        "non_button_primitive_controls": 6,
+        "patterns": 3,
+        "js_files_loaded": 3,
+        "js_files_with_parse_errors": [],
+        "js_files_skipped": [
+          [
+            "app.js",
+            "listed as a resource but not present under site/"
+          ]
+        ],
+        "group_components": 0,
+        "near_duplicate_pairs": 0,
+        "near_duplicate_search_truncated": false,
+        "ambiguous_script_links": 0,
+        "repeated_groups": 0,
+        "extractable_groups": 0,
+        "emitted_components": 3,
+        "skipped_patterns": 0
+      },
+      "components": [
+        "src/components/home/nav-sheet.tsx",
+        "src/components/home/latest-models-tabs.tsx",
+        "src/components/home/links-navigation-menu.tsx"
+      ],
+      "repeated_components": [],
+      "placed_in_page": [
+        "LatestModelsTabs",
+        "LinksNavigationMenu",
+        "NavSheet"
+      ],
+      "head_skipped": [],
+      "html_body_attributes_dropped": []
+    },
+    {
+      "plan": {
+        "path": "/models",
+        "file": "models",
+        "id": "/models",
+        "ns": "models",
+        "component": "ModelsPage",
+        "url": "https://example.test/models/",
+        "evidence": "reconstruction/pages/1-0.json",
+        "title": "Models"
+      },
+      "semantic": {
+        "url": "https://example.test/models/",
+        "viewport": [
+          200,
+          200
+        ],
+        "controls": 24,
+        "recognized_controls": 22,
+        "native_links": 1,
+        "unrecognized_controls": 1,
+        "by_primitive": {
+          "accordion": 3,
+          "button": 1,
+          "checkbox": 1,
+          "combobox": 3,
+          "field": 2,
+          "menu": 3,
+          "radio-group": 2,
+          "select": 3,
+          "switch": 1,
+          "toggle-group": 2,
+          "tooltip": 1
+        },
+        "non_button_primitive_controls": 21,
+        "patterns": 12,
+        "js_files_loaded": 2,
+        "js_files_with_parse_errors": [],
+        "js_files_skipped": [
+          [
+            "app.js",
+            "listed as a resource but not present under site/"
+          ]
+        ],
+        "group_components": 0,
+        "near_duplicate_pairs": 0,
+        "near_duplicate_search_truncated": false,
+        "ambiguous_script_links": 0,
+        "repeated_groups": 1,
+        "extractable_groups": 0,
+        "emitted_components": 3,
+        "skipped_patterns": 9
+      },
+      "components": [
+        "src/components/models/dark-mode-switch.tsx",
+        "src/components/models/view-toggle-group.tsx",
+        "src/components/models/faq-accordion.tsx"
+      ],
+      "repeated_components": [],
+      "placed_in_page": [
+        "DarkModeSwitch",
+        "FaqAccordion",
+        "ViewToggleGroup"
+      ],
+      "head_skipped": [],
+      "html_body_attributes_dropped": []
+    },
+    {
+      "plan": {
+        "path": "/models/x",
+        "file": "models_.x",
+        "id": "/models_/x",
+        "ns": "models-x",
+        "component": "ModelsXPage",
+        "url": "https://example.test/models/x",
+        "evidence": "reconstruction/pages/2-0.json",
+        "title": "Model X"
+      },
+      "semantic": {
+        "url": "https://example.test/models/x",
+        "viewport": [
+          200,
+          200
+        ],
+        "controls": 5,
+        "recognized_controls": 2,
+        "native_links": 3,
+        "unrecognized_controls": 0,
+        "by_primitive": {
+          "collapsible": 1,
+          "toggle": 1
+        },
+        "non_button_primitive_controls": 2,
+        "patterns": 2,
+        "js_files_loaded": 1,
+        "js_files_with_parse_errors": [],
+        "js_files_skipped": [
+          [
+            "app.js",
+            "listed as a resource but not present under site/"
+          ]
+        ],
+        "group_components": 1,
+        "near_duplicate_pairs": 0,
+        "near_duplicate_search_truncated": false,
+        "ambiguous_script_links": 0,
+        "repeated_groups": 1,
+        "extractable_groups": 1,
+        "emitted_components": 3,
+        "skipped_patterns": 0
+      },
+      "components": [
+        "src/components/models-x/sound-toggle.tsx",
+        "src/components/models-x/plans-collapsible.tsx"
+      ],
+      "repeated_components": [
+        "src/components/models-x/person-card.tsx"
+      ],
+      "placed_in_page": [
+        "PersonCard",
+        "PlansCollapsible",
+        "SoundToggle"
+      ],
+      "head_skipped": [],
+      "html_body_attributes_dropped": []
+    }
+  ],
+  "skipped_routes": [],
+  "inventory": [
+    {
+      "route": "/",
+      "viewport": [
+        200,
+        200
+      ],
+      "body_elements": 21,
+      "component_elements": 20,
+      "plain_elements": 1,
+      "controls": 7,
+      "controls_by_primitive": {
+        "dialog": 1,
+        "navigation-menu": 2,
+        "tabs": 3
+      },
+      "native_links": 1,
+      "unrecognized_controls": 0,
+      "landmarks": {
+        "header": {
+          "total": 1,
+          "mapped": 0
+        },
+        "nav": {
+          "total": 1,
+          "mapped": 1
+        }
+      },
+      "graphics": {},
+      "forms": {
+        "button": 3
+      },
+      "scripts_omitted": 0,
+      "elements_dropped": {},
+      "inline_style_attributes_in_capture": 0,
+      "inline_style_carried": 0,
+      "inline_style_transient_dropped": {},
+      "links_to_uncaptured_routes": [
+        "/a",
+        "/b",
+        "/c",
+        "/pricing"
+      ],
+      "custom_elements": [],
+      "patterns_recognized": {
+        "dialog": 1,
+        "navigation-menu": 1,
+        "tabs": 1
+      },
+      "patterns_without_composition": 0,
+      "patterns_not_placed": [],
+      "repeated_groups": 0,
+      "repeated_groups_extracted": 0,
+      "near_duplicate_pairs": 0
+    },
+    {
+      "route": "/models",
+      "viewport": [
+        200,
+        200
+      ],
+      "body_elements": 40,
+      "component_elements": 17,
+      "plain_elements": 23,
+      "controls": 24,
+      "controls_by_primitive": {
+        "accordion": 3,
+        "button": 1,
+        "checkbox": 1,
+        "combobox": 3,
+        "field": 2,
+        "menu": 3,
+        "radio-group": 2,
+        "select": 3,
+        "switch": 1,
+        "toggle-group": 2,
+        "tooltip": 1
+      },
+      "native_links": 1,
+      "unrecognized_controls": 1,
+      "landmarks": {
+        "main": {
+          "total": 1,
+          "mapped": 0
+        },
+        "section": {
+          "total": 3,
+          "mapped": 3
+        }
+      },
+      "graphics": {},
+      "forms": {
+        "button": 10,
+        "input": 4,
+        "select": 1,
+        "textarea": 1
+      },
+      "scripts_omitted": 0,
+      "elements_dropped": {},
+      "inline_style_attributes_in_capture": 0,
+      "inline_style_carried": 0,
+      "inline_style_transient_dropped": {},
+      "links_to_uncaptured_routes": [
+        "/x"
+      ],
+      "custom_elements": [],
+      "patterns_recognized": {
+        "accordion": 1,
+        "checkbox": 1,
+        "combobox": 1,
+        "field": 2,
+        "menu": 1,
+        "radio-group": 1,
+        "select": 1,
+        "switch": 1,
+        "toggle-group": 1,
+        "tooltip": 1
+      },
+      "patterns_without_composition": 8,
+      "patterns_not_placed": [],
+      "repeated_groups": 1,
+      "repeated_groups_extracted": 0,
+      "near_duplicate_pairs": 0
+    },
+    {
+      "route": "/models/x",
+      "viewport": [
+        200,
+        200
+      ],
+      "body_elements": 35,
+      "component_elements": 19,
+      "plain_elements": 16,
+      "controls": 5,
+      "controls_by_primitive": {
+        "collapsible": 1,
+        "toggle": 1
+      },
+      "native_links": 3,
+      "unrecognized_controls": 0,
+      "landmarks": {
+        "main": {
+          "total": 1,
+          "mapped": 0
+        },
+        "section": {
+          "total": 1,
+          "mapped": 0
+        }
+      },
+      "graphics": {
+        "svg": 1
+      },
+      "forms": {
+        "button": 2
+      },
+      "scripts_omitted": 0,
+      "elements_dropped": {},
+      "inline_style_attributes_in_capture": 2,
+      "inline_style_carried": 1,
+      "inline_style_transient_dropped": {
+        "opacity": 2,
+        "transform": 1
+      },
+      "links_to_uncaptured_routes": [
+        "/ana",
+        "/bo",
+        "/cy"
+      ],
+      "custom_elements": [
+        "core-tabs"
+      ],
+      "patterns_recognized": {
+        "collapsible": 1,
+        "toggle": 1
+      },
+      "patterns_without_composition": 0,
+      "patterns_not_placed": [],
+      "repeated_groups": 1,
+      "repeated_groups_extracted": 1,
+      "near_duplicate_pairs": 0
+    }
+  ],
+  "assets": {
+    "copied": 2,
+    "bytes": 31,
+    "entries": [
+      {
+        "public_path": "/brand.svg",
+        "url": "https://example.test/brand.svg",
+        "source": "site/brand.svg",
+        "bytes": 6,
+        "sha256": "d4dc56669143034f31aa309635d4113d9ad76a02b1739da22c965ed2049be9e6",
+        "referenced_by": [
+          "route:/"
+        ]
+      },
+      {
+        "public_path": "/image.png",
+        "url": "https://example.test/image.png",
+        "source": "site/image.png",
+        "bytes": 25,
+        "sha256": "6278f7aeecd99b3ed61794b51de0741a196329f9d8aff18ad506c3d9ade5db87",
+        "referenced_by": [
+          "route:/models/x"
+        ]
+      }
+    ],
+    "skipped": [
+      {
+        "url": "https://example.test/ana.png",
+        "reason": "not present in the capture's mirror",
+        "referenced_by": "route:/models/x"
+      },
+      {
+        "url": "https://example.test/bo.png",
+        "reason": "not present in the capture's mirror",
+        "referenced_by": "route:/models/x"
+      },
+      {
+        "url": "https://example.test/cy.png",
+        "reason": "not present in the capture's mirror",
+        "referenced_by": "route:/models/x"
+      },
+      {
+        "url": "/ana.png",
+        "reason": "referenced by an emitted file but no file is present under public/",
+        "referenced_by": "src/pages/models-x.tsx"
+      },
+      {
+        "url": "/bo.png",
+        "reason": "referenced by an emitted file but no file is present under public/",
+        "referenced_by": "src/pages/models-x.tsx"
+      },
+      {
+        "url": "/cy.png",
+        "reason": "referenced by an emitted file but no file is present under public/",
+        "referenced_by": "src/pages/models-x.tsx"
+      }
+    ]
+  },
+  "styles": {
+    "source": "none",
+    "tokens": 0,
+    "sheets": [],
+    "status": "no stylesheet is included: the pages render unstyled"
+  },
+  "ui_primitives": [
+    "Accordion",
+    "Collapsible",
+    "Dialog",
+    "NavigationMenu",
+    "Switch",
+    "Tabs",
+    "Toggle",
+    "ToggleGroup"
+  ],
+  "files": 45,
+  "verify": [
+    "bun install --frozen-lockfile",
+    "bun run check",
+    "bun run build"
+  ],
+  "gaps": [
+    "/: 4 link target(s) are same-origin paths that were not captured and answer 404 in this project: /a, /b, /c, /pricing",
+    "/models: 8 recognized pattern(s) have no composition emitter and render as plain markup (see the per-route report)",
+    "/models: 1 link target(s) are same-origin paths that were not captured and answer 404 in this project: /x",
+    "/models/x: 1 <p> element(s) contain block-level elements in the capture (built by script, which allows it); HTML cannot hold that (the parser closes the <p>, hydration fails), so each one rendered as plain markup is emitted as a `div` with role=\"paragraph\" (author selectors on `p` no longer match it under --captured-css)",
+    "/models/x: 2 element(s) carry an inline `style` attribute in the capture (set by script as the captured state of the page): 1 emit it as a typed style object (positions, sizes, custom properties); animation-state declarations are left out because nothing runs the script that moves them on: {\"opacity\": 2, \"transform\": 1}",
+    "/models/x: 3 link target(s) are same-origin paths that were not captured and answer 404 in this project: /ana, /bo, /cy",
+    "styles: --no-tokens given; the project has no stylesheet",
+    "assets: 3 root-relative asset reference(s) in the emitted files have no file under public/ (they answer 404): /ana.png, /bo.png, /cy.png",
+    "assets: 6 referenced asset(s) were not copied (other hosts, missing from the mirror); see .mochi/provenance/assets.json",
+    "behavior: no original script runs. Controls that were recognized are Base UI compositions with the state the captured bundle showed; every other interactive behavior (animation, scroll effects, forms, analytics) is absent",
+    "motion: entrance, scroll and state animations are not translated (milestone: src/semantic/motion)",
+    "graphics: canvas, WebGL and video elements are markup only, with no drawing code or shaders (milestone: src/semantic/graphics, `mochi lift`)",
+    "responsive: each route renders the DOM of one evidence viewport; DOM that differs between viewports is not merged",
+    "layout: header, footer and other markup shared by routes is duplicated per route; no layout route is extracted",
+    "text: copy is inline in the page and component sources; no content or translation layer"
+  ]
+}

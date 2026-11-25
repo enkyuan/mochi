@@ -1,0 +1,503 @@
+{
+  "schema_version": 1,
+  "page": "reconstruction/pages/0-0.json",
+  "summary": {
+    "url": "https://example.test/",
+    "viewport": [
+      200,
+      200
+    ],
+    "controls": 7,
+    "recognized_controls": 6,
+    "native_links": 1,
+    "unrecognized_controls": 0,
+    "by_primitive": {
+      "dialog": 1,
+      "navigation-menu": 2,
+      "tabs": 3
+    },
+    "non_button_primitive_controls": 6,
+    "patterns": 3,
+    "js_files_loaded": 3,
+    "js_files_with_parse_errors": [],
+    "js_files_skipped": [
+      [
+        "app.js",
+        "listed as a resource but not present under site/"
+      ]
+    ],
+    "group_components": 0,
+    "near_duplicate_pairs": 0,
+    "near_duplicate_search_truncated": false,
+    "ambiguous_script_links": 0,
+    "repeated_groups": 0,
+    "extractable_groups": 0,
+    "emitted_components": 3,
+    "skipped_patterns": 0
+  },
+  "matches": [
+    {
+      "confidence": 0.8999999761581421,
+      "evidence": [
+        {
+          "detail": "effective role `dialog` (Some(Explicit))",
+          "node": 6,
+          "rule": "dialog.role: role dialog",
+          "source": "aria",
+          "weight": 0.0
+        },
+        {
+          "detail": "aria-modal=\"true\"",
+          "node": 6,
+          "rule": "dialog.role: aria-modal",
+          "source": "aria",
+          "weight": 0.30000001192092896
+        },
+        {
+          "detail": "inert/hidden in the captured initial state",
+          "node": 6,
+          "rule": "dialog.role: closed in the initial capture",
+          "source": "dom",
+          "weight": 0.10000000149011612
+        },
+        {
+          "detail": "site `div` (line 1) in dialog-route.js has bound state or handlers",
+          "node": 6,
+          "rule": "dialog.role: state recovered from the bundle",
+          "source": "js",
+          "weight": 0.25
+        },
+        {
+          "detail": "accessible name `Navigation` (Some(AriaLabel))",
+          "node": 6,
+          "rule": "dialog.role: accessible name",
+          "source": "aria",
+          "weight": 0.15000000596046448
+        }
+      ],
+      "gaps": [
+        "no heading inside the dialog: Dialog.Title is not bound; the accessible name comes from aria-label",
+        "no backdrop element in the captured DOM; Dialog.Backdrop is not emitted"
+      ],
+      "id": 0,
+      "js": {
+        "app_code": [
+          "reset when pathname changes (e.g. route change)",
+          "close when media query `(max-width: 900px)` stops matching"
+        ],
+        "description": [
+          "state `open` = useState(false) at line 1",
+          "line 1: effect on [pathname] sets `open` to false",
+          "line 1: Escape listener sets `open` to false",
+          "line 1: matchMedia `(max-width: 900px)` change sets `open` to false",
+          "line 1: scroll lock tied to `open`"
+        ],
+        "file": "dialog-route.js",
+        "provided_by_primitive": [
+          "Escape closes (keydown listener removed)",
+          "body scroll lock while open (document.body.style.overflow effect)",
+          "focus trap and restore",
+          "outside content inert while modal",
+          "role/aria-modal and labelled-by wiring"
+        ],
+        "state": 0
+      },
+      "label": "Navigation",
+      "parts": [
+        {
+          "key": null,
+          "key_source": null,
+          "node": 6,
+          "part": "Root",
+          "render_as": null
+        },
+        {
+          "key": null,
+          "key_source": null,
+          "node": 6,
+          "part": "Popup",
+          "render_as": null
+        },
+        {
+          "key": null,
+          "key_source": null,
+          "node": 4,
+          "part": "Trigger",
+          "render_as": null
+        }
+      ],
+      "primitive": "dialog",
+      "props": {
+        "modal": "true"
+      },
+      "root": 6,
+      "root_ref": {
+        "classes": [
+          "nav-sheet"
+        ],
+        "id": 6,
+        "name": "Navigation",
+        "role": "dialog",
+        "tag": "div"
+      },
+      "rule": "dialog.role",
+      "state": {
+        "initial": "false",
+        "mode": "controlled",
+        "moved_by_others": [
+          "reset when pathname changes (e.g. route change)",
+          "close when media query `(max-width: 900px)` stops matching"
+        ],
+        "observed": "closed",
+        "state": "open"
+      }
+    },
+    {
+      "confidence": 0.8999999761581421,
+      "evidence": [
+        {
+          "detail": "effective role `tablist` (Some(Explicit))",
+          "node": 11,
+          "rule": "tabs.tablist: role tablist",
+          "source": "aria",
+          "weight": 0.0
+        },
+        {
+          "detail": "3 member(s)",
+          "node": 11,
+          "rule": "tabs.tablist: owns tabs",
+          "source": "structure",
+          "weight": 0.0
+        },
+        {
+          "detail": "exactly one member selected in the capture",
+          "node": 11,
+          "rule": "tabs.tablist: exactly one tab selected",
+          "source": "aria",
+          "weight": 0.20000000298023224
+        },
+        {
+          "detail": "every member's aria-controls resolves",
+          "node": 11,
+          "rule": "tabs.tablist: tabs control panels",
+          "source": "aria",
+          "weight": 0.30000001192092896
+        },
+        {
+          "detail": "accessible name `Latest models` (Some(AriaLabel))",
+          "node": 11,
+          "rule": "tabs.tablist: accessible name",
+          "source": "aria",
+          "weight": 0.10000000149011612
+        },
+        {
+          "detail": "members share one structural hash",
+          "node": 11,
+          "rule": "tabs.tablist: same-shaped tabs",
+          "source": "structure",
+          "weight": 0.20000000298023224
+        }
+      ],
+      "gaps": [],
+      "id": 1,
+      "js": null,
+      "label": "Latest models",
+      "parts": [
+        {
+          "key": null,
+          "key_source": null,
+          "node": 10,
+          "part": "Root",
+          "render_as": null
+        },
+        {
+          "key": null,
+          "key_source": null,
+          "node": 11,
+          "part": "List",
+          "render_as": null
+        },
+        {
+          "key": "alpha",
+          "key_source": "slug of the accessible name",
+          "node": 13,
+          "part": "Tab",
+          "render_as": "a"
+        },
+        {
+          "key": "beta",
+          "key_source": "slug of the accessible name",
+          "node": 16,
+          "part": "Tab",
+          "render_as": "a"
+        },
+        {
+          "key": "gamma",
+          "key_source": "slug of the accessible name",
+          "node": 19,
+          "part": "Tab",
+          "render_as": "a"
+        },
+        {
+          "key": "alpha",
+          "key_source": "slug of the accessible name",
+          "node": 22,
+          "part": "Panel",
+          "render_as": null
+        },
+        {
+          "key": "beta",
+          "key_source": "slug of the accessible name",
+          "node": 26,
+          "part": "Panel",
+          "render_as": null
+        },
+        {
+          "key": "gamma",
+          "key_source": "slug of the accessible name",
+          "node": 30,
+          "part": "Panel",
+          "render_as": null
+        }
+      ],
+      "primitive": "tabs",
+      "props": {
+        "defaultValue": "alpha"
+      },
+      "root": 11,
+      "root_ref": {
+        "classes": [],
+        "id": 11,
+        "name": "Latest models",
+        "role": "tablist",
+        "tag": "div"
+      },
+      "rule": "tabs.tablist",
+      "state": {
+        "default": "alpha",
+        "mode": "uncontrolled",
+        "observed_from": "the tab with aria-selected=true in the capture"
+      }
+    },
+    {
+      "confidence": 1.0,
+      "evidence": [
+        {
+          "detail": "2 member(s)",
+          "node": 34,
+          "rule": "navigation-menu.hover-state: two or more hover items",
+          "source": "structure",
+          "weight": 0.0
+        },
+        {
+          "detail": "site `div` (line 1) in nav-hover.js has bound state or handlers",
+          "node": 34,
+          "rule": "navigation-menu.hover-state: state recovered from the bundle",
+          "source": "js",
+          "weight": 0.0
+        },
+        {
+          "detail": "every item contains a button or link",
+          "node": 34,
+          "rule": "navigation-menu.hover-state: each item holds a button or link",
+          "source": "structure",
+          "weight": 0.30000001192092896
+        },
+        {
+          "detail": "inside a navigation landmark",
+          "node": 34,
+          "rule": "navigation-menu.hover-state: inside a navigation landmark",
+          "source": "aria",
+          "weight": 0.30000001192092896
+        },
+        {
+          "detail": "members share one structural hash",
+          "node": 34,
+          "rule": "navigation-menu.hover-state: same-shaped items",
+          "source": "structure",
+          "weight": 0.20000000298023224
+        }
+      ],
+      "gaps": [
+        "dropdown content is rendered by script while hovered and is absent from the captured DOM; NavigationMenu.Content bodies cannot be bound",
+        "pointer-intent timing (enter/leave delays) of the original is not recovered; Base UI uses its own delay props"
+      ],
+      "id": 2,
+      "js": {
+        "app_code": [],
+        "description": [
+          "state `m` = useState(null) at line 1"
+        ],
+        "file": "nav-hover.js",
+        "provided_by_primitive": [
+          "open/close, hover intent, focus management",
+          "arrow-key navigation"
+        ],
+        "state": 0
+      },
+      "label": null,
+      "parts": [
+        {
+          "key": null,
+          "key_source": null,
+          "node": 34,
+          "part": "Root",
+          "render_as": null
+        },
+        {
+          "key": null,
+          "key_source": null,
+          "node": 34,
+          "part": "List",
+          "render_as": null
+        },
+        {
+          "key": "products",
+          "key_source": "string set by the pointer-enter handler in the bundle",
+          "node": 35,
+          "part": "Item",
+          "render_as": null
+        },
+        {
+          "key": "products",
+          "key_source": null,
+          "node": 36,
+          "part": "Trigger",
+          "render_as": null
+        },
+        {
+          "key": "features",
+          "key_source": "string set by the pointer-enter handler in the bundle",
+          "node": 38,
+          "part": "Item",
+          "render_as": null
+        },
+        {
+          "key": "features",
+          "key_source": null,
+          "node": 39,
+          "part": "Trigger",
+          "render_as": null
+        }
+      ],
+      "primitive": "navigation-menu",
+      "props": {},
+      "root": 34,
+      "root_ref": {
+        "classes": [
+          "links"
+        ],
+        "id": 34,
+        "name": null,
+        "role": "navigation",
+        "tag": "nav"
+      },
+      "rule": "navigation-menu.hover-state",
+      "state": {
+        "initial": "null",
+        "mode": "controlled",
+        "moved_by_others": [],
+        "observed": null,
+        "state": "m"
+      }
+    }
+  ],
+  "unrecognized": [],
+  "groups": [],
+  "variants": [],
+  "emitted": {
+    "files": {
+      "src/components/home/latest-models-tabs.tsx": "// Generated by `mochi semantic` from rule `tabs.tablist` (confidence 0.90).\n// Evidence and gaps: see the semantic report. Original class names are kept until the styles workstream replaces them.\nimport type { ComponentProps } from 'react'\nimport { TabsList, TabsPanel, TabsRoot, TabsTab } from '@/components/ui/tabs'\nimport { latestModelsTabsItems, type LatestModelsTabsValue } from '@/data/home/latest-models-tabs'\n\ntype Props = Omit<ComponentProps<typeof TabsRoot>, 'children'>\n\nexport function LatestModelsTabs({ defaultValue = 'alpha', ...props }: Props) {\n  return (\n    <TabsRoot className=\"models\" defaultValue={defaultValue} {...props}>\n      <TabsList aria-label=\"Latest models\">\n        {latestModelsTabsItems.map((tab) => (\n            <TabsTab\n              key={tab.value}\n              value={tab.value}\n              nativeButton={false}\n              render={<a href={tab.href} />}\n            >\n            {tab.label}\n            </TabsTab>\n        ))}\n      </TabsList>\n      <TabsPanel value='alpha'>\n        <h3>Alpha</h3>\n      </TabsPanel>\n      <TabsPanel value='beta' keepMounted>\n        <h3>Beta</h3>\n      </TabsPanel>\n      <TabsPanel value='gamma' keepMounted>\n        <h3>Gamma</h3>\n      </TabsPanel>\n    </TabsRoot>\n  )\n}\n",
+      "src/components/home/links-navigation-menu.tsx": "// Generated by `mochi semantic` from rule `navigation-menu.hover-state` (confidence 1.00).\n// Evidence and gaps: see the semantic report. Original class names are kept until the styles workstream replaces them.\nimport type { ComponentProps, ReactNode } from 'react'\nimport { NavigationMenuContent, NavigationMenuItem, NavigationMenuLink, NavigationMenuList, NavigationMenuPopup, NavigationMenuPortal, NavigationMenuPositioner, NavigationMenuRoot, NavigationMenuTrigger, NavigationMenuViewport } from '@/components/ui/navigation-menu'\n\nexport const linksNavigationMenuItems = ['products', 'features'] as const\nexport type LinksNavigationMenuKey = (typeof linksNavigationMenuItems)[number]\n\ntype Props = Omit<ComponentProps<typeof NavigationMenuRoot>, 'children'> & {\n  /** Dropdown body per item: rendered by script in the original and absent from the capture. */\n  dropdowns: Record<LinksNavigationMenuKey, ReactNode>\n}\n\nexport function LinksNavigationMenu({ dropdowns, ...props }: Props) {\n  return (\n    <NavigationMenuRoot render={<div />} className=\"contents\" {...props}>\n      <NavigationMenuList render={<nav />} className=\"links\">\n        <NavigationMenuItem value='products' render={<div />}>\n          <NavigationMenuTrigger className=\"nav-link\">\n            Products\n          </NavigationMenuTrigger>\n          <NavigationMenuContent>\n            {dropdowns.products}\n          </NavigationMenuContent>\n        </NavigationMenuItem>\n        <NavigationMenuItem value='features' render={<div />}>\n          <NavigationMenuTrigger className=\"nav-link\">\n            Features\n          </NavigationMenuTrigger>\n          <NavigationMenuContent>\n            {dropdowns.features}\n          </NavigationMenuContent>\n        </NavigationMenuItem>\n        <NavigationMenuLink className=\"nav-link\" href=\"/pricing\">\n          Pricing\n        </NavigationMenuLink>\n      </NavigationMenuList>\n    <NavigationMenuPortal>\n      <NavigationMenuPositioner>\n        <NavigationMenuPopup>\n          <NavigationMenuViewport />\n        </NavigationMenuPopup>\n      </NavigationMenuPositioner>\n    </NavigationMenuPortal>\n    </NavigationMenuRoot>\n  )\n}\n",
+      "src/components/home/nav-sheet.tsx": "// Generated by `mochi semantic` from rule `dialog.role` (confidence 0.90).\n// Evidence and gaps: see the semantic report. Original class names are kept until the styles workstream replaces them.\nimport { useEffect, useState } from 'react'\nimport { DialogPopup, DialogPortal, DialogRoot, DialogTrigger } from '@/components/ui/dialog'\n\ntype Props = { pathname: string }\n\nexport function NavSheet({ pathname }: Props) {\n  const [open, setOpen] = useState(false)\n\n  // The original resets whenever `pathname` changes (a member destructured from a hook call in the bundle); the caller supplies it.\n  useEffect(() => {\n    setOpen(false)\n  }, [pathname])\n\n  useEffect(() => {\n    const query = window.matchMedia('(max-width: 900px)')\n    const onChange = (event: MediaQueryListEvent) => {\n      if (!event.matches) { setOpen(false) }\n    }\n    query.addEventListener('change', onChange)\n    return () => query.removeEventListener('change', onChange)\n  }, [])\n\n  return (\n    <DialogRoot\n      open={open}\n      onOpenChange={(next) => {\n      setOpen(next)\n    }}\n      modal={true}\n    >\n      <DialogTrigger\n        className=\"nav-trigger\"\n        aria-label={open ? 'Close menu' : 'Open menu'}\n       />\n      <DialogPortal keepMounted>\n        <DialogPopup\n          className=\"nav-sheet\"\n          aria-label=\"Navigation\"\n          hidden={false}\n          inert={!open}\n        >\n            <p>Links</p>\n        </DialogPopup>\n      </DialogPortal>\n    </DialogRoot>\n  )\n}\n",
+      "src/components/ui/dialog.tsx": "// Generated by `mochi semantic`. The only place `@base-ui/react/dialog` is imported; parts are typed\n// pass-throughs so compositions style them without touching the primitive.\nimport { Dialog as Primitive } from '@base-ui/react/dialog'\n\nexport function DialogRoot(props: Primitive.Root.Props) {\n  return <Primitive.Root {...props} />\n}\n\nexport function DialogTrigger(props: Primitive.Trigger.Props) {\n  return <Primitive.Trigger {...props} />\n}\n\nexport function DialogPortal(props: Primitive.Portal.Props) {\n  return <Primitive.Portal {...props} />\n}\n\nexport function DialogBackdrop(props: Primitive.Backdrop.Props) {\n  return <Primitive.Backdrop {...props} />\n}\n\nexport function DialogViewport(props: Primitive.Viewport.Props) {\n  return <Primitive.Viewport {...props} />\n}\n\nexport function DialogPopup(props: Primitive.Popup.Props) {\n  return <Primitive.Popup {...props} />\n}\n\nexport function DialogTitle(props: Primitive.Title.Props) {\n  return <Primitive.Title {...props} />\n}\n\nexport function DialogDescription(props: Primitive.Description.Props) {\n  return <Primitive.Description {...props} />\n}\n\nexport function DialogClose(props: Primitive.Close.Props) {\n  return <Primitive.Close {...props} />\n}\n",
+      "src/components/ui/navigation-menu.tsx": "// Generated by `mochi semantic`. The only place `@base-ui/react/navigation-menu` is imported; parts are typed\n// pass-throughs so compositions style them without touching the primitive.\nimport { NavigationMenu as Primitive } from '@base-ui/react/navigation-menu'\n\nexport function NavigationMenuRoot(props: Primitive.Root.Props) {\n  return <Primitive.Root {...props} />\n}\n\nexport function NavigationMenuList(props: Primitive.List.Props) {\n  return <Primitive.List {...props} />\n}\n\nexport function NavigationMenuItem(props: Primitive.Item.Props) {\n  return <Primitive.Item {...props} />\n}\n\nexport function NavigationMenuTrigger(props: Primitive.Trigger.Props) {\n  return <Primitive.Trigger {...props} />\n}\n\nexport function NavigationMenuContent(props: Primitive.Content.Props) {\n  return <Primitive.Content {...props} />\n}\n\nexport function NavigationMenuLink(props: Primitive.Link.Props) {\n  return <Primitive.Link {...props} />\n}\n\nexport function NavigationMenuIcon(props: Primitive.Icon.Props) {\n  return <Primitive.Icon {...props} />\n}\n\nexport function NavigationMenuPortal(props: Primitive.Portal.Props) {\n  return <Primitive.Portal {...props} />\n}\n\nexport function NavigationMenuPositioner(props: Primitive.Positioner.Props) {\n  return <Primitive.Positioner {...props} />\n}\n\nexport function NavigationMenuPopup(props: Primitive.Popup.Props) {\n  return <Primitive.Popup {...props} />\n}\n\nexport function NavigationMenuViewport(props: Primitive.Viewport.Props) {\n  return <Primitive.Viewport {...props} />\n}\n\nexport function NavigationMenuBackdrop(props: Primitive.Backdrop.Props) {\n  return <Primitive.Backdrop {...props} />\n}\n\nexport function NavigationMenuArrow(props: Primitive.Arrow.Props) {\n  return <Primitive.Arrow {...props} />\n}\n",
+      "src/components/ui/tabs.tsx": "// Generated by `mochi semantic`. The only place `@base-ui/react/tabs` is imported; parts are typed\n// pass-throughs so compositions style them without touching the primitive.\nimport { Tabs as Primitive } from '@base-ui/react/tabs'\n\nexport function TabsRoot(props: Primitive.Root.Props) {\n  return <Primitive.Root {...props} />\n}\n\nexport function TabsList(props: Primitive.List.Props) {\n  return <Primitive.List {...props} />\n}\n\nexport function TabsTab(props: Primitive.Tab.Props) {\n  return <Primitive.Tab {...props} />\n}\n\nexport function TabsIndicator(props: Primitive.Indicator.Props) {\n  return <Primitive.Indicator {...props} />\n}\n\nexport function TabsPanel(props: Primitive.Panel.Props) {\n  return <Primitive.Panel {...props} />\n}\n",
+      "src/data/home/latest-models-tabs.ts": "// Tab values and labels read from the capture; `value` keys come from slug of the accessible name.\nexport const latestModelsTabsItems = [\n  { value: 'alpha', label: 'Alpha', href: '/a' },\n  { value: 'beta', label: 'Beta', href: '/b' },\n  { value: 'gamma', label: 'Gamma', href: '/c' },\n] as const\n\nexport type LatestModelsTabsValue = (typeof latestModelsTabsItems)[number]['value']\n"
+    },
+    "components": [
+      {
+        "match_id": 0,
+        "primitive": "dialog",
+        "name": "NavSheet",
+        "name_source": "root class `nav-sheet`",
+        "file": "src/components/home/nav-sheet.tsx",
+        "data_file": null,
+        "also_matches": [],
+        "gaps": [
+          "no heading inside the dialog: Dialog.Title is not bound; the accessible name comes from aria-label",
+          "no backdrop element in the captured DOM; Dialog.Backdrop is not emitted",
+          "the popup is mounted while closed (keepMounted, `inert`, not `hidden`) in a portal: Base UI wraps it in one extra `div` under <body> that the capture does not have; its styles are the closed-state ones baked from the capture, so the open look is not generated",
+          "trigger children (the icon) are emitted as captured in the closed state; whether the bundle renders different children when open is not analyzed",
+          "provided by Dialog and therefore not re-implemented: Escape closes (keydown listener removed); body scroll lock while open (document.body.style.overflow effect); focus trap and restore; outside content inert while modal; role/aria-modal and labelled-by wiring"
+        ]
+      },
+      {
+        "match_id": 1,
+        "primitive": "tabs",
+        "name": "LatestModelsTabs",
+        "name_source": "accessible name `Latest models`",
+        "file": "src/components/home/latest-models-tabs.tsx",
+        "data_file": "src/data/home/latest-models-tabs.ts",
+        "also_matches": [],
+        "gaps": []
+      },
+      {
+        "match_id": 2,
+        "primitive": "navigation-menu",
+        "name": "LinksNavigationMenu",
+        "name_source": "root class `links`",
+        "file": "src/components/home/links-navigation-menu.tsx",
+        "data_file": null,
+        "also_matches": [],
+        "gaps": [
+          "dropdown content is rendered by script while hovered and is absent from the captured DOM; NavigationMenu.Content bodies cannot be bound",
+          "pointer-intent timing (enter/leave delays) of the original is not recovered; Base UI uses its own delay props"
+        ]
+      }
+    ],
+    "skipped": [],
+    "group_components": [],
+    "skipped_groups": [],
+    "ui_primitives": [
+      "dialog",
+      "navigation-menu",
+      "tabs"
+    ],
+    "inline_style_attributes_dropped": 0,
+    "state_classes_dropped": [],
+    "svg_subtrees": 0,
+    "custom_elements": [],
+    "custom_attributes": 0,
+    "page": {
+      "jsx": "      <header>\n        <NavSheet pathname={pathname} />\n      </header>\n      <LatestModelsTabs />\n      <LinksNavigationMenu dropdowns={{ products: null, features: null }} />\n",
+      "hooks": [
+        "const pathname = useRouterState({ select: (state) => state.location.pathname })"
+      ],
+      "imports": [
+        "import { LatestModelsTabs } from '@/components/home/latest-models-tabs'",
+        "import { LinksNavigationMenu } from '@/components/home/links-navigation-menu'",
+        "import { NavSheet } from '@/components/home/nav-sheet'",
+        "import { useRouterState } from '@tanstack/react-router'"
+      ],
+      "placed": [
+        "LatestModelsTabs",
+        "LinksNavigationMenu",
+        "NavSheet"
+      ],
+      "unplaced": [],
+      "elements": 21,
+      "covered_elements": 20,
+      "raw_elements": 1,
+      "scripts_omitted": 0,
+      "elements_dropped": {}
+    }
+  },
+  "limits": [
+    "Evidence is the initial captured state of one page and viewport: states the capture never entered (open menus, other tabs) are known only from the recovered scripts, and only where they were recovered.",
+    "Script facts come from original React/JSX bundles; sites built without JSX call sites (hand-written DOM scripts) yield DOM/ARIA evidence only.",
+    "Links from DOM elements to script sites use shared class tokens, literal props and rendered text; ties are reported as ambiguous and link nothing.",
+    "Confidence is a rule score, not a probability. No emitted output has been compared to the original in a browser; parity belongs to the parity pipeline.",
+    "Original class names are kept on emitted elements until the styles workstream supplies Tailwind classes; state-modifier classes are dropped and listed."
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "components": [
+    {
+      "also_matches": [],
+      "data_file": "src/data/fx/latest-models-tabs.ts",
+      "file": "src/components/fx/latest-models-tabs.tsx",
+      "gaps": [],
+      "match_id": 0,
+      "name": "LatestModelsTabs",
+      "name_source": "accessible name `Latest models`",
+      "primitive": "tabs"
+    }
+  ],
+  "custom_attributes": 0,
+  "custom_elements": [],
+  "group_components": [],
+  "inline_style_attributes_dropped": 0,
+  "page": {
+    "covered_elements": 11,
+    "elements": 11,
+    "elements_dropped": {},
+    "hooks": [],
+    "imports": [
+      "import { LatestModelsTabs } from '@/components/fx/latest-models-tabs'"
+    ],
+    "placed": [
+      "LatestModelsTabs"
+    ],
+    "raw_elements": 0,
+    "scripts_omitted": 0,
+    "unplaced": []
+  },
+  "skipped": [],
+  "skipped_groups": [],
+  "state_classes_dropped": [],
+  "svg_subtrees": 0,
+  "ui_primitives": [
+    "tabs"
+  ]
+}
