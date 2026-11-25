@@ -125,7 +125,15 @@ pub struct Snapshot {
     /// Elements the capture lists under `animation_states` (a running or finished animation was
     /// sampled): their computed values may be mid-flight and are not cascade values.
     pub animated: std::collections::BTreeSet<usize>,
+    /// Scrolled end state measured in a real browser (`reconstruction/scrolled/<page file>`, see
+    /// `scripts/tokens/collect-scrolled-state.js`): node -> `(property, at load, after scrolling)`.
+    pub scrolled: Scrolled,
+    /// Entries of that file that did not match an element of this snapshot.
+    pub scrolled_unmatched: usize,
 }
+
+/// Properties of elements that differ between load and the end of a full scroll.
+pub type Scrolled = std::collections::HashMap<usize, Vec<(String, String, String)>>;
 
 /// A stylesheet deduplicated across snapshots.
 #[derive(Debug)]
@@ -174,7 +182,18 @@ impl Corpus {
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            let scrolled_file = capture_dir
+                .join("reconstruction")
+                .join("scrolled")
+                .join(file.file_name().unwrap_or_default());
             corpus.add(raw, label, file, sha256, &mut by_hash)?;
+            if let Ok(text) = std::fs::read_to_string(&scrolled_file)
+                && let Some(snapshot) = corpus.snapshots.last_mut()
+            {
+                snapshot
+                    .attach_scrolled(&text)
+                    .with_context(|| format!("parse {}", scrolled_file.display()))?;
+            }
         }
         Ok(corpus)
     }
@@ -347,6 +366,8 @@ impl Corpus {
                 .keys()
                 .filter_map(|k| k.parse().ok())
                 .collect(),
+            scrolled: Scrolled::new(),
+            scrolled_unmatched: 0,
         });
         Ok(())
     }
@@ -362,6 +383,108 @@ impl Snapshot {
             .iter()
             .enumerate()
             .filter_map(|(i, n)| n.as_ref().map(|_| i))
+    }
+
+    /// Read a scrolled-state file and match its elements to this snapshot's by their child path
+    /// below `<body>` (verifying the tag and first class); entries that do not match are counted.
+    pub fn attach_scrolled(&mut self, json: &str) -> Result<()> {
+        let value: serde_json::Value = serde_json::from_str(json)?;
+        let body = self
+            .elements()
+            .find(|&n| self.element(n).is_some_and(|e| e.tag == "body"));
+        let (Some(body), Some(changed)) = (body, value["changed"].as_array()) else {
+            return Ok(());
+        };
+        for entry in changed {
+            let (Some(path), Some(tag), Some(diff)) =
+                (entry[0].as_str(), entry[1].as_str(), entry[3].as_object())
+            else {
+                self.scrolled_unmatched += 1;
+                continue;
+            };
+            let class = entry[2].as_str().unwrap_or("");
+            let mut node = Some(body);
+            for step in path.split('.') {
+                node = step
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|i| node.and_then(|n| self.element_children(n).get(i).copied()));
+            }
+            let matched = node.filter(|&n| {
+                self.tag(n) == tag
+                    && (class.is_empty()
+                        || self
+                            .attr(n, "class")
+                            .is_some_and(|c| c.split_whitespace().next() == Some(class)))
+            });
+            let Some(n) = matched else {
+                self.scrolled_unmatched += 1;
+                continue;
+            };
+            let props: Vec<(String, String, String)> = diff
+                .iter()
+                .filter_map(|(p, v)| {
+                    Some((
+                        p.clone(),
+                        v[0].as_str()?.to_string(),
+                        v[1].as_str()?.to_string(),
+                    ))
+                })
+                .collect();
+            self.scrolled.insert(n, props);
+        }
+        // `defaults`: per property, the elements that end at its resting value. Trusted only when
+        // the file's element count agrees with this snapshot's body, i.e. the paths mean the same.
+        let body_elements = {
+            let mut count = 0usize;
+            let mut stack = vec![body];
+            while let Some(n) = stack.pop() {
+                for &c in self.element_children(n) {
+                    count += 1;
+                    stack.push(c);
+                }
+            }
+            count
+        };
+        let listed = value["elements"].as_u64().unwrap_or(0) as usize;
+        if let Some(defaults) = value["defaults"].as_object() {
+            if listed.abs_diff(body_elements) * 50 > body_elements.max(1) {
+                self.scrolled_unmatched += defaults
+                    .values()
+                    .filter_map(|v| v.as_array())
+                    .map(Vec::len)
+                    .sum::<usize>();
+                return Ok(());
+            }
+            for (prop, paths) in defaults {
+                let rest = match prop.as_str() {
+                    "opacity" => "1",
+                    "visibility" => "visible",
+                    _ => "none",
+                };
+                for path in paths
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p.as_str())
+                {
+                    let mut node = Some(body);
+                    for step in path.split('.') {
+                        node = step.parse::<usize>().ok().and_then(|i| {
+                            node.and_then(|n| self.element_children(n).get(i).copied())
+                        });
+                    }
+                    if let Some(n) = node {
+                        self.scrolled.entry(n).or_default().push((
+                            prop.clone(),
+                            "*".into(),
+                            rest.into(),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Does the element have non-whitespace text of its own?

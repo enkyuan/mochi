@@ -233,9 +233,37 @@ fn identity(prop: &str, computed: &str) -> bool {
     let c = computed.trim();
     match prop {
         "transform" => {
-            c == "none"
-                || c == "matrix(1, 0, 0, 1, 0, 0)"
-                || c == "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)"
+            if c == "none" {
+                return true;
+            }
+            // `matrix(a, b, c, d, e, f)` close to the identity (animation rounding noise).
+            let nums = |inner: &str| -> Vec<f64> {
+                inner
+                    .split(',')
+                    .filter_map(|x| x.trim().parse::<f64>().ok())
+                    .collect()
+            };
+            if let Some(inner) = c.strip_prefix("matrix(").and_then(|r| r.strip_suffix(')')) {
+                let n = nums(inner);
+                return n.len() == 6
+                    && (n[0] - 1.0).abs() < 1e-3
+                    && (n[3] - 1.0).abs() < 1e-3
+                    && n[1].abs() < 1e-3
+                    && n[2].abs() < 1e-3
+                    && n[4].abs() < 0.5
+                    && n[5].abs() < 0.5;
+            }
+            if let Some(inner) = c
+                .strip_prefix("matrix3d(")
+                .and_then(|r| r.strip_suffix(')'))
+            {
+                let n = nums(inner);
+                let want = [
+                    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+                ];
+                return n.len() == 16 && n.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3);
+            }
+            false
         }
         "translate" => matches!(c, "none" | "0px" | "0px 0px" | "0px 0px 0px"),
         "scale" => matches!(c, "none" | "1" | "1 1" | "1 1 1"),
@@ -329,6 +357,72 @@ fn offsets_at_rest(author: &str, computed: &BTreeMap<String, String>) -> bool {
         }
     }
     found
+}
+
+/// The end state measured after scrolling the whole page in a real browser
+/// (`scripts/tokens/collect-scrolled-state.js`): for every property that differs between load
+/// and the end, written over whatever the element's layers declare for it, provided the captured
+/// computed value is the load value the collector saw (same page, same state). Only changes that
+/// show the element are taken: opacity to exactly 1, visibility hidden to visible, display none to
+/// something else, offsets and scales back to identity, clip-path to none; mid-animation values
+/// and changes that hide it again are not. Returns the plan and how many properties disagreed with
+/// the snapshot.
+pub fn scrolled_plan(
+    scrolled: &[(String, String, String)],
+    computed: &BTreeMap<String, String>,
+) -> (Vec<Settle>, usize) {
+    let mut out = Vec::new();
+    let mut stale = 0;
+    for (prop, at_load, at_end) in scrolled {
+        let (load, end) = (at_load.trim(), at_end.trim());
+        // `*`: the page ends this property at its resting value; hiding values the capture
+        // caught (opacity < 1, hidden, an offset or scale, a clip) are replaced by it.
+        if load == "*" {
+            let c = computed.get(prop).map(|v| v.trim());
+            let hiding = match (prop.as_str(), c) {
+                ("opacity", Some(v)) => v.parse::<f64>().is_ok_and(|n| n < 1.0),
+                ("visibility", Some(v)) => v == "hidden",
+                ("transform" | "translate" | "scale" | "rotate", Some(v)) => !identity(prop, v),
+                ("clip-path", Some(v)) => v != "none",
+                _ => false,
+            };
+            if hiding {
+                out.push(Settle {
+                    prop: prop.clone(),
+                    author: "*".into(),
+                    value: end.to_string(),
+                });
+            }
+            continue;
+        }
+        // Only changes that show the element: hiding it again after the visitor has scrolled past
+        // (the hero, a pinned step) is not what a page should start in.
+        let value = match prop.as_str() {
+            "opacity" => match (load.parse::<f64>(), end.parse::<f64>()) {
+                (Ok(a), Ok(b)) if a < 1.0 && (b - 1.0).abs() < 1e-6 => "1",
+                _ => continue,
+            },
+            "visibility" if load == "hidden" && end == "visible" => "visible",
+            "display" if load == "none" && end != "none" => end,
+            "clip-path" if end == "none" && load != "none" => "none",
+            "transform" | "translate" | "scale" | "rotate"
+                if identity(prop, end) && !identity(prop, load) =>
+            {
+                "none"
+            }
+            _ => continue,
+        };
+        if computed.get(prop).map(|v| v.trim()) != Some(load) {
+            stale += 1;
+            continue;
+        }
+        out.push(Settle {
+            prop: prop.clone(),
+            author: "*".into(),
+            value: value.to_string(),
+        });
+    }
+    (out, stale)
 }
 
 /// What another captured viewport says about the elements of the primary snapshot: for every
@@ -500,7 +594,11 @@ impl Layer {
     /// Replace the declarations a [`Settle`] names, where they still carry the author value.
     pub fn apply_settle(&mut self, plan: &[Settle]) {
         for s in plan {
-            if self.decls.get(&s.prop) == Some(&s.author) {
+            if self
+                .decls
+                .get(&s.prop)
+                .is_some_and(|d| s.author == "*" || *d == s.author)
+            {
                 self.decls.insert(s.prop.clone(), s.value.clone());
                 self.settled.push(s.prop.clone());
             }

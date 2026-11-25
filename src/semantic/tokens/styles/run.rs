@@ -14,7 +14,7 @@ use super::classes::Theme;
 use super::emit::{apply_css, pseudo_css, recipe_css, render_classes};
 use super::layers::{
     ElementLayers, ForcedDom, Layer, Overlay, Settle, State, layer_for, layer_of, place,
-    reveal_plan, settle_plan, width_breakpoints,
+    reveal_plan, scrolled_plan, settle_plan, width_breakpoints,
 };
 use super::par;
 use super::tailwind;
@@ -269,6 +269,8 @@ impl Untranslated {
         add_counts(&mut self.recovered_in_states, o.recovered_in_states);
         add_counts(&mut self.settled_from_computed, o.settled_from_computed);
         self.reveal_pre_state_elements += o.reveal_pre_state_elements;
+        self.scrolled_end_state_elements += o.scrolled_end_state_elements;
+        self.scrolled_stale_properties += o.scrolled_stale_properties;
         for (k, v) in o.viewport_overridden {
             *self.viewport_overridden.entry(k).or_default() += v;
         }
@@ -303,6 +305,12 @@ pub struct Untranslated {
     /// Elements at opacity 0 that look like a once-only reveal (named so, offset with a fade, or
     /// shown under reduced motion) and were written in their revealed state.
     pub reveal_pre_state_elements: usize,
+    /// Elements written in the end state measured after scrolling the whole page in a browser,
+    /// and measured properties whose load value did not match the snapshot.
+    pub scrolled_end_state_elements: usize,
+    pub scrolled_stale_properties: usize,
+    /// Entries of the scrolled-state file that matched no element of the snapshot.
+    pub scrolled_unmatched_entries: usize,
     pub text_visibility: TextVisibility,
     /// Conditions under which rules never apply at any sampled width/environment (`@media print`,
     /// `prefers-reduced-motion: reduce`): their declarations are not in the output.
@@ -782,6 +790,11 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 let plan = |l: &Layer, states: &BTreeMap<State, &Layer>| match recover {
                     Some(c) => {
                         let mut plan = settle_plan(l, c, other.animated.contains(&o));
+                        if let Some(entries) = other.scrolled.get(&o) {
+                            let (measured, _) = scrolled_plan(entries, c);
+                            plan.retain(|x| !measured.iter().any(|m| m.prop == x.prop));
+                            plan.extend(measured);
+                        }
                         let attributes = other
                             .element(o)
                             .map_or(&[][..], |e| e.attributes.as_slice());
@@ -906,7 +919,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             tick(&T_STATES, t_states);
             // Elements the capture lists with an animation (`animation_states`) carry the end values
             // of that animation as their computed style, which is the state to keep.
-            let settle: Vec<Settle> = match (recover, rest.get(captured_ix)) {
+            let mut settle: Vec<Settle> = match (recover, rest.get(captured_ix)) {
                 (Some(c), Some(at)) => settle_plan(at, c, snap.animated.contains(&node)),
                 _ => Vec::new(),
             };
@@ -935,6 +948,23 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 if reveals.iter().any(|(r, _)| *r == rep_of[captured_ix]) {
                     untranslated.reveal_pre_state_elements += 1;
                 }
+            }
+            // The end state measured after scrolling the whole page (collector output), which wins
+            // over the guesses above: a property it settles is taken out of the settle list and out
+            // of every width group's reveal.
+            if let (Some(c), Some(entries)) = (recover, snap.scrolled.get(&node)) {
+                let (plan, stale) = scrolled_plan(entries, c);
+                untranslated.scrolled_stale_properties += stale;
+                if !plan.is_empty() {
+                    untranslated.scrolled_end_state_elements += 1;
+                }
+                let measured = |x: &Settle| plan.iter().any(|p| p.prop == x.prop);
+                settle.retain(|x| !measured(x));
+                for (_, reveal) in &mut reveals {
+                    reveal.retain(|x| !measured(x));
+                }
+                reveals.retain(|(_, reveal)| !reveal.is_empty());
+                settle.extend(plan);
             }
             if !settle.is_empty() {
                 for l in rest.iter_mut().chain(states.values_mut().flatten()) {
@@ -1182,6 +1212,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             .or_default() += n;
     }
     untranslated.viewport_overlays = std::mem::take(&mut overlay_reports);
+    untranslated.scrolled_unmatched_entries = snap.scrolled_unmatched;
     untranslated.text_visibility = text_visibility(snap, &visuals);
     lap(&format!(
         "layers+placement (cpu s: rest {:.1}, states {:.1}, place {:.1}, pseudo {:.1})",
