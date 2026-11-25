@@ -861,6 +861,11 @@ fn translate_raw(
         })
         .collect();
     nodes.extend(texts);
+    if let Some(scrolled) = extra.get("__scrolled") {
+        let dir = dir.path().join("reconstruction").join("scrolled");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("page-00000-1000x800.json"), scrolled.to_string()).unwrap();
+    }
     let mut page = json!({
         "url": "https://t.test/", "viewport": {"width": 1000, "height": 800}, "color_scheme": "dark",
         "nodes": nodes,
@@ -869,7 +874,9 @@ fn translate_raw(
     });
     if let (Some(p), Some(e)) = (page.as_object_mut(), extra.as_object()) {
         for (k, v) in e {
-            p.insert(k.clone(), v.clone());
+            if k != "__scrolled" {
+                p.insert(k.clone(), v.clone());
+            }
         }
     }
     std::fs::write(pages.join("page-00000-1000x800.json"), page.to_string()).unwrap();
@@ -1416,4 +1423,109 @@ fn a_zero_opacity_rule_spelled_with_a_decimal_is_not_a_show_rule_and_short_durat
     };
     assert!(opacity_shown(&reduced("0ms"), 2));
     assert!(!opacity_shown(&reduced("0.05s"), 2));
+}
+
+#[test]
+fn the_measured_scrolled_state_is_written_for_what_it_shows_and_nothing_else() {
+    let a = |k: &'static str, v: &'static str| (k, v);
+    let p = translate_raw(
+        &[
+            (None, "html", vec![a("class", "")]),
+            (Some(0), "body", vec![a("class", "")]),
+            (Some(1), "div", vec![a("class", "card")]),
+            (Some(1), "div", vec![a("class", "hero")]),
+            (Some(1), "div", vec![a("class", "pulse")]),
+            (Some(1), "div", vec![a("class", "stale")]),
+        ],
+        &[
+            ("font-size", "16px"),
+            ("opacity", "0"),
+            ("visibility", "hidden"),
+            ("transform", "matrix(0.8, 0, 0, 0.8, 0, 0)"),
+        ],
+        &[".card, .hero, .pulse, .stale { opacity: 0; visibility: hidden; transform: scale(0.8) }"],
+        json!({"__scrolled": {
+        "version": 1, "viewport": "1000x800", "scroll_height": 3000, "elements": 4,
+        "changed": [
+            // shown after the scroll: opacity, visibility and the scale are all taken
+            ["0", "div", "card", {
+                "opacity": ["0", "1"], "visibility": ["hidden", "visible"],
+                "transform": ["matrix(0.8, 0, 0, 0.8, 0, 0)", "matrix(1, 0, 0, 1, 0, 0)"]}],
+            // hidden again at the end: not taken
+            ["1", "div", "hero", {"opacity": ["0", "0"], "visibility": ["visible", "hidden"]}],
+            // mid-animation value: not taken
+            ["2", "div", "pulse", {"opacity": ["0", "0.43"]}],
+            // the load value the collector saw is not the snapshot's: counted, not taken
+            ["3", "div", "stale", {"opacity": ["0.5", "1"]}],
+            // no such element
+            ["9", "div", "ghost", {"opacity": ["0", "1"]}],
+        ]}}),
+    );
+    let all = |n: usize| emitted(&p, n);
+    let card = all(2);
+    assert!(
+        card.contains("opacity-100") || card.contains("opacity:1"),
+        "{card}"
+    );
+    assert!(
+        card.contains("visibility:visible") || card.contains("visible"),
+        "{card}"
+    );
+    assert!(!card.contains("scale(0.8)"), "{card}");
+    for n in [3, 4, 5] {
+        let c = p.classes[&n].clone();
+        assert!(
+            c.contains("opacity-0") || c.contains("opacity:0"),
+            "{n}: {c}"
+        );
+    }
+    let u = &p.report.untranslated;
+    assert_eq!(u.scrolled_end_state_elements, 1, "{u:?}");
+    assert_eq!(u.scrolled_stale_properties, 1, "{u:?}");
+    assert_eq!(u.scrolled_unmatched_entries, 1, "{u:?}");
+}
+
+#[test]
+fn elements_the_page_ends_at_rest_are_shown_by_the_scrolled_defaults() {
+    let a = |k: &'static str, v: &'static str| (k, v);
+    let nodes = [
+        (None, "html", vec![a("class", "")]),
+        (Some(0), "body", vec![a("class", "")]),
+        (Some(1), "div", vec![a("class", "row")]),
+        (Some(1), "div", vec![a("class", "row")]),
+        (Some(1), "div", vec![a("class", "pinned")]),
+    ];
+    let p = translate_raw(
+        &nodes,
+        &[
+            ("font-size", "16px"),
+            ("opacity", "0"),
+            ("visibility", "hidden"),
+        ],
+        &[".row, .pinned { opacity: 0; visibility: hidden }"],
+        json!({"__scrolled": {
+            "version": 2, "viewport": "1000x800", "scroll_height": 3000, "elements": 3,
+            "changed": [],
+            // the two rows end visible; the pinned step is not listed (it is hidden again at the end)
+            "defaults": {"opacity": ["0", "1"], "visibility": ["0", "1"]}}}),
+    );
+    for n in [2, 3] {
+        let c = emitted(&p, n);
+        assert!(
+            c.contains("opacity-100") || c.contains("opacity:1"),
+            "{n}: {c}"
+        );
+    }
+    let c = p.classes[&4].clone();
+    assert!(c.contains("opacity-0") || c.contains("opacity:0"), "{c}");
+    assert_eq!(p.report.untranslated.scrolled_end_state_elements, 2);
+    // A file whose element count disagrees with the snapshot is not trusted.
+    let q = translate_raw(
+        &nodes,
+        &[("font-size", "16px"), ("opacity", "0")],
+        &[".row, .pinned { opacity: 0 }"],
+        json!({"__scrolled": {"version": 2, "elements": 900, "changed": [], "defaults": {"opacity": ["0", "1", "2"]}}}),
+    );
+    assert_eq!(q.report.untranslated.scrolled_end_state_elements, 0);
+    assert_eq!(q.report.untranslated.scrolled_unmatched_entries, 3);
 }
