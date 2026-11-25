@@ -1,17 +1,26 @@
-import { describe, expect, test } from 'bun:test';
-import { findChromium, loadPlaywright } from '../src/parity/driver';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { environment, findChromium, launch, loadPlaywright } from '../src/parity/driver';
 import { runExample, verdict, VARIANTS } from '../src/parity/example';
 
 // Real Chromium over the offline fixtures (no sockets). Reported as skipped, with the reason,
-// when Playwright or a browser binary is missing or cannot start (for example inside a sandbox).
+// when Playwright or the pinned browser is missing or cannot start (for example inside a sandbox).
+// MOCHI_REQUIRE_BROWSER=1 turns that skip into a failure.
+const out = mkdtempSync(join(tmpdir(), 'mochi-parity-example-'));
+afterAll(() => rmSync(out, { recursive: true, force: true }));
 let reason = '';
-try { loadPlaywright(); if (!findChromium()) reason = 'no Chromium binary (set MOCHI_CHROME)'; } catch (e) { reason = (e as Error).message.split('\n')[0]; }
+try { loadPlaywright(); findChromium(); } catch (e) { reason = (e as Error).message.split('\n')[0]; }
 let outcome: Awaited<ReturnType<typeof runExample>> | undefined;
 if (!reason) {
-  try { outcome = await runExample(undefined, () => {}); } catch (e) { reason = 'browser did not start: ' + (e as Error).message.split('\n')[0]; }
+  try { outcome = await runExample(out, () => {}); } catch (e) { reason = 'browser did not start: ' + (e as Error).message.split('\n')[0]; }
 }
 const t = outcome ? test : test.skip;
-if (!outcome) console.warn('parity browser tests skipped: ' + reason);
+if (!outcome) {
+  if (process.env.MOCHI_REQUIRE_BROWSER === '1') test('a browser is required (MOCHI_REQUIRE_BROWSER=1)', () => { throw new Error(reason); });
+  else console.warn('parity browser tests skipped: ' + reason);
+}
 
 describe('collector + driver on offline fixtures', () => {
   t('markup-only changes are accepted in every state', () => {
@@ -24,4 +33,49 @@ describe('collector + driver on offline fixtures', () => {
     if (v.unseenIn) expect(['identical', 'minor_only']).toContain(r.unseenIn!);
   });
   t('verdict() has no problems', () => expect(verdict(outcome!)).toEqual([]));
+  t('run.json records the environment and its key', () => {
+    const { env, envKey } = JSON.parse(readFileSync(join(out, 'run.json'), 'utf8'));
+    expect(Object.keys(env).sort()).toEqual(['arch', 'bun', 'chromium', 'cpus', 'executableSha256', 'launchArgs', 'os', 'pinned', 'playwright']);
+    if (!process.env.MOCHI_PLAYWRIGHT) expect(env.pinned).toBe(!process.env.MOCHI_CHROME);
+    expect(env.executableSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(envKey).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe('browser pin (no browser needed)', () => {
+  const pkg = resolve(import.meta.dir, '../node_modules/playwright-core');
+  const pinned = `chromium_headless_shell-${JSON.parse(readFileSync(join(pkg, 'browsers.json'), 'utf8')).browsers.find((b: { name: string }) => b.name === 'chromium-headless-shell').revision}`;
+  const withCache = async (shells: string[], run: (root: string) => unknown) => {
+    const root = mkdtempSync(join(tmpdir(), 'mochi-pw-cache-'));
+    for (const s of shells) { mkdirSync(join(root, s, 'any-platform'), { recursive: true }); writeFileSync(join(root, s, 'any-platform', 'chrome-headless-shell'), ''); }
+    const keys = ['MOCHI_CHROME', 'MOCHI_PLAYWRIGHT', 'PLAYWRIGHT_BROWSERS_PATH'], saved = keys.map(k => process.env[k]);
+    for (const k of keys) delete process.env[k];
+    process.env.PLAYWRIGHT_BROWSERS_PATH = root;
+    try { await run(root); } finally { keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; }); rmSync(root, { recursive: true }); }
+  };
+  test('playwright-core is the exact version package.json pins', () => {
+    const declared = JSON.parse(readFileSync(resolve(import.meta.dir, '../package.json'), 'utf8')).devDependencies['playwright-core'];
+    expect(declared).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8')).version).toBe(declared);
+  });
+  test('the launcher takes the shell of the pinned revision, not the newest cached one', async () => {
+    await withCache(['chromium_headless_shell-1', pinned, 'chromium_headless_shell-999999'], root => expect(findChromium()).toBe(join(root, pinned, 'any-platform', 'chrome-headless-shell')));
+  });
+  test('the launcher throws when the pinned shell is missing, whatever else is cached', async () => {
+    await withCache(['chromium_headless_shell-1', 'chromium_headless_shell-999999'], () => expect(launch(loadPlaywright())).rejects.toThrow(`${pinned}, the browser playwright-core`));
+  });
+  test('MOCHI_CHROME is an explicit override, recorded as unpinned under the same envKey when it is the same binary', async () => {
+    const browser = { version: async () => 'stub' };
+    await withCache([pinned], async root => {
+      const own = await environment(browser);
+      expect(own.env.pinned).toBe(true);
+      process.env.MOCHI_CHROME = join(root, pinned, 'any-platform', 'chrome-headless-shell');
+      expect(findChromium()).toBe(process.env.MOCHI_CHROME);
+      const override = await environment(browser);
+      expect(override.env.pinned).toBe(false);
+      expect(override.envKey).toBe(own.envKey);
+      writeFileSync(process.env.MOCHI_CHROME, 'another binary');
+      expect((await environment(browser)).envKey).not.toBe(own.envKey);
+    });
+  });
 });
