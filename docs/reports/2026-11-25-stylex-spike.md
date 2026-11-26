@@ -2,7 +2,9 @@
 
 Measured 2026-11-25 at `3fa794e` on macOS 27.0.1 (arm64), on a machine shared with seven
 other agent sessions, so the build timings Vite printed are not quoted. Fixture:
-`tests/fixtures/stylex-spike/`.
+`tests/fixtures/stylex-spike/`. Every command and failing variant below was run a second
+time the same day from a clean checkout of the fixture commit (`25e06de`) with an empty
+package cache, with the same results.
 
 **Result: StyleX 0.19.2 builds, serves and hydrates on the template's TanStack Start +
 Vite 8 stack with documented options only.** The first HTML response links a stylesheet
@@ -38,14 +40,16 @@ the build put the two stylesheets in opposite orders.
 
 The fixture's `bun.lock` started as a copy of `src/export_template/bun.lock`, and
 `bun install` then added and removed entries. Comparing the package entries of the two
-files (203 in the template, 175 in the fixture): 160 are identical. 15 are new: the four
-StyleX packages, four Babel helper and syntax plugins, `styleq`, `postcss-value-parser`,
-`@dual-bundle/import-meta-resolve`, `acorn`, and three that only moved. `unplugin` is
-2.3.11 at the top level for StyleX, with the template's 3.7.0 kept nested for
-`@tanstack/router-plugin`, and `magic-string` 0.30.21 moved up from under
-`@tanstack/router-generator`. 43 are gone: Tailwind, Base UI, Motion, `style-to-object`
-and their dependencies, which the fixture does not use. No package the template stack
-uses changed version.
+files (203 in the template, 175 in the fixture): 160 are identical. The other 15 fixture
+entries are 12 new packages (the four StyleX packages, four Babel helper and syntax
+plugins, `styleq`, `postcss-value-parser`, `@dual-bundle/import-meta-resolve`, `acorn`)
+and three entries for packages that now exist in two versions or moved: `unplugin` is
+2.3.11 at the top level for StyleX, the template's 3.7.0 is kept nested for
+`@tanstack/router-plugin` (which asks for `^3.5.0`), and `magic-string` 0.30.21 moved up
+from under `@tanstack/router-generator`. 43 template entries are gone: Tailwind, Base UI,
+Motion, `style-to-object` and their dependencies, which the fixture does not use;
+`magic-string` 1.4.5 is one of them, wanted only by `@tailwindcss/node`. No package the
+template stack uses changed version.
 
 Carried claims, re-checked today:
 
@@ -54,7 +58,7 @@ Carried claims, re-checked today:
   Astro (navigation of <https://stylexjs.com/docs/learn/installation/vite>).
 * Upstream examples pin `"vite": "^7.3.7"` (`examples/example-vite-react/package.json`
   and `examples/example-react-router/package.json` in `facebook/stylex`, branch `main`).
-  The examples directory has no TanStack Start example.
+  The examples directory has 15 entries and none is for TanStack Start or Astro.
 
 ## What the fixture is
 
@@ -119,8 +123,9 @@ asset.
 framework plugins to preserve Fast Refresh",
 <https://stylexjs.com/docs/api/configuration/unplugin>) and the one the fixture uses. With
 it moved to the end of the list, `bun run build` still exited 0 with the rule in both CSS
-outputs, and the dev server's first response carried the same two links and class names
-and `/virtual:stylex.css` the same rule. Fast Refresh was not exercised in either
+outputs (same asset hash), the dev server's first response carried the same two links,
+and `bun browser-check.ts` exited 0 against the build and against the dev server. So the
+position does not decide whether the CSS arrives. Fast Refresh was not exercised in either
 position.
 
 **One CSS file imported by the root route.** In a build the plugin appends the StyleX
@@ -129,8 +134,12 @@ response, so the build needs no link of its own.
 
 **Dev server: link the virtual stylesheet.** Without it, the dev server's first response
 linked only `/@tanstack-start/styles.css?routes=__root__%2C%2F` (the content of
-`global.css`), so no StyleX rule reached the page, while `GET /virtual:stylex.css`
-returned the rules with `Content-Type: text/css`. Adding
+`global.css`), so no StyleX rule reached the page before hydration (the check read
+`color: rgb(0, 0, 0)` and `padding-top: 0px` with JavaScript disabled), while
+`GET /virtual:stylex.css` returned the rules with `Content-Type: text/css`. With
+JavaScript on, the dev runtime then added the rules in a `<style>` element and the same
+page read the module's values, so the missing link shows only as unstyled first paint.
+Adding
 `links: import.meta.env.DEV ? [{ rel: 'stylesheet', href: '/virtual:stylex.css' }] : []`
 to the root route's `head()` puts the link in the first response.
 
