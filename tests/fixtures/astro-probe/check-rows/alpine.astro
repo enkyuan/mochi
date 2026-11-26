@@ -1,0 +1,13 @@
+---
+---
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Directive-like attribute names</title>
+  </head>
+  <body>
+    <section data-probe="attr-at"><button @click="open = true">a</button></section>
+    <section data-probe="attr-colon"><div :class="{ on: open }">b</div></section>
+    <section data-probe="attr-x-on"><button x-on:click="open = false">c</button></section>
+  </body>
+</html>

@@ -1,0 +1,26 @@
+---
+import Shell from '../layouts/Shell.astro'
+const directive = { 'set:html': '<b>spread</b>' }
+const directives = { 'client:load': '1', 'is:inline': '1', 'class:list': 'a b', 'define:vars': '1', 'transition:name': 'x', 'server:defer': '1', 'set:text': 't' }
+---
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Compiler rows</title>
+  </head>
+  <body>
+    <section data-probe="sc-div"><div class="x" /><i>after</i></section>
+    <section data-probe="sc-span"><span class="x" /><i>after</i></section>
+    <section data-probe="sc-custom"><core-tabs class="x" /><i>after</i></section>
+    <section data-probe="sc-textarea"><textarea name="t" /><i>after</i></section>
+    <section data-probe="sc-path"><svg viewBox="0 0 1 1"><path d="M0 0h1" /><circle r="1" /></svg><i>after</i></section>
+    <section data-probe="slot-inline"><core-tabs><slot is:inline name="tab">fallback</slot></core-tabs></section>
+    <section data-probe="slot-plain"><core-tabs><slot name="tab">fallback</slot></core-tabs></section>
+    <section data-probe="slot-attr-plain"><div><p slot="x">plain parent</p></div></section>
+    <section data-probe="slot-attr-layout"><Shell><p slot="x">direct child</p><div><p slot="x">nested</p></div><p>default</p></Shell></section>
+    <section data-probe="slot-attr-layout-spread"><Shell><p {...{ slot: 'x' }}>direct child through a spread</p></Shell></section>
+    <section data-probe="attr-xlink"><svg viewBox="0 0 1 1"><use xlink:href="#a" /></svg></section>
+    <section data-probe="attr-spread-directive"><div {...directive}>child</div></section>
+    <section data-probe="attr-spread-directives"><div {...directives}>child</div></section>
+  </body>
+</html>

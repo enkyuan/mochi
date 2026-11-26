@@ -1,0 +1,16 @@
+---
+// The runtime that prerendered this page, read by the runtime rows.
+const host = globalThis as { Bun?: { version: string }; process?: { version: string } }
+const runtime = host.Bun ? `bun ${host.Bun.version}` : `node ${host.process?.version}`
+---
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>route pay</title>
+  </head>
+  <body>
+    <p data-probe="route">pay</p>
+    <p data-probe="pathname">{Astro.url.pathname}</p>
+    <p data-probe="runtime">{runtime}</p>
+  </body>
+</html>
