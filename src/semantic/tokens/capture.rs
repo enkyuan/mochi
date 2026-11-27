@@ -126,7 +126,8 @@ pub struct Snapshot {
     /// sampled): their computed values may be mid-flight and are not cascade values.
     pub animated: std::collections::BTreeSet<usize>,
     /// Scrolled end state measured in a real browser (`reconstruction/scrolled/<page file>`, see
-    /// `scripts/tokens/collect-scrolled-state.js`): node -> `(property, at load, after scrolling)`.
+    /// `scripts/tokens/collect-scrolled-state.js`), for the elements shown at the end of the
+    /// scroll: node -> `(property, at load, after scrolling)`.
     pub scrolled: Scrolled,
     /// Entries of that file that did not match an element of this snapshot.
     pub scrolled_unmatched: usize,
@@ -385,10 +386,26 @@ impl Snapshot {
             .filter_map(|(i, n)| n.as_ref().map(|_| i))
     }
 
-    /// Read a scrolled-state file and match its elements to this snapshot's by their child path
-    /// below `<body>` (verifying the tag and first class); entries that do not match are counted.
+    /// Read a scrolled-state file (format version 3, see
+    /// `scripts/tokens/collect-scrolled-state.js`) and match its `changed` elements to this
+    /// snapshot's by their child path below `<body>` (verifying the tag and first class); entries
+    /// that do not match are counted. Only elements the file lists as `shown` (visible at the end
+    /// of the scroll and in the page's flow) are kept: one that is hidden again, under a faded-out
+    /// ancestor or in a pinned layer does not start in its end state.
     pub fn attach_scrolled(&mut self, json: &str) -> Result<()> {
         let value: serde_json::Value = serde_json::from_str(json)?;
+        if value["version"].as_u64() != Some(3) {
+            bail!(
+                "scrolled-state format version {} (this build reads 3: measure the page again with scripts/tokens/collect-scrolled-state.mjs)",
+                value["version"]
+            );
+        }
+        let shown: std::collections::HashSet<&str> = value["shown"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.as_str())
+            .collect();
         let body = self
             .elements()
             .find(|&n| self.element(n).is_some_and(|e| e.tag == "body"));
@@ -421,6 +438,9 @@ impl Snapshot {
                 self.scrolled_unmatched += 1;
                 continue;
             };
+            if !shown.contains(path) {
+                continue;
+            }
             let props: Vec<(String, String, String)> = diff
                 .iter()
                 .filter_map(|(p, v)| {
@@ -432,57 +452,6 @@ impl Snapshot {
                 })
                 .collect();
             self.scrolled.insert(n, props);
-        }
-        // `defaults`: per property, the elements that end at its resting value. Trusted only when
-        // the file's element count agrees with this snapshot's body, i.e. the paths mean the same.
-        let body_elements = {
-            let mut count = 0usize;
-            let mut stack = vec![body];
-            while let Some(n) = stack.pop() {
-                for &c in self.element_children(n) {
-                    count += 1;
-                    stack.push(c);
-                }
-            }
-            count
-        };
-        let listed = value["elements"].as_u64().unwrap_or(0) as usize;
-        if let Some(defaults) = value["defaults"].as_object() {
-            if listed.abs_diff(body_elements) * 50 > body_elements.max(1) {
-                self.scrolled_unmatched += defaults
-                    .values()
-                    .filter_map(|v| v.as_array())
-                    .map(Vec::len)
-                    .sum::<usize>();
-                return Ok(());
-            }
-            for (prop, paths) in defaults {
-                let rest = match prop.as_str() {
-                    "opacity" => "1",
-                    "visibility" => "visible",
-                    _ => "none",
-                };
-                for path in paths
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|p| p.as_str())
-                {
-                    let mut node = Some(body);
-                    for step in path.split('.') {
-                        node = step.parse::<usize>().ok().and_then(|i| {
-                            node.and_then(|n| self.element_children(n).get(i).copied())
-                        });
-                    }
-                    if let Some(n) = node {
-                        self.scrolled.entry(n).or_default().push((
-                            prop.clone(),
-                            "*".into(),
-                            rest.into(),
-                        ));
-                    }
-                }
-            }
         }
         Ok(())
     }

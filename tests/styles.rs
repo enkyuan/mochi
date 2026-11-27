@@ -833,6 +833,15 @@ fn translate_raw(
     rules: &[&str],
     extra: serde_json::Value,
 ) -> StylePlan {
+    try_translate_raw(nodes, computed, rules, extra).unwrap()
+}
+
+fn try_translate_raw(
+    nodes: &[RawNode],
+    computed: &[(&str, &str)],
+    rules: &[&str],
+    extra: serde_json::Value,
+) -> anyhow::Result<StylePlan> {
     let dir = tempfile::tempdir().unwrap();
     let pages = dir.path().join("reconstruction").join("pages");
     std::fs::create_dir_all(&pages).unwrap();
@@ -885,7 +894,6 @@ fn translate_raw(
         Path::new("reconstruction/pages/page-00000-1000x800.json"),
         &StyleOptions::standard(),
     )
-    .unwrap()
 }
 
 fn emitted(p: &StylePlan, node: usize) -> String {
@@ -1445,7 +1453,8 @@ fn the_measured_scrolled_state_is_written_for_what_it_shows_and_nothing_else() {
         ],
         &[".card, .hero, .pulse, .stale { opacity: 0; visibility: hidden; transform: scale(0.8) }"],
         json!({"__scrolled": {
-        "version": 1, "viewport": "1000x800", "scroll_height": 3000, "elements": 4,
+        "version": 3, "viewport": "1000x800", "scroll_height": 3000, "elements": 4,
+        "shown": ["0", "2", "3", "9"],
         "changed": [
             // shown after the scroll: opacity, visibility and the scale are all taken
             ["0", "div", "card", {
@@ -1486,7 +1495,7 @@ fn the_measured_scrolled_state_is_written_for_what_it_shows_and_nothing_else() {
 }
 
 #[test]
-fn elements_the_page_ends_at_rest_are_shown_by_the_scrolled_defaults() {
+fn only_elements_shown_at_the_end_of_the_scroll_start_in_their_measured_state() {
     let a = |k: &'static str, v: &'static str| (k, v);
     let nodes = [
         (None, "html", vec![a("class", "")]),
@@ -1495,19 +1504,26 @@ fn elements_the_page_ends_at_rest_are_shown_by_the_scrolled_defaults() {
         (Some(1), "div", vec![a("class", "row")]),
         (Some(1), "div", vec![a("class", "pinned")]),
     ];
+    let computed = [
+        ("font-size", "16px"),
+        ("opacity", "0"),
+        ("visibility", "hidden"),
+    ];
+    let rules = [".row, .pinned { opacity: 0; visibility: hidden }"];
+    let reveal = json!({"opacity": ["0", "1"], "visibility": ["hidden", "visible"]});
+    let changed = json!([
+        ["0", "div", "row", reveal],
+        ["1", "div", "row", reveal],
+        // revealed on the way, but in a pinned layer at the end: the file does not list it as shown
+        ["2", "div", "pinned", reveal],
+    ]);
     let p = translate_raw(
         &nodes,
-        &[
-            ("font-size", "16px"),
-            ("opacity", "0"),
-            ("visibility", "hidden"),
-        ],
-        &[".row, .pinned { opacity: 0; visibility: hidden }"],
+        &computed,
+        &rules,
         json!({"__scrolled": {
-            "version": 2, "viewport": "1000x800", "scroll_height": 3000, "elements": 3,
-            "changed": [],
-            // the two rows end visible; the pinned step is not listed (it is hidden again at the end)
-            "defaults": {"opacity": ["0", "1"], "visibility": ["0", "1"]}}}),
+            "version": 3, "viewport": "1000x800", "scroll_height": 3000, "elements": 3,
+            "changed": changed, "shown": ["0", "1"]}}),
     );
     for n in [2, 3] {
         let c = emitted(&p, n);
@@ -1518,14 +1534,57 @@ fn elements_the_page_ends_at_rest_are_shown_by_the_scrolled_defaults() {
     }
     let c = p.classes[&4].clone();
     assert!(c.contains("opacity-0") || c.contains("opacity:0"), "{c}");
-    assert_eq!(p.report.untranslated.scrolled_end_state_elements, 2);
-    // A file whose element count disagrees with the snapshot is not trusted.
-    let q = translate_raw(
+    let u = &p.report.untranslated;
+    assert_eq!(u.scrolled_end_state_elements, 2, "{u:?}");
+    assert_eq!(u.scrolled_unmatched_entries, 0, "{u:?}");
+    // A file in another format version is refused, not half-read.
+    let old = try_translate_raw(
         &nodes,
-        &[("font-size", "16px"), ("opacity", "0")],
-        &[".row, .pinned { opacity: 0 }"],
-        json!({"__scrolled": {"version": 2, "elements": 900, "changed": [], "defaults": {"opacity": ["0", "1", "2"]}}}),
+        &computed,
+        &rules,
+        json!({"__scrolled": {"version": 2, "elements": 3, "changed": changed,
+            "defaults": {"opacity": ["0", "1"]}}}),
     );
-    assert_eq!(q.report.untranslated.scrolled_end_state_elements, 0);
-    assert_eq!(q.report.untranslated.scrolled_unmatched_entries, 3);
+    let message = format!("{:#}", old.err().expect("a version 2 file is refused"));
+    assert!(message.contains("format version 2"), "{message}");
+}
+
+#[test]
+fn a_measured_end_state_replaces_the_reveal_guess_for_the_same_property() {
+    let a = |k: &'static str, v: &'static str| (k, v);
+    let p = translate_raw(
+        &[
+            (None, "html", vec![a("class", "")]),
+            (Some(0), "body", vec![a("class", "")]),
+            (Some(1), "ul", vec![a("class", "logos")]),
+            (Some(2), "li", vec![a("class", "logo")]),
+        ],
+        &[
+            ("font-size", "16px"),
+            ("opacity", "0"),
+            ("translate", "0px 12px"),
+        ],
+        &[
+            ".logo { opacity: 0; translate: 0 12px }",
+            ".logos.is-revealed .logo { opacity: 1; translate: 0px }",
+        ],
+        // The fade was measured; the offset was not, and is still revealed from the rule.
+        json!({"__scrolled": {
+            "version": 3, "viewport": "1000x800", "scroll_height": 3000, "elements": 2,
+            "changed": [["0.0", "li", "logo", {"opacity": ["0", "1"]}]],
+            "shown": ["0", "0.0"]}}),
+    );
+    let logo = &p.classes[&3];
+    assert!(opacity_shown(&p, 3), "{logo}");
+    assert!(
+        logo.contains("translate:0px") || logo.contains("translate-0"),
+        "{logo}"
+    );
+    let u = &p.report.untranslated;
+    assert_eq!(u.scrolled_end_state_elements, 1, "{u:?}");
+    assert_eq!(u.reveal_pre_state_elements, 1, "{u:?}");
+    // Each property is written, and counted, once.
+    assert_eq!(u.settled_from_computed.get("opacity"), Some(&1), "{u:?}");
+    assert_eq!(u.settled_from_computed.get("translate"), Some(&1), "{u:?}");
+    assert_eq!(p.report.check.different, 0, "{:?}", p.report.check.samples);
 }

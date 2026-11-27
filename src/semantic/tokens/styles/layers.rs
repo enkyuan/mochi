@@ -375,26 +375,6 @@ pub fn scrolled_plan(
     let mut stale = 0;
     for (prop, at_load, at_end) in scrolled {
         let (load, end) = (at_load.trim(), at_end.trim());
-        // `*`: the page ends this property at its resting value; hiding values the capture
-        // caught (opacity < 1, hidden, an offset or scale, a clip) are replaced by it.
-        if load == "*" {
-            let c = computed.get(prop).map(|v| v.trim());
-            let hiding = match (prop.as_str(), c) {
-                ("opacity", Some(v)) => v.parse::<f64>().is_ok_and(|n| n < 1.0),
-                ("visibility", Some(v)) => v == "hidden",
-                ("transform" | "translate" | "scale" | "rotate", Some(v)) => !identity(prop, v),
-                ("clip-path", Some(v)) => v != "none",
-                _ => false,
-            };
-            if hiding {
-                out.push(Settle {
-                    prop: prop.clone(),
-                    author: "*".into(),
-                    value: end.to_string(),
-                });
-            }
-            continue;
-        }
         // Only changes that show the element: hiding it again after the visitor has scrolled past
         // (the hero, a pinned step) is not what a page should start in.
         let value = match prop.as_str() {
