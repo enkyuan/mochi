@@ -6,14 +6,19 @@
 // scrolling the whole page top to bottom", so the translated styles can start in the state a
 // visitor ends up seeing. Run it in the page the capture was taken from (same viewport):
 //
-//   Playwright / Chrome DevTools:  await page.evaluate(`(${collectScrolledState})()`)
-//   Browser pane `javascript_tool`: paste the function and call `await collectScrolledState()`
+//   Playwright:  await page.addScriptTag({ path: 'scripts/tokens/collect-scrolled-state.js' });
+//                await page.evaluate(() => collectScrolledState())
+//   Browser pane `javascript_tool`: paste this file and call `await collectScrolledState()`
+// (the whole file: the function alone lacks `visibleAtEnd` and `summarize`).
 //
 // Elements are named by their child-element path below <body>, ignoring tags a capture does not
-// record (script, style, noscript, template, link, meta), so the result can be matched to the
-// capture's DOM without relying on indices. The scroll is a continuous ramp: scripts that drive
-// reveals from the scroll position (Lenis, GSAP ScrollTrigger, a custom loop) need to see it
-// move, not jump. Idempotent; scrolls back to the top when done.
+// record (script, style, noscript, template, link, meta, by local name in any namespace like
+// `omit` in src/source_capture.js: an inline SVG's <style> is skipped too), so the result can be
+// matched to the capture's DOM without relying on indices. Only light-DOM children are walked:
+// what a capture records inside a shadow root or a frame comes after them and is not measured.
+// The scroll is a continuous ramp: scripts that drive reveals from the scroll position (Lenis,
+// GSAP ScrollTrigger, a custom loop) need to see it move, not jump. Idempotent; scrolls back to
+// the top when done.
 //
 // Output (`reconstruction/scrolled/<page file name>`):
 //   { version: 3, viewport: "1440x900", scroll_height, elements,
@@ -22,7 +27,12 @@
 // `shown` lists the elements a visitor sees at the end of the scroll: displayed, not faded out or
 // hidden themselves or through an ancestor, with some size, and not part of a fixed/sticky layer
 // (a pinned finale or a story stage is a moment of the scroll, not part of the page's flow). A
-// translation starts these elements in the state they end in. `changed` is for people.
+// translation starts these elements in the state they end in, read from their `changed` entries
+// (`Snapshot::attach_scrolled`); the entries of elements that are not shown are for people.
+// `shown` is tested once, with the page at the bottom: a page that hides again what the visitor
+// has scrolled past (sections that fade out behind them) lists almost nothing, and then almost
+// none of its measurement is used. Nothing is sampled on the way down, unlike the "ever visible"
+// count of measure-text-visibility.mjs.
 async function collectScrolledState(options = {}) {
   const {
     step = 40, // px per frame of the ramp
@@ -46,8 +56,8 @@ async function collectScrolledState(options = {}) {
     throw new Error('collectScrolledState: the page is not in a visible tab');
   }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const ignored = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'LINK', 'META']);
-  const recorded = (el) => !ignored.has(el.tagName);
+  const ignored = new Set(['script', 'style', 'noscript', 'template', 'link', 'meta']);
+  const recorded = (el) => !ignored.has(el.localName.toLowerCase());
   const all = [];
   const paths = [];
   (function walk(parent, path) {
