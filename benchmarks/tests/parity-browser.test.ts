@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { environment, findChromium, launch, loadPlaywright } from '../src/parity/driver';
@@ -48,7 +48,7 @@ describe('browser pin (no browser needed)', () => {
   const withCache = async (shells: string[], run: (root: string) => unknown) => {
     const root = mkdtempSync(join(tmpdir(), 'mochi-pw-cache-'));
     for (const s of shells) { mkdirSync(join(root, s, 'any-platform'), { recursive: true }); writeFileSync(join(root, s, 'any-platform', 'chrome-headless-shell'), ''); }
-    const keys = ['MOCHI_CHROME', 'MOCHI_PLAYWRIGHT', 'PLAYWRIGHT_BROWSERS_PATH'], saved = keys.map(k => process.env[k]);
+    const keys = ['MOCHI_CHROME', 'MOCHI_PLAYWRIGHT', 'PLAYWRIGHT_BROWSERS_PATH', 'INIT_CWD'], saved = keys.map(k => process.env[k]);
     for (const k of keys) delete process.env[k];
     process.env.PLAYWRIGHT_BROWSERS_PATH = root;
     try { await run(root); } finally { keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; }); rmSync(root, { recursive: true }); }
@@ -69,13 +69,44 @@ describe('browser pin (no browser needed)', () => {
     await withCache([pinned], async root => {
       const own = await environment(browser);
       expect(own.env.pinned).toBe(true);
-      process.env.MOCHI_CHROME = join(root, pinned, 'any-platform', 'chrome-headless-shell');
+      process.env.MOCHI_CHROME = join(root, 'chrome-elsewhere');
+      writeFileSync(process.env.MOCHI_CHROME, ''); // the bytes of the pinned stub, at another path
       expect(findChromium()).toBe(process.env.MOCHI_CHROME);
       const override = await environment(browser);
       expect(override.env.pinned).toBe(false);
       expect(override.envKey).toBe(own.envKey);
       writeFileSync(process.env.MOCHI_CHROME, 'another binary');
       expect((await environment(browser)).envKey).not.toBe(own.envKey);
+    });
+    await withCache([], async root => {
+      process.env.MOCHI_CHROME = join(root, 'chrome-elsewhere');
+      expect(await launch({ chromium: { launch: async (o: { executablePath: string }) => o.executablePath } })).toBe(process.env.MOCHI_CHROME);
+    });
+  });
+  test('PLAYWRIGHT_BROWSERS_PATH is read as Playwright reads it: relative to INIT_CWD, and 0 as .local-browsers in the package', async () => {
+    await withCache([pinned], root => {
+      Object.assign(process.env, { INIT_CWD: root, PLAYWRIGHT_BROWSERS_PATH: '.' });
+      expect(findChromium()).toBe(join(root, pinned, 'any-platform', 'chrome-headless-shell'));
+    });
+    const other = join('node_modules', 'playwright-core'), shell = join(other, '.local-browsers', 'chromium_headless_shell-7');
+    await withCache([shell], async root => {
+      writeFileSync(join(root, other, 'package.json'), JSON.stringify({ name: 'playwright-core', version: '0.0.0' }));
+      writeFileSync(join(root, other, 'browsers.json'), JSON.stringify({ browsers: [{ name: 'chromium-headless-shell', revision: '7' }] }));
+      Object.assign(process.env, { MOCHI_PLAYWRIGHT: join(root, 'node_modules'), PLAYWRIGHT_BROWSERS_PATH: '0' });
+      expect(findChromium()).toBe(realpathSync(join(root, shell, 'any-platform', 'chrome-headless-shell'))); // require.resolve follows symlinks
+      expect((await environment({ version: async () => 'stub' })).env).toMatchObject({ playwright: '0.0.0', pinned: false });
+    });
+  });
+  test('without a browser the suite skips, and fails under MOCHI_REQUIRE_BROWSER=1', async () => {
+    // The name filter selects the browser tests and the required-browser test, so the child never runs this test again.
+    const run = (flag: string) => Bun.spawnSync([process.execPath, 'test', 'tests/parity-browser.test.ts', '-t', 'a browser is required|collector \\+ driver'], { cwd: resolve(import.meta.dir, '..'), env: { ...process.env, MOCHI_REQUIRE_BROWSER: flag }, stdout: 'pipe', stderr: 'pipe' });
+    await withCache([], () => {
+      const required = run('1'), optional = run('');
+      expect(required.exitCode).toBe(1);
+      expect(required.stderr.toString()).toMatch(new RegExp(`error: ${pinned}, the browser playwright-core .* is not installed[^]*\\(fail\\) a browser is required`));
+      expect(optional.stderr.toString()).toContain(`parity browser tests skipped: ${pinned}, the browser playwright-core`);
+      expect(optional.stderr.toString()).toContain(' 0 fail');
+      expect(optional.exitCode).toBe(0);
     });
   });
 });

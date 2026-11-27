@@ -3,7 +3,8 @@
 // already running `mochi serve <capture>` (original) and generated app (candidate).
 // Playwright is the exact-pinned playwright-core devDependency and the browser is the headless
 // shell of that version (`bunx playwright-core install chromium-headless-shell` in benchmarks/).
-// MOCHI_PLAYWRIGHT and MOCHI_CHROME override them; environment() then records the run as unpinned.
+// MOCHI_PLAYWRIGHT and MOCHI_CHROME override them; environment() records the run as unpinned under
+// MOCHI_CHROME, or when the playwright-core that loaded is not the version package.json pins.
 // Without a Chromium binary, use the Browser
 // pane path in docs/PARITY.md instead.
 import { createRequire } from 'node:module';
@@ -26,15 +27,20 @@ function playwrightRequire(): NodeJS.Require {
     const req = createRequire(join(dir, 'noop.js'));
     try { req.resolve('playwright-core/package.json'); return req; } catch (e) { errors.push(`${dir}: ${(e as Error).message.split('\n')[0]}`); }
   }
-  throw new Error('playwright-core not found. Run `bun install` in benchmarks/, or set MOCHI_PLAYWRIGHT to a node_modules directory containing it (the run is then unpinned).\n' + errors.join('\n'));
+  throw new Error('playwright-core not found. Run `bun install` in benchmarks/, or set MOCHI_PLAYWRIGHT to a node_modules directory containing it (the run is unpinned if its version differs from the package.json pin).\n' + errors.join('\n'));
 }
 export function loadPlaywright(): any { return playwrightRequire()('playwright-core'); }
-/** MOCHI_CHROME, else the headless shell of exactly the revision the resolved playwright-core installs: never another cached one. */
+/**
+ * MOCHI_CHROME, else the headless shell of exactly the revision the resolved playwright-core installs: never another cached one.
+ * PLAYWRIGHT_BROWSERS_PATH is read as Playwright's registry reads it: `0` is `.local-browsers` inside the package, a relative
+ * path is resolved against INIT_CWD or the working directory. Not mirrored, and failing closed with the error below: the
+ * npm_config_ spellings of that variable, XDG_CACHE_HOME, and browsers.json `revisionOverrides` (none for this shell in the pinned version).
+ */
 export function findChromium(): string {
   if (process.env.MOCHI_CHROME) return process.env.MOCHI_CHROME;
-  const req = playwrightRequire();
-  const { revision } = JSON.parse(readFileSync(join(dirname(req.resolve('playwright-core/package.json')), 'browsers.json'), 'utf8')).browsers.find((b: { name: string }) => b.name === 'chromium-headless-shell');
-  const roots = process.env.PLAYWRIGHT_BROWSERS_PATH ? [process.env.PLAYWRIGHT_BROWSERS_PATH] : [join(homedir(), 'Library/Caches/ms-playwright'), join(homedir(), '.cache/ms-playwright')];
+  const req = playwrightRequire(), pkg = dirname(req.resolve('playwright-core/package.json')), browsersPath = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  const { revision } = JSON.parse(readFileSync(join(pkg, 'browsers.json'), 'utf8')).browsers.find((b: { name: string }) => b.name === 'chromium-headless-shell');
+  const roots = browsersPath ? [resolve(process.env.INIT_CWD || process.cwd(), browsersPath === '0' ? join(pkg, '.local-browsers') : browsersPath)] : [join(homedir(), 'Library/Caches/ms-playwright'), join(homedir(), '.cache/ms-playwright')];
   for (const root of roots) {
     const base = join(root, `chromium_headless_shell-${revision}`);
     if (!existsSync(base)) continue;
@@ -48,6 +54,8 @@ export function findChromium(): string {
 /**
  * What rendered a run. `envKey` hashes the fields that can change layout or pixels; runs with different keys were
  * not measured on the same renderer. `pinned` is false under MOCHI_CHROME or a playwright-core other than the package.json pin.
+ * `executableSha256` covers the executable file only: the libraries and data files shipped beside it (and, under MOCHI_CHROME
+ * pointing into an app bundle, the framework behind the launcher) and the installed fonts are not in the key.
  */
 export async function environment(browser: any) {
   const playwright: string = playwrightRequire()('playwright-core/package.json').version;
