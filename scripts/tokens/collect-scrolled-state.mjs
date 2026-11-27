@@ -69,13 +69,13 @@ const properties = ['opacity', 'visibility', 'display', 'transform', 'translate'
 // Runs in the page: name every element below <body> by its child path (skipping tags a capture
 // does not record) and read the properties.
 const install = (props) => {
-  const ignored = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'LINK', 'META']);
+  const ignored = new Set(['script', 'style', 'noscript', 'template', 'link', 'meta']);
   const all = [];
   const paths = [];
   (function walk(parent, path) {
     let i = 0;
     for (const child of parent.children) {
-      if (ignored.has(child.tagName)) continue;
+      if (ignored.has(child.localName.toLowerCase())) continue;
       const p = path ? `${path}.${i}` : String(i);
       all.push(child);
       paths.push(p);
