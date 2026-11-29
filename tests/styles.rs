@@ -1660,7 +1660,8 @@ fn a_measured_end_state_is_applied_only_at_widths_that_activate_the_captured_rul
     assert_eq!(q.report.check.different, 0, "{:?}", q.report.check.samples);
 }
 
-// ----- Review round 1 of the scrolled-state increment: each failed before its fix -------------
+// ----- Review rounds of the scrolled-state increment: each failed before its fix, except the
+// identity-tolerance test, which pins existing behaviour -----------------------------------------
 
 #[test]
 fn a_measured_end_state_keeps_the_values_hover_declares() {
@@ -1673,6 +1674,7 @@ fn a_measured_end_state_keeps_the_values_hover_declares() {
             (Some(1), "p", vec![A("class", "x")]),
             (Some(1), "p", vec![A("class", "y")]),
             (Some(1), "p", vec![A("class", "z")]),
+            (Some(1), "p", vec![A("class", "w")]),
         ],
         &[
             ("font-size", "16px"),
@@ -1685,6 +1687,9 @@ fn a_measured_end_state_keeps_the_values_hover_declares() {
             // No rule declares the opacity (a scroll timeline owns it): nothing is written.
             "@keyframes f { from { opacity: 0 } to { opacity: 1 } }",
             ".z { animation: f linear both; animation-timeline: view() }",
+            // `:hover` declares no opacity: it gets the measured end too, or the card would
+            // vanish on hover.
+            ".w { opacity: 0 } .w:hover { color: red }",
         ],
         json!({"__scrolled": {
             "version": 3, "viewport": "1000x800", "scroll_height": 3000, "elements": 3,
@@ -1692,8 +1697,9 @@ fn a_measured_end_state_keeps_the_values_hover_declares() {
                 ["0", "p", "x", {"opacity": ["0", "1"]}],
                 ["1", "p", "y", {"transform": ["matrix(1, 0, 0, 1, 0, 20)", "none"]}],
                 ["2", "p", "z", {"opacity": ["0", "1"]}],
+                ["3", "p", "w", {"opacity": ["0", "1"]}],
             ],
-            "shown": ["0", "1", "2"]}}),
+            "shown": ["0", "1", "2", "3"]}}),
     );
     let x = emitted(&p, 2);
     assert!(opacity_shown(&p, 2), "{x}");
@@ -1702,8 +1708,12 @@ fn a_measured_end_state_keeps_the_values_hover_declares() {
     assert!(y.contains("[transform:none]"), "{y}");
     assert!(y.contains("hover:[transform:translateY(-4px)]"), "{y}");
     assert!(!p.classes[&4].contains("opacity"), "{}", p.classes[&4]);
+    let w = emitted(&p, 5);
+    assert!(opacity_shown(&p, 5), "{w}");
+    assert!(w.contains("hover:[color:red]"), "{w}");
+    assert!(!w.contains("hover:opacity-0"), "{w}");
     let u = &p.report.untranslated;
-    assert_eq!(u.scrolled_end_state_elements, 2, "{u:?}");
+    assert_eq!(u.scrolled_end_state_elements, 3, "{u:?}");
     assert_eq!(p.report.check.different, 0, "{:?}", p.report.check.samples);
 }
 
@@ -1717,11 +1727,15 @@ fn another_captured_viewport_brings_its_own_measured_end_state() {
         (Some(1), "p", vec![A("class", "x")]),
     ];
     let computed = [("font-size", "16px"), ("opacity", "0")];
-    let rules = [".x { opacity: 0 } @media (min-width: 600px) { .x { margin-top: 1px } }"];
+    let rules = [
+        ".x { opacity: 0 } .x:hover { color: red }",
+        "@media (min-width: 600px) { .x { margin-top: 1px } }",
+    ];
     let narrow = |load: &str| {
         json!({"__other": [375, {
             "version": 3, "viewport": "375x800", "scroll_height": 3000, "elements": 1,
-            "changed": [["0", "p", "x", {"opacity": [load, "1"]}]],
+            // The second entry names no element of the page.
+            "changed": [["0", "p", "x", {"opacity": [load, "1"]}], ["9", "p", "x", {"opacity": ["0", "1"]}]],
             "shown": ["0"]}]})
     };
     let p = reveal_page(&nodes, &computed, &rules, narrow("0"));
@@ -1729,9 +1743,15 @@ fn another_captured_viewport_brings_its_own_measured_end_state() {
     let has = |class: &str| c.split_whitespace().any(|x| x == class);
     assert!(has("opacity-100"), "{c}");
     assert!(has("min-[600px]:opacity-0"), "{c}");
+    // `:hover` declares no opacity, so below 600px it is shown on hover as well.
+    assert!(
+        has("hover:[color:red]") && !c.contains("hover:opacity-0"),
+        "{c}"
+    );
     let o = &p.report.untranslated.viewport_overlays;
     assert!(o.len() == 1 && o[0].skipped.is_none(), "{o:?}");
     assert_eq!(p.report.untranslated.scrolled_stale_properties, 0);
+    assert_eq!(p.report.untranslated.scrolled_unmatched_entries, 1);
     // A load value the 375px snapshot does not have is counted, not taken.
     let q = reveal_page(&nodes, &computed, &rules, narrow("0.5"));
     assert!(!opacity_shown(&q, 2), "{}", q.classes[&2]);
