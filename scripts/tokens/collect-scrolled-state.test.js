@@ -116,9 +116,9 @@ const raw = (over = {}) => ({
 });
 
 describe('trace entries', () => {
-  test('only elements whose traced properties changed get an entry, with the first offset of the way down', () => {
-    const { entries } = traceEntries(raw({ end: ['a', 'b', 'a'], top: ['a', 'b', 'a'], flips: [[], [[400, 'up', true], [640, 'down', true]], []] }));
-    expect(entries.map((e) => [e.path, e.first])).toEqual([['0.0', 640]]);
+  test('only elements whose traced properties changed get an entry, with the first offset of the way down or of the settle at the bottom', () => {
+    const { entries } = traceEntries(raw({ end: ['a', 'b', 'b'], top: ['a', 'b', 'b'], flips: [[], [[400, 'up', true], [640, 'down', true]], [[1200, 'end', true]]] }));
+    expect(entries.map((e) => [e.path, e.first])).toEqual([['0.0', 640], ['1', 1200]]);
   });
   test('changed at the bottom and still changed at the top is once-only; back to load at the top is reversible; changed only on the way is transient', () => {
     const { entries } = traceEntries(
@@ -264,36 +264,49 @@ const collect = async (...args) => {
   return { code, stderr };
 };
 const readJson = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null);
-let server;
+// The fixture is served on two loopback origins: `siteUrl` stands for the capture's live site,
+// `replayUrl` for `mochi serve <capture>` (a second origin, so that a replay run that measured,
+// or let a request reach, the live origin is told apart). Each logs the requests it answered.
+const servers = [];
+const hits = { live: [], replay: [] };
 let siteUrl = '';
+let replayUrl = '';
 const runs = {};
 // A hand-made capture of the fixture site (a manifest and one snapshot per page, the fields the
-// collector reads): the native page with a request to another origin, and a page whose wheel
-// handler holds it still or lets it creep, both of which the collector must refuse.
+// collector reads): the native page with requests to other origins (its server's other loopback
+// name, and the live origin), and a page whose wheel handler holds it still or lets it creep,
+// both of which the collector must refuse.
 const capture = join(out, 'capture');
-const capturePages = [
-  ['page-reveal.json', '/scroll/reveal/?probe'],
-  ['page-stall.json', '/scroll/stall/'],
-  ['page-creep.json', '/scroll/stall/?by=4'],
-];
 const scrolledFile = (name, replay) => join(capture, 'reconstruction', 'scrolled', ...(replay ? ['replay'] : []), name);
 if (!reason) {
-  server = Bun.serve({
-    hostname: '127.0.0.1',
-    port: 0,
-    fetch(req) {
-      const path = join(site, decodeURIComponent(new URL(req.url).pathname));
-      const file = path.endsWith('/') ? join(path, 'index.html') : path;
-      return path.startsWith(site) && existsSync(file) ? new Response(Bun.file(file)) : new Response('', { status: 404 });
-    },
-  });
-  siteUrl = `http://127.0.0.1:${server.port}`;
+  for (const log of [hits.live, hits.replay]) {
+    servers.push(
+      Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        fetch(req) {
+          const u = new URL(req.url);
+          log.push(u.pathname + u.search);
+          const path = join(site, decodeURIComponent(u.pathname));
+          const file = path.endsWith('/') ? join(path, 'index.html') : path;
+          return path.startsWith(site) && existsSync(file) ? new Response(Bun.file(file)) : new Response('', { status: 404 });
+        },
+      }),
+    );
+  }
+  [siteUrl, replayUrl] = servers.map((s) => `http://127.0.0.1:${s.port}`);
   for (const [name, path, ...args] of [['smooth', 'smooth/'], ['over-cap', 'over-cap/'], ['grow', 'stall/?grow'], ['capped', 'reveal/', '--leg-ms', '1']]) {
     const file = join(out, `${name}.json`);
     runs[name] = { ...(await collect(`${siteUrl}/scroll/${path}`, '--viewport', '1440x900', '--out', file, ...args)), result: readJson(file) };
   }
   mkdirSync(join(capture, 'reconstruction', 'pages'), { recursive: true });
-  const manifest = { source: `${siteUrl}/`, browser: null, capturedAt: Date.now(), external_hosts: [], pages: [] };
+  // Cloned a minute ago, by the browser the clone recorded (not the one the collector runs).
+  const manifest = { source: `${siteUrl}/`, browser: 'HeadlessChrome/1.0.0.0', capturedAt: Date.now() - 60000, external_hosts: [], pages: [] };
+  const capturePages = [
+    ['page-reveal.json', `/scroll/reveal/?probe=${encodeURIComponent(siteUrl)}`],
+    ['page-stall.json', '/scroll/stall/'],
+    ['page-creep.json', '/scroll/stall/?by=4'],
+  ];
   for (const [name, path] of capturePages) {
     manifest.pages.push({ url: `${siteUrl}${path}`, final_url: `${siteUrl}${path}`, source_evidence: [`reconstruction/pages/${name}`] });
     writeFileSync(join(capture, 'reconstruction', 'pages', name), JSON.stringify({ url: `${siteUrl}${path}`, viewport: { width: 1440, height: 900 }, color_scheme: 'dark' }));
@@ -301,10 +314,13 @@ if (!reason) {
   writeFileSync(join(capture, 'manifest.json'), JSON.stringify(manifest));
   runs.live = await collect('--capture', capture, '--origin', 'live');
   runs.live.result = readJson(scrolledFile('page-reveal.json', false));
-  runs.replay = await collect('--capture', capture, '--origin', siteUrl);
+  hits.live.length = 0;
+  hits.replay.length = 0;
+  runs.replay = await collect('--capture', capture, '--origin', replayUrl);
   runs.replay.result = readJson(scrolledFile('page-reveal.json', true));
   runs.replay.live = readJson(scrolledFile('page-reveal.json', false));
-  server.stop(true);
+  runs.replay.hits = { live: [...hits.live], replay: [...hits.replay] };
+  for (const s of servers) s.stop(true);
   if (!runs.live.result) reason = 'collector failed: ' + runs.live.stderr.split('\n').slice(-4).join(' ');
 }
 const bt = reason ? test.skip : test;
@@ -334,9 +350,13 @@ describe('collector on the scroll fixture pages', () => {
     bt(`${page}: every authored behaviour is listed and classified, first offsets within the trace's resolution`, () => {
       const r = runs[run].result;
       expect(r.completeness.truncated).toBe(false);
+      // Both legs ran and are counted.
+      const { legs } = r.completeness;
+      expect([legs.down.steps > 0, legs.up.steps > 0, r.completeness.steps]).toEqual([true, true, legs.down.steps + legs.up.steps]);
       expect(r.source.kind).toBe(kind);
+      // A smooth scroller's lag widens the bound, but not past two wheel steps on this page.
       if (page === 'reveal') expect([r.trace.drift, r.trace.resolution]).toEqual([0, r.trace.wheel]);
-      else expect(r.trace.drift).toBeGreaterThan(0);
+      else expect([r.trace.drift > 0, r.trace.resolution <= 2 * r.trace.wheel]).toEqual([true, true]);
       const byPath = Object.fromEntries(r.trace.entries.map((e) => [e.path, e]));
       expect(Object.keys(byPath).sort()).toEqual(authored.map((a) => a[0]));
       for (const [path, kind, owner, writer, top] of authored) {
@@ -351,22 +371,30 @@ describe('collector on the scroll fixture pages', () => {
       expect(r.trace.owners['0.5'].attributes.map((a) => a[0])).toEqual(['in-view']);
     });
   }
-  bt('capture mode: live and replay land in their own places, agree, and record the capture they measured', () => {
+  bt('capture mode: live and replay land in their own places, agree, and record the capture and origin they measured', () => {
     const live = runs.live.result;
     const replay = runs.replay.result;
     const sha = (file) => createHash('sha256').update(readFileSync(join(capture, file))).digest('hex');
-    for (const [r, kind] of [[live, 'live'], [replay, 'replay']]) {
-      expect(r.source).toMatchObject({ kind, origin: siteUrl, captureManifestSha256: sha('manifest.json'), snapshotSha256: sha('reconstruction/pages/page-reveal.json') });
+    for (const [r, kind, origin] of [[live, 'live', siteUrl], [replay, 'replay', replayUrl]]) {
+      expect(r.source).toMatchObject({ kind, origin, captureManifestSha256: sha('manifest.json'), snapshotSha256: sha('reconstruction/pages/page-reveal.json'), captureBrowser: 'HeadlessChrome/1.0.0.0' });
+      // Seconds since the clone, which the manifest dates a minute before the runs.
+      expect(typeof r.source.gapSeconds).toBe('number');
+      expect(r.source.gapSeconds >= 60 && r.source.gapSeconds < 3600).toBe(true);
       expect(r.env.pinned).toBe(true);
     }
+    // The replay run loaded the page from the replay origin, and nothing reached the live one.
+    expect(runs.replay.hits.replay.some((h) => h.startsWith('/scroll/reveal/?probe='))).toBe(true);
+    expect(runs.replay.hits.live).toEqual([]);
     // The replay run wrote beside the live file and left it as it was.
     expect(runs.replay.live).toEqual(live);
     const paths = (r) => new Set(r.trace.entries.map((e) => `${e.path} ${e.kind}`));
     expect([...paths(replay)].sort()).toEqual([...paths(live)].sort());
     expect(replay.changed.map((c) => c[0])).toEqual(live.changed.map((c) => c[0]));
-    // The page's request to the server's other loopback name was outside the fence.
-    expect(live.blocked).toEqual([`localhost:${new URL(siteUrl).port}`]);
-    expect(replay.blocked).toEqual(live.blocked);
+    // The page's request to its server's other loopback name was outside both fences; its request
+    // to the live origin passed live and was blocked in replay, which may load only its own.
+    const port = (u) => new URL(u).port;
+    expect(live.blocked).toEqual([`localhost:${port(siteUrl)}`]);
+    expect(replay.blocked).toEqual([`127.0.0.1:${port(siteUrl)}`, `localhost:${port(replayUrl)}`]);
   });
   bt('a run that does not reach its end is refused, exit 1 and nothing written: over the cap, over the time cap, grown at the bottom, stalled, over the step budget', () => {
     expect([runs['over-cap'].code, runs['over-cap'].result]).toEqual([1, null]);

@@ -29,10 +29,12 @@ const onScroll = () => {
 addEventListener('scroll', onScroll, { passive: true });
 onScroll();
 // With ?probe, a request to another origin (this server under its other loopback name), which a
-// collector fenced to the capture's origins must block.
-if (new URLSearchParams(location.search).has('probe')) {
+// collector fenced to the capture's origins must block; with ?probe=<origin>, one to that origin
+// as well (the capture's live origin, which a replay must not load).
+const probe = new URLSearchParams(location.search).get('probe');
+if (probe !== null) {
   const other = location.hostname === 'localhost' ? '127.0.0.1' : 'localhost';
-  fetch(`${location.protocol}//${other}:${location.port}/scroll/reveal.css`).catch(() => {});
+  for (const origin of [`${location.protocol}//${other}:${location.port}`, probe].filter(Boolean)) fetch(`${origin}/scroll/reveal.css`).catch(() => {});
 }
 if (document.body.hasAttribute('data-smooth')) {
   let target = 0;
