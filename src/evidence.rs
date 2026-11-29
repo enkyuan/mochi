@@ -136,6 +136,13 @@ pub struct Bounds {
     pub width: f64,
     pub height: f64,
 }
+/// Scroll offset of a container as distance from its scroll start, in CSS pixels: never negative,
+/// also for right-to-left and reversed-flex containers whose `scrollLeft`/`scrollTop` count down.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Scroll {
+    pub left: f64,
+    pub top: f64,
+}
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Control {
     pub value: Option<String>,
@@ -154,6 +161,9 @@ pub enum Content {
         pseudo: BTreeMap<String, usize>,
         control: Option<Control>,
         bounds: Bounds,
+        /// How far a scrolled container is from its scroll start, recorded only when non-zero.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scroll: Option<Scroll>,
     },
     Text {
         value: String,
@@ -426,7 +436,14 @@ impl Capture {
                     pseudo,
                     control,
                     bounds,
+                    scroll,
                 } => {
+                    ensure!(
+                        scroll.as_ref().is_none_or(|s| [s.left, s.top]
+                            .iter()
+                            .all(|v| v.is_finite() && *v >= 0.0)),
+                        "invalid source scroll offset"
+                    );
                     ensure!(
                         !tag.is_empty() && tag.len() <= 128 && namespace.len() <= 1024,
                         "invalid source element"
