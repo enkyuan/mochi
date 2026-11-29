@@ -3,9 +3,12 @@
 //   bun agent-schema/scripts/node-id-stability.ts [--out report.json] <page-model dir>...
 //
 // Each dir is the output of `mochi semantic <capture> --page-model -o <dir>` (index.json and
-// pages/). Page models are grouped by URL and viewport; identical files count once, so cloned
-// captures do not inflate the rate. Pairs are every two distinct captures of the same URL and
-// viewport (recapture) and every two viewports inside one capture (between viewports). Per pair X,
+// pages/). Page models are grouped by URL and viewport, and a byte-identical page model counts
+// once, whether it comes from a copied capture dir or from a distinct capture (different evidence
+// bytes) that produced the same model. That weights each distinct page model once rather than each
+// capture: a weighting choice, not clone removal; counting one model per capture dir gives more
+// identical pairs and so higher rates. Pairs are every two distinct page models of the same URL
+// and viewport (recapture) and every two viewports inside one capture (between viewports). Per pair X,
 // Y of id sets it sums |X ∩ Y|, |X| + |Y| and |X ∪ Y| and reports the pooled Dice coefficient
 // (2 Σ|X ∩ Y| / Σ(|X| + |Y|)) and the pooled Jaccard index (Σ|X ∩ Y| / Σ|X ∪ Y|).
 //
@@ -76,7 +79,7 @@ export function stabilityReport(dirs: readonly string[]) {
     const invalid: { file: string; phase: string; issues: number }[] = [];
     const models: Model[] = [];
     const seen = new Set<string>();
-    let duplicateFiles = 0;
+    let identicalSkipped = 0;
     for (const dir of dirs) {
         const index = JSON.parse(readFileSync(join(dir, "index.json"), "utf8")) as { pages: Entry[] };
         for (const entry of index.pages) {
@@ -90,7 +93,7 @@ export function stabilityReport(dirs: readonly string[]) {
                 continue;
             }
             const key = `${entry.url}\n${viewport}\n${sha}`;
-            if (seen.has(key)) duplicateFiles++;
+            if (seen.has(key)) identicalSkipped++;
             seen.add(key);
             const reports = {} as Model["reports"];
             for (const c of NODE_ID_CANDIDATES) {
@@ -104,7 +107,7 @@ export function stabilityReport(dirs: readonly string[]) {
         }
     }
 
-    // Distinct files only: a byte-identical clone of a capture is not a recapture.
+    // Each distinct page model once per URL and viewport (see the header: a weighting choice).
     const distinct = [...groupBy(models, (m) => `${m.url}\n${m.viewport}\n${m.sha}`).values()].map((g) => g[0]!);
     const sites: Record<string, unknown> = {};
     const overall = tally();
@@ -153,10 +156,10 @@ export function stabilityReport(dirs: readonly string[]) {
     return {
         kind: "node-id-stability",
         reading:
-            "pooled Dice and Jaccard over every node with an id, hidden ones included; indicative of J under recapture (D27), not a bound on it. Id sets are compared, so an id handed to a different element (an ordinal shift) counts as kept",
+            "pooled Dice and Jaccard over every node with an id, hidden ones included; indicative of J under recapture (D27), not a bound on it. Id sets are compared, so an id handed to a different element (an ordinal shift) counts as kept. Pairs are over distinct page models: identical page models of one URL and viewport count once, even when they come from distinct captures, which weights each distinct model once rather than each capture",
         page_models: models.length,
         distinct_page_models: distinct.length,
-        cloned_files_skipped: duplicateFiles,
+        identical_page_models_skipped: identicalSkipped,
         invalid,
         recapture: rate(overall),
         best_by_recapture: best(overall),

@@ -10,6 +10,9 @@
 // reverses every element's attribute keys. --check compares instead of writing and exits 1 on a
 // difference. Every element carries `data-fixture=<key>`, which no candidate reads, so tests can
 // pair a node across variants.
+//
+// --check was last run against mochi built at feat/page-model 6775eae. This file is outside the
+// agent-schema tsconfig; type-check it with `tsc --noEmit --strict` when changing it.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";

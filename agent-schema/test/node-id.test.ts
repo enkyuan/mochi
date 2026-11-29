@@ -329,12 +329,12 @@ describe("scripts/node-id-stability.ts tally", () => {
     const one = { pairs: 1, shared: 27, sizes: 56, union: 29, dice: 0.9643, jaccard: 0.931 };
     const all = <T>(t: T) => Object.fromEntries(NODE_ID_CANDIDATES.map((c) => [c, t]));
 
-    test("pairs distinct captures per viewport, skips byte-identical clones, pairs viewports within a capture", () => {
+    test("pairs distinct captures per viewport, counts identical page models once, pairs viewports within a capture", () => {
         const first = dir("first", [[load("base"), "1440x900"], [load("rename"), "375x812"]]);
         const second = dir("second", [[load("rename"), "1440x900"]]);
         const clone = dir("clone", [[load("base"), "1440x900"], [{ schema: "mochi.page-model/1" }, "1440x900"]]);
         const r = stabilityReport([first, second, clone]);
-        expect([r.page_models, r.distinct_page_models, r.cloned_files_skipped, r.invalid.length]).toEqual([4, 3, 1, 1]);
+        expect([r.page_models, r.distinct_page_models, r.identical_page_models_skipped, r.invalid.length]).toEqual([4, 3, 1, 1]);
         expect(r.recapture).toEqual(all(one));
         const route = (r.sites["shop.example.test"] as { routes: Record<string, Record<string, unknown>> }).routes[ROUTE]!;
         expect(route.between_viewports).toEqual(all(one));
