@@ -175,6 +175,19 @@ fn document_attrs(doc: &Doc, style: &dyn emit::StyleBridge) -> Document {
     }
 }
 
+/// One route as the framework writer receives it: the head and document attributes of the
+/// capture and the emitted page body.
+struct RouteSource {
+    title: String,
+    lang: String,
+    meta: Vec<(String, String, String)>,
+    links: Vec<Vec<(String, String)>>,
+    json_ld: Vec<String>,
+    html: Vec<(String, String)>,
+    body: Vec<(String, String)>,
+    page: emit::PageBody,
+}
+
 pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
     supported(opts.framework, opts.styles)?;
     let manifest: serde_json::Value = serde_json::from_slice(
@@ -192,6 +205,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
     let mut inventories = Vec::new();
     let mut ui: BTreeSet<String> = BTreeSet::new();
     let mut custom: BTreeSet<String> = BTreeSet::new();
+    let mut sources: Vec<RouteSource> = Vec::new();
 
     // Styles first: the translation decides which class names the markup carries.
     let mut gaps_styles: Vec<String> = Vec::new();
@@ -283,26 +297,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
             }
         }
         let document = document_attrs(&analysis.doc, style);
-        let route_head = routes::RouteHead {
-            title: &capture.metadata.title,
-            meta,
-            links,
-            json_ld: head_info.json_ld.clone(),
-            lang: Some(capture.metadata.lang.as_str()),
-            html: document.html.clone(),
-            body: document.body.clone(),
-        };
         let page = emitted.page.clone().unwrap_or_default();
-        put(
-            &mut files,
-            &format!("src/routes/{}.tsx", plan.file),
-            routes::route_file(plan, &route_head),
-        );
-        put(
-            &mut files,
-            &format!("src/pages/{}.tsx", plan.ns),
-            routes::page_file(plan, &page.jsx, &page.hooks, &page.imports),
-        );
         for (path, text) in &emitted.files {
             if path == "src/types/custom-elements.d.ts" {
                 continue;
@@ -401,8 +396,18 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
                 .map(|c| c.file.clone())
                 .collect(),
             placed_in_page: page.placed.clone(),
-            head_skipped: head_info.skipped.clone(),
-            html_body_attributes_dropped: document.dropped.clone(),
+            head_skipped: head_info.skipped,
+            html_body_attributes_dropped: document.dropped,
+        });
+        sources.push(RouteSource {
+            title: capture.metadata.title,
+            lang: capture.metadata.lang,
+            meta,
+            links,
+            json_ld: head_info.json_ld,
+            html: document.html,
+            body: document.body,
+            page,
         });
     }
 
@@ -527,6 +532,78 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         gaps.push("styles: --no-tokens given; the project has no stylesheet".into());
     }
 
+    // The framework's files and facts. `supported` refused every other framework before any work.
+    let (static_dir, verify, readme): (_, _, fn(&ProjectReport) -> _) = match opts.framework {
+        Framework::TanstackStart => {
+            for (plan, s) in plans.iter().zip(&sources) {
+                let head = routes::RouteHead {
+                    title: &s.title,
+                    meta: s.meta.clone(),
+                    links: s.links.clone(),
+                    json_ld: s.json_ld.clone(),
+                    lang: Some(s.lang.as_str()),
+                    html: s.html.clone(),
+                    body: s.body.clone(),
+                };
+                put(
+                    &mut files,
+                    &format!("src/routes/{}.tsx", plan.file),
+                    routes::route_file(plan, &head),
+                );
+                put(
+                    &mut files,
+                    &format!("src/pages/{}.tsx", plan.ns),
+                    routes::page_file(plan, &s.page.jsx, &s.page.hooks, &s.page.imports),
+                );
+            }
+            if !custom.is_empty() {
+                let decls: String = custom
+                        .iter()
+                        .map(|t| format!("      '{t}': React.DetailedHTMLProps<React.HTMLAttributes<HTMLElement>, HTMLElement>\n"))
+                        .collect();
+                put(
+                    &mut files,
+                    "src/types/custom-elements.d.ts",
+                    format!(
+                        "// Custom elements rendered by the captured pages, declared so TSX accepts them.\nimport type React from 'react'\n\ndeclare module 'react' {{\n  namespace JSX {{\n    interface IntrinsicElements {{\n{decls}    }}\n  }}\n}}\n"
+                    ),
+                );
+            }
+            // Project scaffolding.
+            put(&mut files, "package.json", template::PACKAGE_JSON);
+            put(&mut files, "bun.lock", template::BUN_LOCK);
+            put(&mut files, "tsconfig.json", template::TSCONFIG);
+            put(&mut files, "vite.config.ts", template::VITE_CONFIG);
+            put(&mut files, ".bun-version", template::BUN_VERSION);
+            put(&mut files, ".gitignore", template::GITIGNORE);
+            put(
+                &mut files,
+                "scripts/generate-route-tree.ts",
+                template::ROUTE_TREE_SCRIPT,
+            );
+            put(&mut files, "src/router.tsx", template::ROUTER);
+            put(&mut files, "src/lib/document.ts", template::DOCUMENT_TS);
+            put(&mut files, "src/styles/app.css", app_css);
+            put(
+                &mut files,
+                "src/routes/__root.tsx",
+                template::root_route(&style_imports),
+            );
+            (
+                "public",
+                vec![
+                    "bun install --frozen-lockfile",
+                    "bun run check",
+                    "bun run build",
+                ],
+                readme,
+            )
+        }
+        Framework::Next | Framework::Astro | Framework::Sveltekit => {
+            unreachable!("`supported` refuses {} before any work", opts.framework)
+        }
+    };
+
     // Assets and fonts, with provenance.
     let (asset_files, entries, mut skipped_assets) = assets.finish();
     let bytes: u64 = entries.iter().map(|e| e.bytes).sum();
@@ -534,17 +611,19 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         files.insert(path, data);
     }
     // What the emitted files actually point at, independent of what the resolver was asked.
-    let dangling = refs::dangling(&files);
+    let dangling = refs::dangling(&files, static_dir);
     for d in &dangling {
         skipped_assets.push(assets::AssetSkip {
             url: d.url.clone(),
-            reason: "referenced by an emitted file but no file is present under public/".into(),
+            reason: format!(
+                "referenced by an emitted file but no file is present under {static_dir}/"
+            ),
             referenced_by: d.file.clone(),
         });
     }
     if !dangling.is_empty() {
         gaps.push(format!(
-            "assets: {} root-relative asset reference(s) in the emitted files have no file under public/ (they answer 404): {}",
+            "assets: {} root-relative asset reference(s) in the emitted files have no file under {static_dir}/ (they answer 404): {}",
             dangling.len(),
             dangling.iter().take(6).map(|d| d.url.as_str()).collect::<Vec<_>>().join(", ")
         ));
@@ -565,41 +644,6 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
             skipped_assets.len()
         ));
     }
-
-    if !custom.is_empty() {
-        let decls: String = custom
-            .iter()
-            .map(|t| format!("      '{t}': React.DetailedHTMLProps<React.HTMLAttributes<HTMLElement>, HTMLElement>\n"))
-            .collect();
-        put(
-            &mut files,
-            "src/types/custom-elements.d.ts",
-            format!(
-                "// Custom elements rendered by the captured pages, declared so TSX accepts them.\nimport type React from 'react'\n\ndeclare module 'react' {{\n  namespace JSX {{\n    interface IntrinsicElements {{\n{decls}    }}\n  }}\n}}\n"
-            ),
-        );
-    }
-
-    // Project scaffolding.
-    put(&mut files, "package.json", template::PACKAGE_JSON);
-    put(&mut files, "bun.lock", template::BUN_LOCK);
-    put(&mut files, "tsconfig.json", template::TSCONFIG);
-    put(&mut files, "vite.config.ts", template::VITE_CONFIG);
-    put(&mut files, ".bun-version", template::BUN_VERSION);
-    put(&mut files, ".gitignore", template::GITIGNORE);
-    put(
-        &mut files,
-        "scripts/generate-route-tree.ts",
-        template::ROUTE_TREE_SCRIPT,
-    );
-    put(&mut files, "src/router.tsx", template::ROUTER);
-    put(&mut files, "src/lib/document.ts", template::DOCUMENT_TS);
-    put(&mut files, "src/styles/app.css", app_css);
-    put(
-        &mut files,
-        "src/routes/__root.tsx",
-        template::root_route(&style_imports),
-    );
 
     gaps.extend([
         "behavior: no original script runs. Controls that were recognized are Base UI compositions with the state the captured bundle showed; every other interactive behavior (animation, scroll effects, forms, analytics) is absent".into(),
@@ -628,11 +672,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         styles,
         ui_primitives: ui.into_iter().collect(),
         files: files.len(),
-        verify: vec![
-            "bun install --frozen-lockfile",
-            "bun run check",
-            "bun run build",
-        ],
+        verify,
         gaps,
     };
     put(
