@@ -10,7 +10,7 @@
 // `playwright-core` (MOCHI_PLAYWRIGHT=<node_modules dir>, or benchmarks/node_modules) and a
 // Chromium (MOCHI_CHROME, or Playwright's cache).
 import { createRequire } from 'node:module';
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,42 +66,13 @@ function findChromium() {
 
 const properties = ['opacity', 'visibility', 'display', 'transform', 'translate', 'scale', 'rotate', 'clip-path'];
 
-// Runs in the page: name every element below <body> by its child path (skipping tags a capture
-// does not record) and read the properties.
+// Runs in the page, after collect-scrolled-state.js is loaded into it: name every element below
+// <body> by its child path (`elementPaths`) and read the properties.
 const install = (props) => {
-  const ignored = new Set(['script', 'style', 'noscript', 'template', 'link', 'meta']);
-  const all = [];
-  const paths = [];
-  (function walk(parent, path) {
-    let i = 0;
-    for (const child of parent.children) {
-      if (ignored.has(child.localName.toLowerCase())) continue;
-      const p = path ? `${path}.${i}` : String(i);
-      all.push(child);
-      paths.push(p);
-      walk(child, p);
-      i += 1;
-    }
-  })(document.body, '');
-  const firstClass = (el) => {
-    const c = typeof el.className === 'string' ? el.className : el.getAttribute('class') || '';
-    return c.split(/\s+/).filter(Boolean)[0] || '';
-  };
-  const shownNow = () =>
-    all
-      .map((el, i) => {
-        for (let e = el; e && e !== document.documentElement; e = e.parentElement) {
-          const cs = getComputedStyle(e);
-          if (cs.display === 'none' || parseFloat(cs.opacity) < 0.01 || cs.position === 'fixed' || cs.position === 'sticky') return null;
-        }
-        if (getComputedStyle(el).visibility === 'hidden') return null;
-        const r = el.getBoundingClientRect();
-        return r.width < 1 || r.height < 1 ? null : paths[i];
-      })
-      .filter(Boolean);
+  const { all, paths, names } = elementPaths(document.body);
   window.__scrolledState = {
-    shown: shownNow,
-    names: all.map((el, i) => [paths[i], el.tagName.toLowerCase(), firstClass(el)]),
+    shown: () => visibleAtEnd(all, paths),
+    names,
     read: () =>
       all.map((el) => {
         const cs = getComputedStyle(el);
@@ -123,6 +94,8 @@ try {
   await page.waitForTimeout(loadMs);
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForTimeout(800);
+  // Evaluated, not added as a <script> tag: a page's Content-Security-Policy does not apply.
+  await page.evaluate(readFileSync(join(here, 'collect-scrolled-state.js'), 'utf8'));
   const count = await page.evaluate(install, properties);
   const atLoad = await page.evaluate(() => window.__scrolledState.read());
   await page.mouse.move(width / 2, height / 2);

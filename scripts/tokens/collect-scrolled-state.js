@@ -9,7 +9,9 @@
 //   Playwright:  await page.addScriptTag({ path: 'scripts/tokens/collect-scrolled-state.js' });
 //                await page.evaluate(() => collectScrolledState())
 //   Browser pane `javascript_tool`: paste this file and call `await collectScrolledState()`
-// (the whole file: the function alone lacks `visibleAtEnd` and `summarize`).
+// (the whole file: the function alone lacks `elementPaths`, `visibleAtEnd` and `summarize`).
+// collect-scrolled-state.mjs loads this file into its own headless page and uses the same
+// `elementPaths`, `visibleAtEnd` and `summarize`.
 //
 // Elements are named by their child-element path below <body>, ignoring tags a capture does not
 // record (script, style, noscript, template, link, meta, by local name in any namespace like
@@ -56,21 +58,7 @@ async function collectScrolledState(options = {}) {
     throw new Error('collectScrolledState: the page is not in a visible tab');
   }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const ignored = new Set(['script', 'style', 'noscript', 'template', 'link', 'meta']);
-  const recorded = (el) => !ignored.has(el.localName.toLowerCase());
-  const all = [];
-  const paths = [];
-  (function walk(parent, path) {
-    let i = 0;
-    for (const child of parent.children) {
-      if (!recorded(child)) continue;
-      const p = path ? `${path}.${i}` : String(i);
-      all.push(child);
-      paths.push(p);
-      walk(child, p);
-      i += 1;
-    }
-  })(document.body, '');
+  const { all, paths, names } = elementPaths(document.body);
   const read = () =>
     all.map((el) => {
       const cs = getComputedStyle(el);
@@ -95,16 +83,37 @@ async function collectScrolledState(options = {}) {
     viewport: `${window.innerWidth}x${window.innerHeight}`,
     scrollHeight,
     properties,
-    all: all.map((el, i) => [paths[i], el.tagName.toLowerCase(), firstClass(el)]),
+    all: names,
     atLoad,
     atEnd,
     shown,
   });
+}
 
-  function firstClass(el) {
+// Every element below `body` that a capture records, in document order, with its child path
+// (`Snapshot::attach_scrolled` walks the capture's element children by these indices) and its
+// `[path, tag, firstClass]` name.
+function elementPaths(body) {
+  const ignored = new Set(['script', 'style', 'noscript', 'template', 'link', 'meta']);
+  const all = [];
+  const paths = [];
+  (function walk(parent, path) {
+    let i = 0;
+    for (const child of parent.children) {
+      if (ignored.has(child.localName.toLowerCase())) continue;
+      const p = path ? `${path}.${i}` : String(i);
+      all.push(child);
+      paths.push(p);
+      walk(child, p);
+      i += 1;
+    }
+  })(body, '');
+  const firstClass = (el) => {
     const c = typeof el.className === 'string' ? el.className : el.getAttribute('class') || '';
     return c.split(/\s+/).filter(Boolean)[0] || '';
-  }
+  };
+  const names = all.map((el, i) => [paths[i], el.tagName.toLowerCase(), firstClass(el)]);
+  return { all, paths, names };
 }
 
 // Which elements are visible to a visitor right now: no ancestor-or-self display none, opacity
@@ -150,4 +159,4 @@ function summarize({ viewport, scrollHeight, properties, all, atLoad, atEnd, sho
   };
 }
 
-if (typeof module !== 'undefined') module.exports = { summarize, collectScrolledState };
+if (typeof module !== 'undefined') module.exports = { summarize, elementPaths, collectScrolledState };
