@@ -40,9 +40,14 @@
 // still loads, as source "unknown"): `source`, `env`/`envKey` and `completeness` (where it was
 // measured and whether the scroll reached the end; see that script), and `trace`, a forward and
 // reverse ramp: the page is wheel-scrolled down, sampled at every step, then back up to the top.
-//   trace: { wheel, legs: { down, up }, dom: { added, removed, detached },
+//   trace: { wheel, frameMs, resolution, drift, dom: { added, removed, detached },
 //            entries: [ { path, first, kind, flips, classes, attributes, inline, writers, owner }, ... ],
 //            owners: { path: { tag, classes, attributes } } }
+// `resolution` bounds the error of every `first` below, in px, from the positions the page
+// reported (the widest scroll between the start of one step and the sample of the next); `drift`
+// is the most the page moved by itself between a step's start and its sample: 0 under native
+// wheel scrolling, where two runs give the same trace, and positive under a smooth scroller,
+// whose offsets (and so the trace bytes) vary with frame timing from run to run.
 // One entry per element whose traced properties ever differed from their load value:
 //   first       scrollY of the first step (on the way down) at which they differed, or null
 //   kind        "once" (still changed when back at the top), "reversible" (changed at the bottom,
@@ -61,7 +66,8 @@
 //               Animation) and "inline" (a style attribute write)
 //   owner       [path, via]: the nearest element at or above this one whose class ("class") or
 //               other attributes ("attribute", "custom-element" for a tag with a hyphen) changed
-//               during the trace; [path, "inline"] when only its own style attribute was written;
+//               within two wheel steps of this element's first change; [path, "inline"] when
+//               there is none and only its own style attribute was written;
 //               null when the trace saw no toggle (a script Animation, a scroll timeline); an
 //               owner without an entry of its own is listed in `owners` with its toggles
 // Paths are those of `changed`. The bottom of `changed` is the end of the downward leg.
@@ -259,10 +265,21 @@ function traceRecorder(all, paths, properties) {
   // pass: IntersectionObserver callbacks and scroll handlers have run for that position and a
   // transition they started has a first frame (a smooth scroller may move on meanwhile).
   const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  // How exact the first offsets are, from the positions the page reports: a change seen at a
+  // step's sample was triggered between the start of the step before and this sample, so
+  // `resolution` (the widest such span on the way down) bounds the error of `first`; `drift`
+  // (the most the page moved between a step's start and its sample) is 0 under native wheel
+  // scrolling and positive under a smooth scroller, whose offsets then depend on frame timing.
+  const motion = { resolution: 0, drift: 0 };
+  let previous = 0;
   const step = async (name) => {
     leg = name;
     const at = y();
     await frames();
+    const sampled = y();
+    if (name === 'down') motion.resolution = Math.max(motion.resolution, sampled - previous);
+    motion.drift = Math.max(motion.drift, Math.abs(sampled - at));
+    previous = at;
     all.forEach((el, i) => {
       if (!el.isConnected) return;
       const now = sig(el) !== load[i];
@@ -297,6 +314,7 @@ function traceRecorder(all, paths, properties) {
       inlineEnd: all.map(inlineMap),
       writers: writers.map((s) => [...s].sort()),
       dom,
+      motion,
     };
   };
   return { leg: (name) => (leg = name), step, snapshot, raw };
@@ -304,15 +322,19 @@ function traceRecorder(all, paths, properties) {
 
 // Pure: the trace entries from a recorder's raw output, `end` and `top` being `snapshot()` at the
 // bottom and back at the top (null for an element no longer in the document), and `owners`: the
-// tag and toggles of each owner that has no entry of its own.
-function traceEntries(r) {
+// tag and toggles of each owner that has no entry of its own. A toggle owns an element's change
+// only when it happened within `near` px of scroll (collect-scrolled-state.mjs: two wheel steps)
+// of the element's first change: a wrapper whose aria-* or data-state changed elsewhere in the
+// scroll does not own what changes below it.
+function traceEntries(r, near = 160) {
   const n = r.paths.length;
   const differs = (snap, i) => snap[i] !== null && snap[i] !== r.load[i];
-  const toggled = (i) => r.classes[i].length > 0 || r.attributes[i].length > 0;
-  // [index, via] of the nearest toggled element at or above `i`.
-  const owner = (i) => {
+  // [index, via] of the nearest element at or above `i` with a toggle near `at`.
+  const owner = (i, at) => {
+    const close = (y) => Math.abs(y - at) <= near;
     for (let j = i; j >= 0; j = r.parents[j]) {
-      if (toggled(j)) return [j, r.tags[j].includes('-') ? 'custom-element' : r.classes[j].length ? 'class' : 'attribute'];
+      const byClass = r.classes[j].some((c) => close(c[2]));
+      if (byClass || r.attributes[j].some((a) => close(a[1]))) return [j, r.tags[j].includes('-') ? 'custom-element' : byClass ? 'class' : 'attribute'];
     }
     return r.writers[i].includes('inline') ? [i, 'inline'] : null;
   };
@@ -329,7 +351,7 @@ function traceEntries(r) {
       const b = r.inlineEnd[i][k] ?? '';
       if (a !== b) inline[k] = [a, b];
     }
-    const by = owner(i);
+    const by = owner(i, r.flips[i][0][0]);
     const entry = {
       path: r.paths[i],
       first: firstOn ? firstOn[0] : null,

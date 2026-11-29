@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { elementPaths, restValue, summarize, traceEntries, visibleAtEnd } from './collect-scrolled-state.js';
@@ -155,6 +156,19 @@ describe('trace entries', () => {
     const attr = traceEntries(raw({ ...changed, attributes: [[['data-state', 5, 'down']], [], []] }));
     expect(attr.entries[0].owner).toEqual(['0', 'attribute']);
   });
+  test('a toggle far in the scroll from the element\'s first change does not own it; a close one does, named by what changed close by', () => {
+    const changed = { end: ['a', 'b', 'a'], top: ['a', 'b', 'a'], flips: [[], [[600, 'down', true]], []] };
+    const far = { attributes: [[['data-state', 3000, 'down']], [], []] };
+    expect(traceEntries(raw({ ...changed, ...far })).entries[0].owner).toBeNull();
+    const inline = traceEntries(raw({ ...changed, ...far, writers: [[], ['inline'], []] }));
+    expect([inline.entries[0].owner, inline.owners]).toEqual([['0.0', 'inline'], {}]);
+    // Within `near` px (default two 80 px wheel steps), on either side.
+    const close = traceEntries(raw({ ...changed, ...far, classes: [[['in', '+', 760, 'down']], [], []] }));
+    expect(close.entries[0].owner).toEqual(['0', 'class']);
+    expect(traceEntries(raw({ ...changed, ...far, classes: [[['in', '+', 760, 'down']], [], []] }), 80).entries[0].owner).toBeNull();
+    const attr = traceEntries(raw({ ...changed, attributes: [[['data-state', 520, 'down']], [], []], classes: [[['in', '+', 3000, 'down']], [], []] }));
+    expect(attr.entries[0].owner).toEqual(['0', 'attribute']);
+  });
   test('an element whose own style attribute was written is owned inline, with the declarations that differ', () => {
     const { entries } = traceEntries(
       raw({
@@ -239,8 +253,27 @@ try {
 } catch (e) {
   reason = e.message.split('\n')[0];
 }
+const quick = ['--load-ms', '1500', '--settle-ms', '1000'];
+// Asynchronous: the server runs in this process.
+const collect = async (...args) => {
+  const run = Bun.spawn([process.execPath, collector, ...args, ...quick], { stdout: 'pipe', stderr: 'pipe' });
+  const [code, stderr] = await Promise.all([run.exited, new Response(run.stderr).text()]);
+  return { code, stderr };
+};
+const readJson = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null);
 let server;
+let siteUrl = '';
 const runs = {};
+// A hand-made capture of the fixture site (a manifest and one snapshot per page, the fields the
+// collector reads): the native page with a request to another origin, and a page whose wheel
+// handler holds it still or lets it creep, both of which the collector must refuse.
+const capture = join(out, 'capture');
+const capturePages = [
+  ['page-reveal.json', '/scroll/reveal/?probe'],
+  ['page-stall.json', '/scroll/stall/'],
+  ['page-creep.json', '/scroll/stall/?by=4'],
+];
+const scrolledFile = (name, replay) => join(capture, 'reconstruction', 'scrolled', ...(replay ? ['replay'] : []), name);
 if (!reason) {
   server = Bun.serve({
     hostname: '127.0.0.1',
@@ -251,15 +284,25 @@ if (!reason) {
       return path.startsWith(site) && existsSync(file) ? new Response(Bun.file(file)) : new Response('', { status: 404 });
     },
   });
-  for (const page of ['reveal', 'smooth', 'over-cap']) {
-    const file = join(out, `${page}.json`);
-    // Asynchronous: the server runs in this process.
-    const run = Bun.spawn([process.execPath, collector, `http://127.0.0.1:${server.port}/scroll/${page}/`, '--viewport', '1440x900', '--out', file, '--load-ms', '1500', '--settle-ms', '1000'], { stdout: 'pipe', stderr: 'pipe' });
-    const [code, stderr] = await Promise.all([run.exited, new Response(run.stderr).text()]);
-    runs[page] = { code, stderr, result: existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null };
+  siteUrl = `http://127.0.0.1:${server.port}`;
+  for (const [name, path, ...args] of [['smooth', 'smooth/'], ['over-cap', 'over-cap/'], ['grow', 'stall/?grow'], ['capped', 'reveal/', '--leg-ms', '1']]) {
+    const file = join(out, `${name}.json`);
+    runs[name] = { ...(await collect(`${siteUrl}/scroll/${path}`, '--viewport', '1440x900', '--out', file, ...args)), result: readJson(file) };
   }
+  mkdirSync(join(capture, 'reconstruction', 'pages'), { recursive: true });
+  const manifest = { source: `${siteUrl}/`, browser: null, capturedAt: Date.now(), external_hosts: [], pages: [] };
+  for (const [name, path] of capturePages) {
+    manifest.pages.push({ url: `${siteUrl}${path}`, final_url: `${siteUrl}${path}`, source_evidence: [`reconstruction/pages/${name}`] });
+    writeFileSync(join(capture, 'reconstruction', 'pages', name), JSON.stringify({ url: `${siteUrl}${path}`, viewport: { width: 1440, height: 900 }, color_scheme: 'dark' }));
+  }
+  writeFileSync(join(capture, 'manifest.json'), JSON.stringify(manifest));
+  runs.live = await collect('--capture', capture, '--origin', 'live');
+  runs.live.result = readJson(scrolledFile('page-reveal.json', false));
+  runs.replay = await collect('--capture', capture, '--origin', siteUrl);
+  runs.replay.result = readJson(scrolledFile('page-reveal.json', true));
+  runs.replay.live = readJson(scrolledFile('page-reveal.json', false));
   server.stop(true);
-  if (runs.reveal.code !== 0) reason = 'collector failed: ' + runs.reveal.stderr.split('\n').slice(-3).join(' ');
+  if (!runs.live.result) reason = 'collector failed: ' + runs.live.stderr.split('\n').slice(-4).join(' ');
 }
 const bt = reason ? test.skip : test;
 if (reason) {
@@ -279,18 +322,25 @@ describe('collector on the scroll fixture pages', () => {
   ];
   // Where each behaviour triggers at 1440x900: entering the viewport, `.rev` at its middle.
   const trigger = (path, top) => top - (path === '0.2' ? 450 : 900);
-  for (const page of ['reveal', 'smooth']) {
-    bt(`${page}: every authored behaviour is listed and classified, first offsets within one wheel step`, () => {
-      const r = runs[page].result;
+  // The native page through capture mode (live), the smooth one through URL mode (a loopback URL
+  // is a replay). Under native wheel scrolling the page does not move between a step's start and
+  // its sample, and each first offset is within one wheel step of its trigger. A smooth scroller
+  // moves by itself (drift > 0) and lags by a load-dependent amount, so its offsets are checked
+  // against the bound the trace measured from the positions the page reported (`resolution`).
+  for (const [page, run, kind] of [['reveal', 'live', 'live'], ['smooth', 'smooth', 'replay']]) {
+    bt(`${page}: every authored behaviour is listed and classified, first offsets within the trace's resolution`, () => {
+      const r = runs[run].result;
       expect(r.completeness.truncated).toBe(false);
-      expect(r.source.kind).toBe('live');
+      expect(r.source.kind).toBe(kind);
+      if (page === 'reveal') expect([r.trace.drift, r.trace.resolution]).toEqual([0, r.trace.wheel]);
+      else expect(r.trace.drift).toBeGreaterThan(0);
       const byPath = Object.fromEntries(r.trace.entries.map((e) => [e.path, e]));
       expect(Object.keys(byPath).sort()).toEqual(authored.map((a) => a[0]));
       for (const [path, kind, owner, writer, top] of authored) {
         const e = byPath[path];
         expect([path, e.kind, e.owner]).toEqual([path, kind, owner]);
         if (writer) expect(e.writers).toContain(writer);
-        expect(Math.abs(e.first - trigger(path, top))).toBeLessThanOrEqual(r.trace.wheel);
+        expect(Math.abs(e.first - trigger(path, top))).toBeLessThanOrEqual(r.trace.resolution);
       }
       expect(byPath['0.1'].classes.map((c) => c.slice(0, 2))).toEqual([['is-in', '+']]);
       expect(byPath['0.2'].classes.map((c) => c.slice(0, 2))).toEqual([['is-on', '+'], ['is-on', '-']]);
@@ -298,9 +348,35 @@ describe('collector on the scroll fixture pages', () => {
       expect(r.trace.owners['0.5'].attributes.map((a) => a[0])).toEqual(['in-view']);
     });
   }
-  bt('a page longer than the cap is refused: exit 1, nothing written', () => {
-    expect(runs['over-cap'].code).toBe(1);
-    expect(runs['over-cap'].result).toBeNull();
+  bt('capture mode: live and replay land in their own places, agree, and record the capture they measured', () => {
+    const live = runs.live.result;
+    const replay = runs.replay.result;
+    const sha = (file) => createHash('sha256').update(readFileSync(join(capture, file))).digest('hex');
+    for (const [r, kind] of [[live, 'live'], [replay, 'replay']]) {
+      expect(r.source).toMatchObject({ kind, origin: siteUrl, captureManifestSha256: sha('manifest.json'), snapshotSha256: sha('reconstruction/pages/page-reveal.json') });
+      expect(r.env.pinned).toBe(true);
+    }
+    // The replay run wrote beside the live file and left it as it was.
+    expect(runs.replay.live).toEqual(live);
+    const paths = (r) => new Set(r.trace.entries.map((e) => `${e.path} ${e.kind}`));
+    expect([...paths(replay)].sort()).toEqual([...paths(live)].sort());
+    expect(replay.changed.map((c) => c[0])).toEqual(live.changed.map((c) => c[0]));
+    // The page's request to the server's other loopback name was outside the fence.
+    expect(live.blocked).toEqual([`localhost:${new URL(siteUrl).port}`]);
+    expect(replay.blocked).toEqual(live.blocked);
+  });
+  bt('a run that does not reach its end is refused, exit 1 and nothing written: over the cap, over the time cap, grown at the bottom, stalled, over the step budget', () => {
+    expect([runs['over-cap'].code, runs['over-cap'].result]).toEqual([1, null]);
     expect(runs['over-cap'].stderr).toContain('over the 250000px cap');
+    expect([runs.capped.code, runs.capped.result]).toEqual([1, null]);
+    expect(runs.capped.stderr).toMatch(/the down leg ran past its 1 ms cap/);
+    expect([runs.grow.code, runs.grow.result]).toEqual([1, null]);
+    expect(runs.grow.stderr).toContain('down: the page grew to 2300px after the bottom was reached at scrollY 400');
+    for (const run of [runs.live, runs.replay]) {
+      expect(run.code).toBe(1);
+      expect(run.stderr).toContain('page-stall.json: refused, nothing written (down: the page stopped scrolling at scrollY 0 for 60 wheel steps');
+      expect(run.stderr).toMatch(/page-creep\.json: refused, nothing written \(down: 70 wheel steps did not reach the bottom \(budget 70 for 400px\)/);
+    }
+    for (const name of ['page-stall.json', 'page-creep.json']) for (const replay of [false, true]) expect(existsSync(scrolledFile(name, replay))).toBe(false);
   });
 });

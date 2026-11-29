@@ -16,15 +16,18 @@
 //                         over them; readers prefer the live file.
 // Every file records `source` {kind: live|replay, origin, captureManifestSha256, snapshotSha256,
 // captureBrowser, collectedAt, gapSeconds}, the parity driver's `env` and `envKey`, and
-// `completeness` {reachedScrollY, scrollHeight, steps, truncated, legs}.
+// `completeness` {reachedScrollY, scrollHeight, steps, truncated, legs}. Without --capture the
+// file is not tied to a capture (no hashes; kind replay for a loopback URL, else unknown), and
+// `mochi check-evidence` and the style reader refuse it inside one.
 //
 // The scroll is refused, and nothing is written for that page and viewport, when a leg does not
 // reach its end: its distance (scrollHeight - innerHeight) is over --max-leg-px, it takes more
 // than twice the wheel steps the distance needs (plus 60), it stops moving for 60 steps (a smooth
-// scroller that ignores the wheel), or it runs past its time cap (--leg-ms, else 4 s per step of
-// that step budget: a backstop for a page that stops answering, not a pace; Garden's desktop home
-// page took 1.5 to 3 s per step on a loaded machine), or the file would be over 8 MiB. The script then exits 1 and names what was
-// refused; the budget is re-derived from scrollHeight at each step, so a growing page gets more.
+// scroller that ignores the wheel), it runs past its time cap (--leg-ms, else 4 s per step of
+// that step budget: only a guard against a page that stops answering, not a pace; a large page
+// took 1.5 to 3 s per step on a loaded machine), or the page grew while it settled at the bottom;
+// or when the file would be over 8 MiB. The script then exits 1 and names what was refused; the
+// budget is re-derived from scrollHeight at each step, so a page that grows on the way gets more.
 //
 // The page is scrolled with real wheel events in small steps (smooth scrollers and scroll-driven
 // reveal scripts ignore programmatic `scrollTo` jumps, and a background or hidden browser tab
@@ -134,7 +137,10 @@ async function collectOne(browser, { target, width, height, colorScheme, allowed
     const down = await ramp(page, 1, 'down');
     await page.evaluate(() => window.__scrolledState.trace.leg('end'));
     await page.waitForTimeout(budget.settleMs);
-    const [, scrollHeight] = await page.evaluate(() => window.__scrolledState.trace.step('end'));
+    const [endY, scrollHeight] = await page.evaluate(() => window.__scrolledState.trace.step('end'));
+    // A page that grew while it settled at the bottom was not measured at its bottom.
+    down.maxY = Math.max(down.maxY, endY);
+    if (down.reached && down.maxY + height < scrollHeight - 2) Object.assign(down, { reached: false, reason: `the page grew to ${scrollHeight}px after the bottom was reached at scrollY ${down.maxY}` });
     const atEnd = await page.evaluate(() => window.__scrolledState.read());
     const endSnap = await page.evaluate(() => window.__scrolledState.trace.snapshot());
     const shown = await page.evaluate(() => window.__scrolledState.shown());
@@ -152,7 +158,7 @@ async function collectOne(browser, { target, width, height, colorScheme, allowed
       return { refused: `${[down, up].filter((l) => !l.reached).map((l) => `${l.leg}: ${l.reason}`).join('; ')} (${legsRun})`, completeness };
     }
     const result = summarize({ viewport: `${width}x${height}`, scrollHeight, properties, all: names, atLoad, atEnd, shown });
-    result.trace = { wheel: budget.wheel, frameMs: budget.frameMs, dom: raw.dom, ...traceEntries(raw) };
+    result.trace = { wheel: budget.wheel, frameMs: budget.frameMs, ...raw.motion, dom: raw.dom, ...traceEntries(raw, 2 * budget.wheel) };
     result.completeness = completeness;
     if (blocked.size) result.blocked = [...blocked].sort();
     return { result, count };
@@ -251,7 +257,11 @@ try {
     const r = await collectOne(browser, { target: url, width, height, colorScheme: 'dark', allowedOrigins: null });
     if (r.refused) refused.push(`${url} ${width}x${height}: ${r.refused}`);
     else {
-      r.result.source = { kind: 'live', origin: new URL(url).origin, captureManifestSha256: null, snapshotSha256: null, captureBrowser: null, collectedAt: collectedAt.toISOString(), gapSeconds: null };
+      // Not tied to a capture, so not evidence: a loopback URL is a replay, any other an unknown
+      // origin (whether it is a capture's live site is only known with --capture). Without the
+      // capture manifest and snapshot hashes, mochi check-evidence refuses the file in a capture.
+      const target = new URL(url);
+      r.result.source = { kind: loopback(target) ? 'replay' : 'unknown', origin: target.origin, captureManifestSha256: null, snapshotSha256: null, captureBrowser: null, collectedAt: collectedAt.toISOString(), gapSeconds: null };
       r.result.env = env;
       r.result.envKey = envKey;
       const tooBig = out ? writeResult(out, r.result) : null;

@@ -28,6 +28,12 @@ const onScroll = () => {
 };
 addEventListener('scroll', onScroll, { passive: true });
 onScroll();
+// With ?probe, a request to another origin (this server under its other loopback name), which a
+// collector fenced to the capture's origins must block.
+if (new URLSearchParams(location.search).has('probe')) {
+  const other = location.hostname === 'localhost' ? '127.0.0.1' : 'localhost';
+  fetch(`${location.protocol}//${other}:${location.port}/scroll/reveal.css`).catch(() => {});
+}
 if (document.body.hasAttribute('data-smooth')) {
   let target = 0;
   let current = 0;
