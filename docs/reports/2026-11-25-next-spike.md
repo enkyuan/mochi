@@ -328,3 +328,40 @@ Probe folders under `src/app/(docs)/n/`, one `page.tsx` each, `NEXT build` exit 
 | `_private` | absent | `/n/_private` | 404 (a private folder) |
 
 So a captured segment starting with `_` needs the `%5F` folder prefix; `$`, `-` and `~` are literal.
+
+## Rewrite count per corpus site (input to W1b)
+
+Each corpus capture was assembled with the same debug build (`mochi semantic <capture> --out <dir>
+--assemble`); the count is the files the assembler copied under `public/_next` (one `beforeFiles`
+rewrite each, as in (e)) plus distinct `/_next/` URLs the sources reference that the mirror lacks
+(`jq '.skipped[]' .mochi/provenance/assets.json`, `grep -rhoE "/_next/[^\"' )]*" src`).
+
+| Site (capture) | Assemble | Files under `public/_next` | Unmirrored `/_next/` URLs | Rewrites needed |
+|---|---|---|---|---|
+| Garden (`.mochi/try/garden`) | 5 routes, 54 s | 3 (fonts) | 0 (its 21 skipped assets are on other hosts) | **3** |
+| Natural (`.mochi/trials/20261108-normalized/natural/capture`) | 3 routes, 45 assets, 571 s | 0 (assets under `assets/`, `fonts/`) | 0 | **0** |
+| Microsoft AI (`.mochi/trials/20261108-microsoft-ai/capture-modules`) | 3 routes, 127 assets, 1180 s | 0 (all 127 under `wp-content/`) | 0 | **0** |
+| Synthetic fixture | 3 routes | 1 | 1 (`/_next/image?...`, referenced 3 times) | **2** |
+
+The count is in single digits for every corpus site, not hundreds; D26's per-asset rewrites are
+measured to work for both shapes in (e). Assemble wall times are from a debug build on a shared machine.
+
+## Item index
+
+| Item | Section | Answer in one line |
+|---|---|---|
+| (a) | (a) | pins above; frozen `bun.lock` installs; no explicit `postcss` |
+| (b) | (b) | Bun builds and serves both; CSS identical, HTML not (viewport order, RSC chunking) |
+| (c) | (c) | root files: `next-env.d.ts`, `tsconfig.tsbuildinfo`, `AGENTS.md` (dev); tsconfig shape left untouched |
+| (d) | (d) | `.ts` and `.mjs` both work under Node and Bun with `"type": "module"` |
+| (e) | (e) | `public/_next` fails the build; per-file `beforeFiles` rewrites serve byte-identical files, `/_next/image` included |
+| (f) | (f) | two root-layout groups under `/articles` and `/docs` build and serve |
+| (g) | (g) | no `/` is fine; `/` is the default 404 |
+| (h) | (h) | Next's built-in 404, no `lang`, no project stylesheet |
+| (i) | (i) | `url(/_next/...)` left as written by Turbopack and webpack; nothing emitted |
+| (j) | (j) | Vite, Turbopack and webpack print the same numbers; leading zero dropped |
+| (k) | (k) | plain elements and literal `<head>` duplicate the viewport; Metadata API adds 4 tags |
+| (l) | (k) | Next's viewport is `width=device-width, initial-scale=1`; the captured spacing survives only as a second meta |
+| (m) | (m) | `next-route-announcer` after hydration; `div[hidden]` and RSC scripts already in the server HTML |
+| (n) | (n) | `$`, `-`, `~` literal; `%5F` gives `_`; `_x` is private |
+| (o) | (o) | passes with TypeScript 7.0.2; 0.34 to 0.43 s per build (one Garden run 1.0 s) |
