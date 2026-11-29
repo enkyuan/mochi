@@ -334,6 +334,8 @@ mod tests {
             el.animate({ opacity: 1 }, 200, 'swing', done);
             el.animate([{ opacity: 0 }], 200, 'swing', done);
             el.animate({ opacity: 1 });
+            const k = { opacity: 1 };
+            el.animate(k);
             el.animate();
             animate(el, { x: 1 });
         }
@@ -377,6 +379,7 @@ mod tests {
             o.style = 'bold';
             Object.assign(o.styles, {});
             o.setProperty('a', 'b');
+            o.attrs.setProperty('a', 'b');
             return o.style.opacity;
         }
         function C() {
@@ -403,7 +406,12 @@ mod tests {
             requestAnimationFrame(other);
         }
         function other() {}
-        requestAnimationFrame(other);";
+        requestAnimationFrame(other);
+        function g() {
+            function requestAnimationFrame(f) { return f; }
+            function tick() { requestAnimationFrame(tick); }
+            return tick;
+        }";
         assert_eq!(motion(decoy), Vec::<&str>::new());
     }
 
