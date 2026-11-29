@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { elementPaths, summarize } from './collect-scrolled-state.js';
+import { elementPaths, summarize, visibleAtEnd } from './collect-scrolled-state.js';
 
 // The parts of a DOM element `elementPaths` reads, spelled as a browser spells them: an HTML
 // element's tagName is upper case, an SVG element's keeps its case (`style`, `linearGradient`).
@@ -47,7 +47,7 @@ test('a revealed element is listed as changed, and as shown when it is visible a
   expect(r.shown).toEqual(['0']);
 });
 
-test('an element that is not shown at the end is not listed, whatever it did on the way', () => {
+test('summarize keeps the shown list it is given: an element that changed but is not shown stays out', () => {
   const r = summarize({
     ...base,
     all: [['0', 'div', 'hero']],
@@ -57,4 +57,35 @@ test('an element that is not shown at the end is not listed, whatever it did on 
   });
   expect(r.shown).toEqual([]);
   expect(r.changed.length).toBe(1);
+});
+
+test('an element that is not shown at the end is not listed: faded, pinned or hidden, itself or through an ancestor', () => {
+  // `visibleAtEnd` reads only `getComputedStyle`, `parentElement` and the box.
+  const root = { style: {} };
+  const shown = { display: 'block', opacity: '1', position: 'static', visibility: 'visible' };
+  const node = (style, parentElement = root, size = 10) => ({
+    style: { ...shown, ...style },
+    parentElement,
+    getBoundingClientRect: () => ({ width: size, height: size }),
+  });
+  const body = node({});
+  const faded = node({ opacity: '0.005' }, body);
+  const pinned = node({ position: 'sticky' }, body);
+  const gone = node({ display: 'none' }, body);
+  const all = [
+    node({}, body),
+    node({}, faded),
+    node({}, pinned),
+    node({}, gone),
+    node({ visibility: 'hidden' }, body),
+    node({}, body, 0),
+  ];
+  globalThis.document = { documentElement: root };
+  globalThis.getComputedStyle = (el) => el.style;
+  try {
+    expect(visibleAtEnd(all, ['0', '1.0', '2.0', '3.0', '4', '5'])).toEqual(['0']);
+  } finally {
+    delete globalThis.document;
+    delete globalThis.getComputedStyle;
+  }
 });
