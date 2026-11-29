@@ -131,6 +131,9 @@ pub struct Snapshot {
     pub scrolled: Scrolled,
     /// Entries of that file that did not match an element of this snapshot.
     pub scrolled_unmatched: usize,
+    /// Where that file was measured (`source.kind`: live or replay; unknown when the file
+    /// predates the field); `None` without a file.
+    pub scrolled_source: Option<String>,
 }
 
 /// Properties of elements that differ between load and the end of a full scroll.
@@ -183,10 +186,12 @@ impl Corpus {
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let scrolled_file = capture_dir
-                .join("reconstruction")
-                .join("scrolled")
-                .join(file.file_name().unwrap_or_default());
+            // The live measurement, else the replay one (`mochi serve`), never both.
+            let scrolled = capture_dir.join("reconstruction").join("scrolled");
+            let name = file.file_name().unwrap_or_default();
+            let scrolled_file = Some(scrolled.join(name))
+                .filter(|f| f.is_file())
+                .unwrap_or_else(|| scrolled.join("replay").join(name));
             corpus.add(raw, label, file, sha256, &mut by_hash)?;
             if let Ok(text) = std::fs::read_to_string(&scrolled_file)
                 && let Some(snapshot) = corpus.snapshots.last_mut()
@@ -369,6 +374,7 @@ impl Corpus {
                 .collect(),
             scrolled: Scrolled::new(),
             scrolled_unmatched: 0,
+            scrolled_source: None,
         });
         Ok(())
     }
@@ -387,7 +393,7 @@ impl Snapshot {
     }
 
     /// Read a scrolled-state file (format version 3, see
-    /// `scripts/tokens/collect-scrolled-state.js`) and match its `changed` elements to this
+    /// `scripts/tokens/collect-scrolled-state.js`; a truncated scroll is refused) and match its `changed` elements to this
     /// snapshot's by their child path below `<body>` (verifying the tag and first class); entries
     /// that do not match are counted. Only elements the file lists as `shown` (visible at the end
     /// of the scroll and in the page's flow) are kept: one that is hidden again, under a faded-out
@@ -400,6 +406,17 @@ impl Snapshot {
                 value["version"]
             );
         }
+        if value["completeness"]["truncated"].as_bool() == Some(true) {
+            bail!(
+                "the scroll of this scrolled-state file did not reach the end; measure the page again"
+            );
+        }
+        self.scrolled_source = Some(
+            value["source"]["kind"]
+                .as_str()
+                .unwrap_or("unknown")
+                .to_string(),
+        );
         let shown: std::collections::HashSet<&str> = value["shown"]
             .as_array()
             .into_iter()

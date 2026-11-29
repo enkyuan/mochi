@@ -316,3 +316,172 @@ fn surface_pixels_are_required_bound_and_integrity_checked() {
             .is_err()
     );
 }
+
+#[test]
+fn a_capture_without_scroll_offsets_loads_and_recorded_offsets_are_distances() {
+    let root = tempfile::tempdir().unwrap();
+    let mut value = fixture();
+    save(root.path(), &value);
+    let capture = evidence::load(root.path(), Path::new("reconstruction/pages/one.json")).unwrap();
+    assert!(capture.nodes.iter().all(|n| matches!(
+        &n.content,
+        evidence::Content::Text { .. } | evidence::Content::Element { scroll: None, .. }
+    )));
+    value["nodes"][3]["scroll"] = json!({"left": 120.0, "top": 0.0});
+    save(root.path(), &value);
+    let capture = evidence::load(root.path(), Path::new("reconstruction/pages/one.json")).unwrap();
+    assert!(matches!(
+        &capture.nodes[3].content,
+        evidence::Content::Element { scroll: Some(s), .. } if s.left == 120.0 && s.top == 0.0
+    ));
+    // A raw right-to-left `scrollLeft` (negative) is not a distance from the start.
+    value["nodes"][3]["scroll"] = json!({"left": -120.0, "top": 0.0});
+    save(root.path(), &value);
+    assert!(
+        evidence::load(root.path(), Path::new("reconstruction/pages/one.json"))
+            .unwrap_err()
+            .to_string()
+            .contains("scroll offset")
+    );
+}
+
+/// A scrolled-state file for the fixture's 200x200 snapshot `one.json`.
+fn scrolled(source: Option<&str>, truncated: bool) -> Value {
+    let mut state = json!({"version": 3, "viewport": "200x200", "scroll_height": 900, "elements": 4,
+        "changed": [["1", "em", "", {"opacity": ["0", "1"]}]], "shown": ["1"]});
+    if let Some(kind) = source {
+        state["source"] = json!({"kind": kind, "origin": "http://127.0.0.1:47000", "captureManifestSha256": "00",
+            "collectedAt": "2026-11-29T00:00:00.000Z", "gapSeconds": 4});
+        state["completeness"] = json!({"reachedScrollY": if truncated { 300 } else { 700 }, "scrollHeight": 900,
+            "steps": 18, "truncated": truncated});
+        state["trace"] = json!({"wheel": 80, "entries": [{"path": "1", "first": 160, "kind": "once",
+            "flips": [[160, "down", true]], "classes": [["in", "+", 160, "down"]], "attributes": [],
+            "inline": {}, "writers": ["transition:opacity"], "owner": ["1", "class"]}]});
+    }
+    state
+}
+
+#[test]
+fn check_evidence_validates_scrolled_states_against_their_snapshots() {
+    let root = tempfile::tempdir().unwrap();
+    save(root.path(), &fixture());
+    let live = root.path().join("reconstruction/scrolled");
+    let replay = live.join("replay");
+    std::fs::create_dir_all(&replay).unwrap();
+    let write = |dir: &Path, name: &str, value: &Value| {
+        std::fs::write(dir.join(name), serde_json::to_vec(value).unwrap()).unwrap()
+    };
+    let error = |root: &Path| evidence::inspect(root).unwrap_err().to_string();
+    // A file written before the collector recorded its source loads as source "unknown".
+    write(&live, "one.json", &scrolled(None, false));
+    let report = evidence::inspect(root.path()).unwrap();
+    assert_eq!(report.scrolled.len(), 1);
+    assert_eq!(report.scrolled[0].source, evidence::ScrolledOrigin::Unknown);
+    assert_eq!(report.scrolled[0].trace_entries, None);
+    write(&live, "one.json", &scrolled(Some("live"), false));
+    write(&replay, "one.json", &scrolled(Some("replay"), false));
+    let report = evidence::inspect(root.path()).unwrap();
+    let sources: Vec<_> = report
+        .scrolled
+        .iter()
+        .map(|s| (s.file.as_str(), s.source))
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            (
+                "reconstruction/scrolled/one.json",
+                evidence::ScrolledOrigin::Live
+            ),
+            (
+                "reconstruction/scrolled/replay/one.json",
+                evidence::ScrolledOrigin::Replay
+            )
+        ]
+    );
+    assert_eq!(report.scrolled[0].trace_entries, Some(1));
+    // Refused: a truncated scroll, replay output in the live place (and the reverse), a viewport
+    // or a name that matches no snapshot, a source without completeness, an oversized file.
+    write(&live, "one.json", &scrolled(Some("live"), true));
+    assert!(error(root.path()).contains("truncated scroll"));
+    write(&live, "one.json", &scrolled(Some("replay"), false));
+    assert!(error(root.path()).contains("stored as live"));
+    write(&live, "one.json", &scrolled(Some("live"), false));
+    write(&replay, "one.json", &scrolled(Some("live"), false));
+    assert!(error(root.path()).contains("stored as replay"));
+    std::fs::remove_file(replay.join("one.json")).unwrap();
+    let mut wrong = scrolled(Some("live"), false);
+    wrong["viewport"] = json!("1440x900");
+    write(&live, "one.json", &wrong);
+    assert!(error(root.path()).contains("viewport disagrees"));
+    let mut half = scrolled(Some("live"), false);
+    half.as_object_mut().unwrap().remove("completeness");
+    write(&live, "one.json", &half);
+    assert!(error(root.path()).contains("without completeness"));
+    write(&live, "one.json", &scrolled(Some("live"), false));
+    write(&live, "two.json", &scrolled(Some("live"), false));
+    assert!(error(root.path()).contains("has no snapshot"));
+    std::fs::remove_file(live.join("two.json")).unwrap();
+    let mut big = scrolled(Some("live"), false);
+    big["pad"] = json!("x".repeat(evidence::MAX_SCROLLED_BYTES as usize));
+    write(&live, "one.json", &big);
+    assert!(format!("{:#}", evidence::inspect(root.path()).unwrap_err()).contains("byte limit"));
+    write(&live, "one.json", &scrolled(Some("live"), false));
+    evidence::inspect(root.path()).unwrap();
+}
+
+#[test]
+fn style_translation_reads_the_live_scrolled_state_before_the_replay_one() {
+    use mochi::semantic::tokens::capture::Corpus;
+    let root = tempfile::tempdir().unwrap();
+    let pages = root.path().join("reconstruction/pages");
+    let live = root.path().join("reconstruction/scrolled");
+    let replay = live.join("replay");
+    std::fs::create_dir_all(&pages).unwrap();
+    std::fs::create_dir_all(&replay).unwrap();
+    let node = |parent: Value, tag: &str| json!({"parent": parent, "kind": "element", "tag": tag, "style": 0});
+    let page = json!({"url": "https://example.test/", "viewport": {"width": 200, "height": 200},
+        "color_scheme": "light", "nodes": [node(Value::Null, "html"), node(json!(0), "body"), node(json!(1), "em")],
+        "styles": {"strings": [], "maps": [[]]}, "stylesheets": []});
+    std::fs::write(pages.join("one.json"), page.to_string()).unwrap();
+    let state = |kind: &str, end: &str| {
+        let mut s = scrolled(Some(kind), false);
+        s["changed"] = json!([["0", "em", "", {"opacity": ["0", end]}]]);
+        s["shown"] = json!(["0"]);
+        s
+    };
+    let end = |corpus: &Corpus| {
+        let s = &corpus.snapshots[0];
+        (
+            s.scrolled[&2][0].2.clone(),
+            s.scrolled_source.clone().unwrap(),
+        )
+    };
+    let write =
+        |path: std::path::PathBuf, value: &Value| std::fs::write(path, value.to_string()).unwrap();
+    write(replay.join("one.json"), &state("replay", "0.5"));
+    assert_eq!(
+        end(&Corpus::load(root.path()).unwrap()),
+        ("0.5".into(), "replay".into())
+    );
+    write(live.join("one.json"), &state("live", "1"));
+    assert_eq!(
+        end(&Corpus::load(root.path()).unwrap()),
+        ("1".into(), "live".into())
+    );
+    let mut old = state("live", "1");
+    for field in ["source", "completeness", "trace"] {
+        old.as_object_mut().unwrap().remove(field);
+    }
+    write(live.join("one.json"), &old);
+    assert_eq!(
+        end(&Corpus::load(root.path()).unwrap()),
+        ("1".into(), "unknown".into())
+    );
+    let mut cut = state("live", "1");
+    cut["completeness"]["truncated"] = json!(true);
+    write(live.join("one.json"), &cut);
+    assert!(
+        format!("{:#}", Corpus::load(root.path()).unwrap_err()).contains("did not reach the end")
+    );
+}

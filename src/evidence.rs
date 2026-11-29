@@ -985,6 +985,188 @@ pub struct Report {
     pub schema_version: u32,
     pub captures: Vec<PageSummary>,
     pub complete: usize,
+    /// The scrolled-state files beside the captures, when any were collected.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scrolled: Vec<ScrolledSummary>,
+}
+
+/// Properties of one element that differ between load and the bottom: `property -> (load, end)`.
+pub type ChangedProperties = BTreeMap<String, (String, String)>;
+
+/// Largest scrolled-state file; `scripts/tokens/collect-scrolled-state.mjs` refuses to write one.
+pub const MAX_SCROLLED_BYTES: u64 = 8 * 1024 * 1024;
+
+/// A scrolled-state file (`scripts/tokens/collect-scrolled-state.js` documents the format):
+/// `reconstruction/scrolled/<snapshot file name>` from the live site, or
+/// `reconstruction/scrolled/replay/<snapshot file name>` from `mochi serve`. Readers prefer the
+/// live file. `source`, `completeness` and `trace` are absent from files written before the
+/// collector recorded them; such a file is of source "unknown".
+#[derive(Debug, Deserialize)]
+pub struct ScrolledState {
+    pub version: u32,
+    pub viewport: String,
+    pub scroll_height: f64,
+    pub elements: usize,
+    /// `[path, tag, first class, {property: [at load, at the bottom]}]`.
+    pub changed: Vec<(String, String, String, ChangedProperties)>,
+    #[serde(default)]
+    pub shown: Vec<String>,
+    #[serde(default)]
+    pub source: Option<ScrolledSource>,
+    #[serde(default)]
+    pub completeness: Option<ScrollCompleteness>,
+    #[serde(default)]
+    pub trace: Option<ScrollTrace>,
+}
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrolledOrigin {
+    Live,
+    Replay,
+    Unknown,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScrolledSource {
+    pub kind: ScrolledOrigin,
+    pub origin: String,
+    pub capture_manifest_sha256: Option<String>,
+    pub collected_at: String,
+    pub gap_seconds: Option<f64>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScrollCompleteness {
+    pub reached_scroll_y: f64,
+    pub scroll_height: f64,
+    pub steps: u64,
+    pub truncated: bool,
+}
+#[derive(Debug, Deserialize)]
+pub struct ScrollTrace {
+    pub wheel: f64,
+    pub entries: Vec<TraceEntry>,
+}
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceKind {
+    /// Changed at the bottom and still changed back at the top.
+    Once,
+    /// Changed at the bottom, back to its load value at the top.
+    Reversible,
+    /// Changed on the way, back to its load value at the bottom.
+    Transient,
+}
+#[derive(Debug, Deserialize)]
+pub struct TraceEntry {
+    pub path: String,
+    pub first: Option<f64>,
+    pub kind: TraceKind,
+    pub flips: Vec<(f64, String, bool)>,
+    pub classes: Vec<(String, String, f64, String)>,
+    pub attributes: Vec<(String, f64, String)>,
+    pub inline: BTreeMap<String, (String, String)>,
+    pub writers: Vec<String>,
+    pub owner: Option<(String, String)>,
+}
+impl ScrolledState {
+    pub fn origin(&self) -> ScrolledOrigin {
+        self.source
+            .as_ref()
+            .map_or(ScrolledOrigin::Unknown, |s| s.kind)
+    }
+}
+#[derive(Debug, Serialize)]
+pub struct ScrolledSummary {
+    pub file: String,
+    pub source: ScrolledOrigin,
+    pub changed: usize,
+    pub shown: usize,
+    pub trace_entries: Option<usize>,
+}
+
+/// Validate the scrolled-state files of a capture against its snapshots: each names a snapshot
+/// and has its viewport, is within the byte and element bounds, says where it was measured
+/// consistently with where it is stored, and is not a truncated scroll.
+fn scrolled_inventory(
+    root: &Path,
+    snapshots: &BTreeMap<std::path::PathBuf, (String, Viewport)>,
+) -> Result<Vec<ScrolledSummary>> {
+    let mut out = Vec::new();
+    for (dir, replay) in [
+        ("reconstruction/scrolled", false),
+        ("reconstruction/scrolled/replay", true),
+    ] {
+        let directory = util::checked_path(root, &root.join(dir))?;
+        if !directory.is_dir() {
+            continue;
+        }
+        let mut files = Vec::new();
+        for entry in directory.read_dir()? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "json") {
+                files.push(path);
+                ensure!(files.len() <= 1000, "scrolled-state file limit exceeded");
+            }
+        }
+        files.sort();
+        for path in files {
+            let path = util::checked_path(root, &path)?;
+            let name = path.file_name().context("scrolled-state file name")?;
+            let file = path
+                .strip_prefix(root)?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let viewport = snapshots
+                .get(&Path::new("reconstruction/pages").join(name))
+                .map(|(_, v)| v)
+                .with_context(|| format!("{file}: scrolled state has no snapshot"))?;
+            let bytes = bounded_read(&path, MAX_SCROLLED_BYTES)
+                .with_context(|| format!("{file}: scrolled state"))?;
+            let state: ScrolledState =
+                serde_json::from_slice(&bytes).with_context(|| format!("{file}: parse"))?;
+            ensure!(
+                state.version == 3,
+                "{file}: unsupported scrolled-state version"
+            );
+            ensure!(
+                state.viewport == format!("{}x{}", viewport.width, viewport.height),
+                "{file}: scrolled state viewport disagrees with its snapshot"
+            );
+            ensure!(
+                state.elements <= MAX_NODES
+                    && state.changed.len() <= state.elements
+                    && state.shown.len() <= state.elements
+                    && state
+                        .trace
+                        .as_ref()
+                        .is_none_or(|t| t.entries.len() <= state.elements),
+                "{file}: scrolled-state element limit exceeded"
+            );
+            let origin = state.origin();
+            ensure!(
+                (origin == ScrolledOrigin::Replay) == replay,
+                "{file}: a {origin:?} scrolled state is stored as {}",
+                if replay { "replay" } else { "live" }
+            );
+            ensure!(
+                state.source.is_none() == state.completeness.is_none(),
+                "{file}: scrolled state records a source without completeness, or the reverse"
+            );
+            ensure!(
+                !state.completeness.as_ref().is_some_and(|c| c.truncated),
+                "{file}: truncated scroll"
+            );
+            out.push(ScrolledSummary {
+                file,
+                source: origin,
+                changed: state.changed.len(),
+                shown: state.shown.len(),
+                trace_entries: state.trace.as_ref().map(|t| t.entries.len()),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Validate all source captures and atomically refresh the offline summary.
@@ -1097,6 +1279,7 @@ pub(crate) fn inventory(root: &Path) -> Result<Report> {
         schema_version: 1,
         captures: Vec::new(),
         complete: 0,
+        scrolled: scrolled_inventory(&root, &paths)?,
     };
     let mut nodes = 0;
     for (path, (url, viewport)) in paths {
