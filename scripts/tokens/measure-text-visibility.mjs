@@ -7,14 +7,9 @@
 // Text elements are elements with non-whitespace text of their own, outside <head>. One is
 // visible when neither it nor an ancestor has display none or opacity 0 and its own computed
 // visibility is not hidden. Run it on the original and on the generated app and compare the
-// "after scroll" lines.
-import { createRequire } from 'node:module';
-import { existsSync, readdirSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+// "after scroll" lines. Bun only: playwright-core and Chromium are found like the parity driver.
+import { findChromium, loadPlaywright } from '../../benchmarks/src/parity/driver.ts';
 
-const here = dirname(fileURLToPath(import.meta.url));
 const argValue = (name, fallback) => {
   const i = process.argv.indexOf(name);
   return i > 0 ? process.argv[i + 1] : fallback;
@@ -25,28 +20,6 @@ if (!url || url.startsWith('--')) {
   process.exit(2);
 }
 const [width, height] = argValue('--viewport', '1440x900').split('x').map(Number);
-
-function loadPlaywright() {
-  for (const dir of [process.env.MOCHI_PLAYWRIGHT, resolve(here, '../../benchmarks/node_modules'), resolve(process.cwd(), 'node_modules')].filter(Boolean)) {
-    try {
-      return createRequire(join(dir, 'noop.js'))('playwright-core');
-    } catch {}
-  }
-  throw new Error('playwright-core not found: set MOCHI_PLAYWRIGHT to a node_modules directory containing it');
-}
-function findChromium() {
-  if (process.env.MOCHI_CHROME) return process.env.MOCHI_CHROME;
-  for (const root of [join(homedir(), 'Library/Caches/ms-playwright'), join(homedir(), '.cache/ms-playwright')]) {
-    if (!existsSync(root)) continue;
-    for (const s of readdirSync(root).filter((n) => n.startsWith('chromium_headless_shell-')).sort().reverse()) {
-      for (const sub of readdirSync(join(root, s))) {
-        const exe = join(root, s, sub, 'chrome-headless-shell');
-        if (existsSync(exe)) return exe;
-      }
-    }
-  }
-  return undefined;
-}
 
 // In the page: classify every text element; remember which were ever visible.
 const install = () => {

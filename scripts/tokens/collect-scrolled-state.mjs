@@ -6,14 +6,14 @@
 //
 // The page is scrolled with real wheel events in small steps (smooth scrollers and scroll-driven
 // reveal scripts ignore programmatic `scrollTo` jumps, and a background or hidden browser tab
-// does not run them at all, which is why this drives its own headless browser). Needs
-// `playwright-core` (MOCHI_PLAYWRIGHT=<node_modules dir>, or benchmarks/node_modules) and a
-// Chromium (MOCHI_CHROME, or Playwright's cache).
+// does not run them at all, which is why this drives its own headless browser). Bun only: it
+// finds `playwright-core` and Chromium like the parity driver (benchmarks/src/parity/driver.ts:
+// MOCHI_PLAYWRIGHT, benchmarks/node_modules or gstack's; MOCHI_CHROME or Playwright's cache).
 import { createRequire } from 'node:module';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findChromium, loadPlaywright } from '../../benchmarks/src/parity/driver.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -34,35 +34,6 @@ const wheel = Number(argValue('--wheel', '80'));
 const frameMs = Number(argValue('--frame-ms', '40'));
 const loadMs = Number(argValue('--load-ms', '6000'));
 const settleMs = Number(argValue('--settle-ms', '3000'));
-
-function loadPlaywright() {
-  const dirs = [
-    process.env.MOCHI_PLAYWRIGHT,
-    resolve(here, '../../benchmarks/node_modules'),
-    resolve(process.cwd(), 'node_modules'),
-  ].filter(Boolean);
-  for (const dir of dirs) {
-    try {
-      return createRequire(join(dir, 'noop.js'))('playwright-core');
-    } catch {}
-  }
-  throw new Error('playwright-core not found: set MOCHI_PLAYWRIGHT to a node_modules directory containing it');
-}
-
-function findChromium() {
-  if (process.env.MOCHI_CHROME) return process.env.MOCHI_CHROME;
-  for (const root of [join(homedir(), 'Library/Caches/ms-playwright'), join(homedir(), '.cache/ms-playwright')]) {
-    if (!existsSync(root)) continue;
-    const shells = readdirSync(root).filter((n) => n.startsWith('chromium_headless_shell-')).sort().reverse();
-    for (const s of shells) {
-      for (const sub of readdirSync(join(root, s))) {
-        const exe = join(root, s, sub, 'chrome-headless-shell');
-        if (existsSync(exe)) return exe;
-      }
-    }
-  }
-  return undefined;
-}
 
 const properties = ['opacity', 'visibility', 'display', 'transform', 'translate', 'scale', 'rotate', 'clip-path'];
 
