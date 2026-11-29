@@ -1746,7 +1746,12 @@ fn golden_write() -> bool {
 /// Compare `files` with the directory `tests/golden/tanstack/<set>`: the same paths, the same
 /// bytes. Every path that differs is named.
 fn golden(set: &str, files: &Files) {
-    let dir = Path::new(GOLDEN).join(set);
+    golden_dir(Path::new(GOLDEN).join(set), files);
+}
+
+/// [`golden`] for any directory of committed files.
+fn golden_dir(dir: std::path::PathBuf, files: &Files) {
+    let set = dir.display().to_string();
     if golden_write() {
         let _ = std::fs::remove_dir_all(&dir);
         for (path, bytes) in files {
@@ -2636,4 +2641,58 @@ fn page_model_never_holds_a_password_value() {
         .unwrap();
     assert_eq!(field["attrs"]["name"], "pw", "the field itself is kept");
     assert!(field["attrs"].get("value").is_none());
+}
+
+/// The page model is the versioned agent contract, so one page of it is a byte golden under
+/// tests/golden/page-model/: renaming, dropping or adding a field fails here until
+/// PAGE_MODEL_SCHEMA moves on. Each element has bounds of its own, so the model must carry the
+/// captured rectangle; the title and viewport are the capture's.
+#[test]
+fn golden_page_model_of_one_synthetic_page() {
+    let html = r#"<main style="display: block; font-size: 16px"><h1 style="color: rgb(1, 2, 3)">Plans</h1><button aria-label="Close" style="pointer-events: none">x</button><input type="text" placeholder="Email" style="opacity: 0.5"></main>"#;
+    let (mut nodes, styles) = styled_capture_nodes(html);
+    let mut want_bounds = BTreeMap::new();
+    for (id, node) in nodes.as_array_mut().unwrap().iter_mut().enumerate() {
+        if node["kind"] == "element" {
+            let i = id as f64;
+            let bounds = serde_json::json!({
+                "x": 3.0 * i + 0.5, "y": 7.0 * i, "width": 100.0 + i, "height": 10.0 + 2.0 * i
+            });
+            node["bounds"] = bounds.clone();
+            want_bounds.insert(id as u64, bounds);
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let capture = dir.path().join("capture");
+    let page = source_fixture::Page {
+        url: "https://example.test/plans".to_owned(),
+        title: "Plans fixture".to_owned(),
+        nodes,
+        head: serde_json::json!({}),
+        site: Vec::new(),
+    };
+    source_fixture::capture(&capture, &[page], 1, true);
+    let file = capture.join("reconstruction/pages/0-0.json");
+    let mut snapshot: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    snapshot["styles"] = serde_json::to_value(&styles).unwrap();
+    std::fs::write(&file, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+    let files = page_model_files(&capture, &dir.path().join("out"));
+
+    // The raw facts, stated here too, so a rewritten golden cannot quietly lose them.
+    let model = page_model(&files, 0, 0);
+    assert_eq!(model["title"], "Plans fixture");
+    assert_eq!(
+        model["viewport"],
+        serde_json::json!({"width": 200, "height": 200})
+    );
+    let got_bounds: BTreeMap<u64, serde_json::Value> = model["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["kind"] == "element")
+        .map(|n| (n["id"].as_u64().unwrap(), n["bounds"].clone()))
+        .collect();
+    assert_eq!(got_bounds, want_bounds);
+    golden_dir("tests/golden/page-model".into(), &files);
 }
