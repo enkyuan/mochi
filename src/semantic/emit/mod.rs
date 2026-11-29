@@ -64,8 +64,9 @@ pub enum PropValue {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intrinsic {
-    /// The current route's path. TanStack reads it from the router; under document loads
-    /// (decision D05) another writer may pass the captured route path as a literal.
+    /// The current route's path. Only the TanStack page binds it to the router hook (D12); under
+    /// document loads (D05) the Next.js and Astro writers pass the captured route path as a
+    /// literal, so their views hold no page hook.
     RoutePathname,
 }
 
