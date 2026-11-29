@@ -256,7 +256,7 @@ async function runStep(page: any, step: Step, opt: RunOptions, focusOrder: Recor
 export function withActionability(message: string): string {
   const lines = message.replace(/\x1b\[[0-9;]*m/g, '').split('\n');
   const checks = lines.map(l => l.trim().replace(/^- /, '')).filter(l => /^element is (inert|not \w+|outside of the viewport)$| intercepts pointer events$/.test(l));
-  const last = checks[checks.length - 1]?.replace(/<([\w-]+)[^>]*>…?<\/\1>/g, '<$1>');
+  const last = checks[checks.length - 1]?.replace(/<([\w-]+)[^>]*>[^<]*<\/\1>/g, '<$1>');
   return last ? `${lines[0]} [${last}]` : lines[0];
 }
 

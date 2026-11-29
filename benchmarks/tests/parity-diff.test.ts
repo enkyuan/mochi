@@ -287,6 +287,7 @@ describe('step errors name the actionability check that failed', () => {
     expect(withActionability(log('scrolling into view if needed', 'done scrolling', 'element is outside of the viewport'))).toBe('click: Timeout 5000ms exceeded. [element is outside of the viewport]');
     expect(withActionability(log('<scroll-object class="relative w-full in-view">…</scroll-object> from <main id="main-content">…</main> subtree intercepts pointer events'))).toBe('click: Timeout 5000ms exceeded. [<scroll-object> from <main> subtree intercepts pointer events]');
     expect(withActionability(log('<div style="position:fixed"></div> intercepts pointer events'))).toBe('click: Timeout 5000ms exceeded. [<div> intercepts pointer events]');
+    expect(withActionability(log('<div class="h-screen absolute">↵    </div> from <main id="m">…</main> subtree intercepts pointer events'))).toBe('click: Timeout 5000ms exceeded. [<div> from <main> subtree intercepts pointer events]');
     expect(withActionability('ref: target not found: button "Menu" #0')).toBe('ref: target not found: button "Menu" #0');
   });
 });
