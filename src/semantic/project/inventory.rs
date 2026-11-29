@@ -139,7 +139,7 @@ pub fn route(route: &str, a: &PageAnalysis, emitted: &Emitted) -> RouteInventory
         near_duplicate_pairs: a.components.variants.len(),
         ..Default::default()
     };
-    for d in in_body {
+    for &d in &in_body {
         let node = doc.node(d);
         let tag = node.tag.as_str();
         if LANDMARKS.contains(&tag) {
@@ -149,7 +149,7 @@ pub fn route(route: &str, a: &PageAnalysis, emitted: &Emitted) -> RouteInventory
                 c.mapped += 1;
             }
         }
-        if GRAPHICS.contains(&tag) && !doc.ancestors(d).any(|x| doc.node(x).tag == "svg") {
+        if GRAPHICS.contains(&tag) && !in_svg(doc, d) {
             *inv.graphics.entry(tag.to_owned()).or_default() += 1;
         }
         if FORMS.contains(&tag) {
@@ -179,8 +179,13 @@ pub fn route(route: &str, a: &PageAnalysis, emitted: &Emitted) -> RouteInventory
         .iter()
         .filter(|s| s.primitive != Primitive::Button)
         .count();
-    motion_and_graphics(&mut inv, &a.doc, &a.js);
+    motion_and_graphics(&mut inv, doc, &in_body, &a.js);
     inv
+}
+
+/// Inside an `<svg>`: counted with the svg, not as a graphic or surface of its own.
+fn in_svg(doc: &Doc, d: usize) -> bool {
+    doc.ancestors(d).any(|x| doc.node(x).tag == "svg")
 }
 
 /// Signature names that are techniques, not libraries.
@@ -188,15 +193,9 @@ const TECHNIQUES: &[&str] = &["custom-element", "canvas-context", "glsl-es3"];
 
 /// The motion and graphics part of the inventory, from the captured DOM and the script facts
 /// of the chunks the route loads. Deterministic: files in load order, nodes in document order.
-pub fn motion_and_graphics(inv: &mut RouteInventory, doc: &Doc, js: &[JsFacts]) {
-    let body = doc.nodes.iter().find(|n| n.tag == "body").map(|n| n.id);
-    let in_body: Vec<usize> = body
-        .map(|b| doc.descendants(b))
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|d| doc.node(*d).is_element())
-        .collect();
-    for &d in &in_body {
+/// `in_body` is the body's elements in document order, as [`route`] collects them.
+fn motion_and_graphics(inv: &mut RouteInventory, doc: &Doc, in_body: &[usize], js: &[JsFacts]) {
+    for &d in in_body {
         let n = doc.node(d);
         if n.style("animation-name").is_some_and(|v| v != "none") {
             inv.css_animated_elements += 1;
@@ -292,12 +291,12 @@ pub fn motion_and_graphics(inv: &mut RouteInventory, doc: &Doc, js: &[JsFacts]) 
         .find(|f| bundles(&f.file, "three"))
         .map(|f| f.file.clone());
     let mut three_canvases: Vec<(usize, Option<String>)> = Vec::new();
-    for &d in &in_body {
+    for &d in in_body {
         let n = doc.node(d);
         if n.tag != "canvas" && n.tag != "video" {
             continue;
         }
-        if doc.ancestors(d).any(|x| doc.node(x).tag == "svg") {
+        if in_svg(doc, d) {
             continue;
         }
         let mut s = Surface {
@@ -452,7 +451,7 @@ pub fn motion_and_graphics(inv: &mut RouteInventory, doc: &Doc, js: &[JsFacts]) 
     {
         rendered("lenis", format!("html node {} class lenis", html.id), None);
     }
-    for &d in &in_body {
+    for &d in in_body {
         if doc.node(d).has_attr("data-paper-shader") {
             rendered("paper-shaders", format!("node {d} data-paper-shader"), None);
         }
@@ -463,15 +462,38 @@ pub fn motion_and_graphics(inv: &mut RouteInventory, doc: &Doc, js: &[JsFacts]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::semantic::emit::{EmitOptions, emit};
     use crate::semantic::js::extract;
 
-    fn survey(html: &str, url: &str, files: &[(&str, &str)]) -> RouteInventory {
+    fn page(html: &str, url: &str) -> Doc {
         let mut doc = Doc::from_html(html);
         doc.url = url.to_owned();
+        doc
+    }
+
+    /// The inventory the project report gets for a page: analysis, page emit, [`route`].
+    fn survey_doc(doc: Doc, files: &[(&str, &str)]) -> RouteInventory {
         let js: Vec<JsFacts> = files.iter().map(|(f, s)| extract(f, s)).collect();
-        let mut inv = RouteInventory::default();
-        motion_and_graphics(&mut inv, &doc, &js);
-        inv
+        let a = PageAnalysis::from_parts("page", doc, js);
+        let emitted = emit(
+            &a,
+            &EmitOptions {
+                page: true,
+                ..EmitOptions::default()
+            },
+        );
+        route("/page", &a, &emitted)
+    }
+
+    fn survey(html: &str, url: &str, files: &[(&str, &str)]) -> RouteInventory {
+        survey_doc(page(html, url), files)
+    }
+
+    fn surfaces(inv: &RouteInventory) -> Vec<(&str, Option<&str>, &str)> {
+        inv.surfaces
+            .iter()
+            .map(|s| (s.tag.as_str(), s.creator.as_deref(), s.found_by.as_str()))
+            .collect()
     }
 
     #[test]
@@ -626,5 +648,124 @@ mod tests {
                 .starts_with("not found: 2 loaded chunk(s)")
         );
         assert_eq!(inv.surfaces[0].creator_libraries, ["r3f", "three"]);
+    }
+
+    /// Computed `animation-name` other than `none` is a CSS animation; a transition counts when
+    /// one of its comma-separated durations is not zero.
+    #[test]
+    fn css_animated_and_transition_elements_read_the_captured_computed_style() {
+        let mut doc = page(
+            r#"<html><body>
+            <p id="a1">a</p><p id="d1">b</p>
+            <p id="t1">c</p><p id="t2">d</p><p id="d2">e</p><p id="d3">f</p><p id="d4">g</p>
+        </body></html>"#,
+            "https://site.test/",
+        );
+        for (id, key, value) in [
+            ("a1", "animation-name", "fade-in"),
+            ("d1", "animation-name", "none"),
+            ("t1", "transition-duration", "0s, 300ms"),
+            ("t2", "transition-duration", "150ms"),
+            ("d2", "transition-duration", "0s"),
+            ("d3", "transition-duration", "0ms, 0s"),
+        ] {
+            let n = doc
+                .nodes
+                .iter()
+                .position(|n| n.attr("id") == Some(id))
+                .unwrap();
+            doc.nodes[n].style.insert(key.to_owned(), value.to_owned());
+        }
+        let inv = survey_doc(doc, &[]);
+        assert_eq!(inv.css_animated_elements, 1);
+        assert_eq!(inv.css_transition_elements, 2);
+    }
+
+    /// Each attribution rule names its own chunk, a classless `jsx("canvas")` names no element,
+    /// and a canvas inside an svg is the svg's, as in the graphics count.
+    #[test]
+    fn surfaces_are_attributed_by_the_rule_that_names_their_chunk() {
+        let inv = survey(
+            r#"<html><body>
+            <x-gl><div><canvas></canvas></div></x-gl>
+            <canvas class="hero-gl wide"></canvas>
+            <canvas></canvas>
+            <svg><foreignObject><canvas></canvas></foreignObject></svg>
+        </body></html>"#,
+            "https://site.test/",
+            &[
+                (
+                    "gl.js",
+                    "function g() { customElements.define('x-gl', class extends HTMLElement {}); }",
+                ),
+                ("plain.js", "function P() { return jsx('canvas', {}); }"),
+                (
+                    "hero.js",
+                    "function H() { return jsx('canvas', { className: 'hero-gl wide' }); }",
+                ),
+                ("a.js", "function a(c) { return c.getContext('2d'); }"),
+                ("b.js", "function b(c) { return c.getContext('webgl'); }"),
+            ],
+        );
+        let found = surfaces(&inv);
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert_eq!(found[0].1, Some("gl.js"));
+        assert!(found[0].2.starts_with("inside <x-gl>"), "{}", found[0].2);
+        assert_eq!(found[1].1, Some("hero.js"));
+        assert!(found[1].2.starts_with("jsx(\"canvas\")"), "{}", found[1].2);
+        assert_eq!(found[2].1, None);
+        assert!(
+            found[2].2.starts_with("not found: 2 loaded chunk(s)"),
+            "{}",
+            found[2].2
+        );
+        assert_eq!(inv.graphics.get("canvas"), Some(&3));
+    }
+
+    /// A video plays its own source: it is never attributed to a drawing chunk, not even the
+    /// only one.
+    #[test]
+    fn a_video_is_not_a_canvas_even_when_one_chunk_draws() {
+        let inv = survey(
+            r#"<html><body><video src="/clip.webm"></video></body></html>"#,
+            "https://site.test/",
+            &[("a.js", "function a(c) { return c.getContext('2d'); }")],
+        );
+        let found = surfaces(&inv);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "video");
+        assert_eq!(found[0].1, None);
+        assert!(found[0].2.starts_with("video element"), "{}", found[0].2);
+        assert!(inv.surfaces[0].creator_contexts.is_empty());
+    }
+
+    /// Decision D24 decoys: r3f is rendered only when the chunk that draws three's canvas also
+    /// bundles r3f, and Lenis only from its own `lenis` class on `<html>`, not a `lenis-*` one.
+    #[test]
+    fn rendered_evidence_belongs_to_the_library_that_shows_it() {
+        let inv = survey(
+            r#"<html class="lenis-smooth lenis-stopped"><body>
+            <canvas data-engine="three.js r183"></canvas>
+        </body></html>"#,
+            "https://site.test/",
+            &[
+                ("scene.js", "window.__THREE__ = '183';"),
+                ("fiber.js", "function a(o) { return o.__r3f; }"),
+                (
+                    "lenis.js",
+                    "function L() { window.lenisVersion = '1.3.11'; }",
+                ),
+            ],
+        );
+        let levels: Vec<(&str, Level)> =
+            inv.libraries.iter().map(|l| (l.library, l.level)).collect();
+        assert_eq!(
+            levels,
+            [
+                ("lenis", Level::Bundled),
+                ("r3f", Level::Bundled),
+                ("three", Level::Rendered),
+            ]
+        );
     }
 }

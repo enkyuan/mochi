@@ -332,6 +332,7 @@ mod tests {
         let decoy = "function f(el, done) {
             $(el).animate([1], 2);
             el.animate({ opacity: 1 }, 200, 'swing', done);
+            el.animate([{ opacity: 0 }], 200, 'swing', done);
             el.animate({ opacity: 1 });
             el.animate();
             animate(el, { x: 1 });
