@@ -13,3 +13,4 @@
 </nav>
 <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="1" height="1" />
 <p {...{ 'xml:lang': 'en' }}>An attribute name with a colon.</p>
+<p data-x:y="1">A raw attribute name with a colon.</p>

@@ -7,7 +7,7 @@ import { defineConfig } from 'vite'
 // Captured markup is translated 1:1, so the warnings it is known to raise are
 // listed here by code instead of being rewritten away. Every other warning
 // still fails `bun run check`.
-const ignoredWarnings = new Set(['a11y_missing_attribute'])
+const ignoredWarnings = new Set(['a11y_missing_attribute', 'attribute_illegal_colon'])
 
 export default defineConfig({
   plugins: [
