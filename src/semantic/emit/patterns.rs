@@ -302,23 +302,25 @@ fn tabs(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
     if !root_class.is_empty() {
         root_attrs.push(format!("className={}", super::jsx::attr_value(&root_class)));
     }
-    let (props_ty, sig, root_extra) = (
-        format!(
-            "type Props = Omit<ComponentProps<typeof {r}>, 'children'>{extra}",
-            r = w(Primitive::Tabs, "Root"),
-            extra = if all_panels {
-                ""
-            } else {
-                " & { children?: ReactNode }"
-            }
-        ),
-        format!(
-            "{{ defaultValue = {}, {}...props }}",
-            ts_string(&default.clone().unwrap_or_else(|| union[0].clone())),
-            if all_panels { "" } else { "children, " }
-        ),
-        vec!["defaultValue={defaultValue}".to_owned()],
-    );
+    let (props_ty, sig, root_extra) = {
+        (
+            format!(
+                "type Props = Omit<ComponentProps<typeof {r}>, 'children'>{extra}",
+                r = w(Primitive::Tabs, "Root"),
+                extra = if all_panels {
+                    ""
+                } else {
+                    " & { children?: ReactNode }"
+                }
+            ),
+            format!(
+                "{{ defaultValue = {}, {}...props }}",
+                ts_string(&default.clone().unwrap_or_else(|| union[0].clone())),
+                if all_panels { "" } else { "children, " }
+            ),
+            vec!["defaultValue={defaultValue}".to_owned()],
+        )
+    };
     let mut root_all = root_attrs;
     root_all.extend(root_extra);
     root_all.push("{...props}".to_owned());
