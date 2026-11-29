@@ -2165,6 +2165,70 @@ fn install_tabs_analysis() -> PageAnalysis {
     )
 }
 
+/// A dialog that holds an accordion in the same bundle function, whose links close the dialog
+/// and collapse the open group: the dialog hands the accordion `onNavigate`, its links call it.
+const NAV_GROUPS_HTML: &str = r#"<body><header><button type="button" class="nav-trigger" aria-label="Open menu"></button></header>
+<div class="nav-sheet" role="dialog" aria-modal="true" aria-label="Navigation" inert><ul class="nav-groups">
+<li class="nav-group"><button type="button" class="nav-head" aria-expanded="false" aria-controls="g0">Docs</button><section class="nav-panel" id="g0" aria-label="Docs" inert><a class="nav-link" href="/docs">Guide</a></section></li>
+<li class="nav-group"><button type="button" class="nav-head" aria-expanded="false" aria-controls="g1">Blog</button><section class="nav-panel" id="g1" aria-label="Blog" inert><a class="nav-link" href="/blog">Posts</a></section></li>
+</ul></div></body>"#;
+const NAV_GROUPS_JS: &str = r#"function Nav(){const[open,setOpen]=x.useState(!1);const[g,setG]=x.useState(null);const toggle=()=>{setOpen(u=>!u)};const close=()=>{setOpen(!1);setG(null)};return n.jsxs("div",{children:[n.jsx("button",{type:"button",className:"nav-trigger",onClick:toggle,"aria-label":open?"Close menu":"Open menu"}),n.jsx("div",{className:"nav-sheet",role:"dialog","aria-modal":"true","aria-label":"Navigation",...!open&&{inert:!0},children:n.jsx("ul",{className:"nav-groups",children:["Docs","Blog"].map((k,i)=>{const a=i===g;return n.jsxs("li",{className:"nav-group",children:[n.jsx("button",{type:"button",className:"nav-head","aria-expanded":a,"aria-controls":"g"+i,onClick:()=>setG(i),children:k}),n.jsx("section",{className:"nav-panel",id:"g"+i,inert:!a,children:n.jsx("a",{className:"nav-link",href:"/x",onClick:close,children:"x"})})]},k)})})})]})}"#;
+
+/// The golden cases plus the pages the placement and `interactive` tests need: the controlled
+/// tab set, the dialog holding an accordion, the route dialog whose reset depends on a member
+/// the page cannot supply, two route dialogs side by side, one nested in the other's popup,
+/// and a static page.
+fn page_cases() -> Vec<(&'static str, PageAnalysis)> {
+    let html = fixture("dialog.html");
+    let route = golden_route_dialog();
+    // The fixture dialog under other names: a second, distinct composition.
+    let second = |s: &str| {
+        s.replace("Nav(", "Search(")
+            .replace("nav-", "search-")
+            .replace("Navigation", "Search")
+            .replace(" menu", " search")
+    };
+    let second_html = second(&html);
+    let inner = second_html
+        .trim_start_matches("<body>")
+        .trim_end()
+        .trim_end_matches("</body>");
+    let both = format!("{route}{}", second(&route));
+    let page = |html: &str, source: &str| {
+        PageAnalysis::from_parts(
+            "dialog.html",
+            Doc::from_html(html),
+            vec![js::extract("dialog.js", source)],
+        )
+    };
+    let mut cases = golden_cases();
+    cases.extend([
+        ("install-tabs", install_tabs_analysis()),
+        ("nav-groups", page(NAV_GROUPS_HTML, NAV_GROUPS_JS)),
+        (
+            "dialog-search",
+            page(&html, &route.replace("pathname:p", "search:p")),
+        ),
+        (
+            "two-dialogs",
+            page(&html.replace("</body>", &format!("{inner}</body>")), &both),
+        ),
+        (
+            "nested-dialogs",
+            page(&html.replace("<p>Links</p>", inner), &both),
+        ),
+        (
+            "static",
+            PageAnalysis::from_parts(
+                "static",
+                Doc::from_html("<body><main><h1>Plain</h1><p>Text</p></main></body>"),
+                Vec::new(),
+            ),
+        ),
+    ]);
+    cases
+}
+
 /// D12: a controlled tab set keeps its state in the composition. Tabs.Root starts at the tab the
 /// capture shows selected, the page holds no state cell for it and calls it with no props, and
 /// the composition still spreads Root's props after `defaultValue`, so a parent can own
@@ -2215,52 +2279,55 @@ fn a_controlled_tab_set_owns_its_state_and_starts_at_the_captured_tab() {
     );
 }
 
-/// The page's placements are the calls that take arguments, and only those: the dialog (with
-/// the route pathname as an intrinsic when it closes on a route change) and hover navigation
-/// (a literal). A seeded composition, the controlled tab set included (D12), and a static page
-/// have none. The goldens hold the TanStack spelling derived from these records byte for byte.
+/// The page's placements are the calls that take arguments, and only those: each placed dialog
+/// (with the route pathname as an intrinsic when it closes on a route change) and hover
+/// navigation (a literal). A dialog the page cannot supply, one inside another component's
+/// content, a seeded composition (the controlled tab set included, D12) and a static page have
+/// none. The page binds each distinct intrinsic once. The goldens hold the TanStack spelling
+/// derived from these records byte for byte.
 #[test]
 fn page_placements_are_the_calls_that_take_page_props() {
     use emit::{Intrinsic, Placement, PropValue};
-    let mut cases = golden_cases();
-    cases.push(("install-tabs", install_tabs_analysis()));
-    cases.push((
-        "static",
-        PageAnalysis::from_parts(
-            "static",
-            Doc::from_html("<body><main><h1>Plain</h1><p>Text</p></main></body>"),
-            Vec::new(),
-        ),
-    ));
-    for (case, a) in cases {
+    let pathname = || {
+        vec![(
+            "pathname".to_owned(),
+            PropValue::Intrinsic(Intrinsic::RoutePathname),
+        )]
+    };
+    for (case, a) in page_cases() {
         let (e, _) = golden_emit(&a, &emit::OriginalClasses);
         let page = e.page.as_ref().unwrap();
-        let part = |primitive: Primitive, name: &str| -> Vec<usize> {
-            a.recognition
-                .matches
+        let part = |match_id: usize, name: &str| -> Vec<usize> {
+            a.recognition.matches[match_id]
+                .parts
                 .iter()
-                .filter(|m| m.primitive == primitive)
-                .flat_map(|m| m.parts.iter().filter(|p| p.part == name).map(|p| p.node))
+                .filter(|p| p.part == name)
+                .map(|p| p.node)
                 .collect()
         };
-        let dialog = |props: Vec<(String, PropValue)>| Placement {
-            match_id: e
+        // The k-th dialog composition, called at its trigger with its popup left out.
+        let dialog = |k: usize, component: &str, props: Vec<(String, PropValue)>| {
+            let c = e
                 .components
                 .iter()
-                .find(|c| c.primitive == Primitive::Dialog)
-                .unwrap()
-                .match_id,
-            component: "NavSheet".into(),
-            node: part(Primitive::Dialog, "Trigger")[0],
-            props,
-            removes: part(Primitive::Dialog, "Popup"),
+                .filter(|c| c.primitive == Primitive::Dialog)
+                .nth(k)
+                .unwrap();
+            Placement {
+                match_id: c.match_id,
+                component: component.into(),
+                node: part(c.match_id, "Trigger")[0],
+                props,
+                removes: part(c.match_id, "Popup"),
+            }
         };
         let want: Vec<Placement> = match case {
-            "dialog-route" => vec![dialog(vec![(
-                "pathname".into(),
-                PropValue::Intrinsic(Intrinsic::RoutePathname),
-            )])],
-            "dialog" => vec![dialog(Vec::new())],
+            "dialog-route" | "nested-dialogs" => vec![dialog(0, "NavSheet", pathname())],
+            "dialog" | "nav-groups" => vec![dialog(0, "NavSheet", Vec::new())],
+            "two-dialogs" => vec![
+                dialog(0, "NavSheet", pathname()),
+                dialog(1, "SearchSheet", pathname()),
+            ],
             "nav-hover" => {
                 let m = e
                     .components
@@ -2270,7 +2337,7 @@ fn page_placements_are_the_calls_that_take_page_props() {
                 vec![Placement {
                     match_id: m.match_id,
                     component: m.name.clone(),
-                    node: part(Primitive::NavigationMenu, "Root")[0],
+                    node: part(m.match_id, "Root")[0],
                     props: vec![(
                         "dropdowns".into(),
                         PropValue::Literal("{ products: null, features: null }".into()),
@@ -2281,30 +2348,49 @@ fn page_placements_are_the_calls_that_take_page_props() {
             _ => Vec::new(),
         };
         assert_eq!(page.placements, want, "{case}");
-        // Every placed call is in the body, and a page hook exists exactly for an intrinsic.
+        let reasons: Vec<&str> = page.unplaced.iter().map(|(_, r)| r.as_str()).collect();
+        match case {
+            "dialog-search" => assert_eq!(
+                reasons,
+                ["`NavSheet` requires prop `search`, which the page cannot supply"]
+            ),
+            "nested-dialogs" => assert_eq!(
+                reasons,
+                ["`SearchSheet` sits inside another component's content, which renders it"]
+            ),
+            _ => {}
+        }
+        // Every placed call is in the body, and the page has one hook per distinct intrinsic.
         for p in &page.placements {
             assert!(page.placed.contains(&p.component), "{case}: {p:?}");
             assert!(page.jsx.contains(&format!("<{}", p.component)), "{case}");
         }
-        let intrinsics = page
-            .placements
-            .iter()
-            .flat_map(|p| &p.props)
-            .filter(|(_, v)| matches!(v, PropValue::Intrinsic(_)))
-            .count();
-        assert_eq!(page.hooks.len(), intrinsics, "{case}: {:?}", page.hooks);
+        let mut intrinsics: Vec<Intrinsic> = Vec::new();
+        for (_, value) in page.placements.iter().flat_map(|p| &p.props) {
+            if let PropValue::Intrinsic(i) = value
+                && !intrinsics.contains(i)
+            {
+                intrinsics.push(*i);
+            }
+        }
+        assert_eq!(
+            page.hooks.len(),
+            intrinsics.len(),
+            "{case}: {:?}",
+            page.hooks
+        );
     }
 }
 
 /// `interactive` is true for exactly the compositions whose emitted source calls a hook or sets
-/// an event handler, found by scanning the source with comments left out. Runs on every golden
-/// case, the controlled tab set and, when present, the first page of each saved capture.
+/// an event handler, found by scanning the source with comments left out. Runs on every page
+/// case (the accordion inside a dialog covers the disclosure's `onNavigate` links without the
+/// corpus) and, when present, the first page of each saved capture.
 #[test]
 fn interactive_marks_exactly_the_compositions_with_a_hook_or_a_handler() {
     let hook = regex::Regex::new(r"\buse[A-Z]\w*\s*[(<]").unwrap();
     let handler = regex::Regex::new(r"\son[A-Z]\w*=\{").unwrap();
-    let mut cases = golden_cases();
-    cases.push(("install-tabs", install_tabs_analysis()));
+    let mut cases = page_cases();
     for dir in [
         "20261108-normalized/natural/capture",
         "20261108-normalized/infinitegarden/capture",
@@ -2325,6 +2411,10 @@ fn interactive_marks_exactly_the_compositions_with_a_hook_or_a_handler() {
                 .join("\n");
             let scanned = hook.is_match(&code) || handler.is_match(&code);
             assert_eq!(c.interactive, scanned, "{case}: {}\n{code}", c.name);
+            // The fixture must keep reaching the disclosure's handler branch.
+            if case == "nav-groups" && c.primitive == Primitive::Accordion {
+                assert!(code.contains("onClick={onNavigate}"), "{code}");
+            }
             interactive += usize::from(scanned);
             total += 1;
         }
