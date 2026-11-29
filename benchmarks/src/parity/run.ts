@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readdirSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
-import { COLLECT_JS, launch, loadPlaywright, runState } from './driver';
+import { COLLECT_JS, environment, launch, loadPlaywright, runState } from './driver';
 import { diffRuns, statusOf, type StateResult } from './pair';
 import type { Options } from './diff';
 import type { Inventory, SideRun, StateSpec } from './state';
@@ -113,9 +113,10 @@ export async function runAll(cfg: RunConfig, log: (m: string) => void = console.
   const browser = await launch(pw);
   const startedAt = new Date().toISOString();
   write(join(cfg.out, 'inventory.json'), cfg.inventory);
+  const { env, envKey } = await environment(browser);
   const runMeta = {
     schema: 1, startedAt, profile: cfg.profile, only: cfg.only ?? null, reference: cfg.reference, candidate: cfg.candidate, project: cfg.project ?? null,
-    chromium: await browser.version(), collectorSha256: sha(readFileSync(COLLECT_JS)), inventorySha256: sha(readFileSync(join(cfg.out, 'inventory.json'))),
+    chromium: env.chromium, env, envKey, collectorSha256: sha(readFileSync(COLLECT_JS)), inventorySha256: sha(readFileSync(join(cfg.out, 'inventory.json'))),
     pipelineSha256: sha(readdirSync(import.meta.dir).filter(f => f.endsWith('.ts')).sort().map(f => readFileSync(join(import.meta.dir, f), 'utf8')).join('\0')),
     options, hashAssets: cfg.hashAssets, forceWebglReadback: cfg.forceWebglReadback, workers: cfg.workers, scheduled: cfg.inventory.states.length, executed: states.length, skipped,
   };
