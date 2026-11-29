@@ -364,4 +364,4 @@ measured to work for both shapes in (e). Assemble wall times are from a debug bu
 | (l) | (k) | Next's viewport is `width=device-width, initial-scale=1`; the captured spacing survives only as a second meta |
 | (m) | (m) | `next-route-announcer` after hydration; `div[hidden]` and RSC scripts already in the server HTML |
 | (n) | (n) | `$`, `-`, `~` literal; `%5F` gives `_`; `_x` is private |
-| (o) | (o) | passes with TypeScript 7.0.2; 0.34 to 0.43 s per build (one Garden run 1.0 s) |
+| (o) | (o) | passes with TypeScript 7.0.2; the step took 0.34 to 0.47 s per build, 1.0 s in both Garden builds of (b) |
