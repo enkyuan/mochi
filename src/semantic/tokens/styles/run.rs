@@ -919,7 +919,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             tick(&T_STATES, t_states);
             // Elements the capture lists with an animation (`animation_states`) carry the end values
             // of that animation as their computed style, which is the state to keep.
-            let mut settle: Vec<Settle> = match (recover, rest.get(captured_ix)) {
+            let settle: Vec<Settle> = match (recover, rest.get(captured_ix)) {
                 (Some(c), Some(at)) => settle_plan(at, c, snap.animated.contains(&node)),
                 _ => Vec::new(),
             };
@@ -949,22 +949,24 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                     untranslated.reveal_pre_state_elements += 1;
                 }
             }
-            // The end state measured after scrolling the whole page (collector output), which wins
-            // over the guesses above: a property it settles is taken out of the settle list and out
-            // of every width group's reveal.
+            // The end state measured after scrolling the whole page (collector output) at the
+            // captured width, which wins over the reveal guess of that width's group for the same
+            // property. Like the reveal, it is applied only to the widths that activate the same
+            // rules: elsewhere the page's own rules decide (they may not show the element at all).
             if let (Some(c), Some(entries)) = (recover, snap.scrolled.get(&node)) {
                 let (plan, stale) = scrolled_plan(entries, c);
                 untranslated.scrolled_stale_properties += stale;
                 if !plan.is_empty() {
                     untranslated.scrolled_end_state_elements += 1;
+                    let group = rep_of[captured_ix];
+                    match reveals.iter_mut().find(|(r, _)| *r == group) {
+                        Some((_, reveal)) => {
+                            reveal.retain(|x| !plan.iter().any(|p| p.prop == x.prop));
+                            reveal.extend(plan);
+                        }
+                        None => reveals.push((group, plan)),
+                    }
                 }
-                let measured = |x: &Settle| plan.iter().any(|p| p.prop == x.prop);
-                settle.retain(|x| !measured(x));
-                for (_, reveal) in &mut reveals {
-                    reveal.retain(|x| !measured(x));
-                }
-                reveals.retain(|(_, reveal)| !reveal.is_empty());
-                settle.extend(plan);
             }
             if !settle.is_empty() {
                 for l in rest.iter_mut().chain(states.values_mut().flatten()) {
@@ -1002,7 +1004,11 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                     }
                 }
                 if *r == rep_of[captured_ix] {
-                    for sp in plan {
+                    // A property the settle list already counted is counted once.
+                    for sp in plan
+                        .iter()
+                        .filter(|sp| !settle.iter().any(|s| s.prop == sp.prop))
+                    {
                         *untranslated
                             .settled_from_computed
                             .entry(sp.prop.clone())
