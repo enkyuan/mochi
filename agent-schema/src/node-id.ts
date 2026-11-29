@@ -2,7 +2,7 @@
 // route, so an agent's reference survives a recapture of an unchanged page. Capture indices are
 // never an input. D27 uses these ids as the identity of the items in J_t, so a recapture that
 // moves ids lowers J even when the page did not change; `scripts/node-id-stability.ts` measures
-// that rate, which bounds J under recapture from above.
+// how many ids survive a recapture, which indicates (but does not bound) J under recapture.
 //
 // Every candidate hashes the route key, the landmark chain, the role, the normalized name and an
 // ordinal; the candidates differ in what else tells same-role same-name nodes apart:
@@ -23,14 +23,18 @@ export const NODE_ID_CANDIDATES = ["A", "B", "C"] as const;
 export type NodeIdCandidate = (typeof NODE_ID_CANDIDATES)[number];
 
 /**
- * The frozen choice, made with scripts/node-id-stability.ts on the local corpus (three sites,
- * every pair of distinct captures of the same route and viewport): A and B preserved exactly the
- * same ids and C fewer, because own text changes between captures. B leaves no more nodes than A
- * to the ordinal rule on any route and fewer on one site, and the ordinal is what moves when a
- * same-name node is inserted earlier (see the candidate tests). Changing it changes every
- * published id, so it would be a new id version (`mochi.node-id/2`), not a silent revision.
+ * The frozen choice: the candidate that preserved the most ids, as the plan's rule asks. Measured
+ * with scripts/node-id-stability.ts on every local capture of the three corpus sites, over every
+ * pair of distinct captures of the same route and viewport, including recaptures made on a later
+ * day: A kept the most ids, B fewer and C fewer still. Same-day re-runs alone tie A and B. B loses
+ * an id when a link keeps its name but its href changes, or when a DOM id appears or changes; C
+ * also loses one when an unnamed node's own text changes. B's and C's keys refine A's, so their
+ * collision counts are never above A's; A's cost is that a same-name node inserted earlier moves
+ * the later ones' ordinals (see the candidate tests), which the measured rate cannot see because
+ * it compares id sets. Changing the choice changes every published id, so it would be a new id
+ * version (`mochi.node-id/2`), not a silent revision.
  */
-export const NODE_ID_CANDIDATE: NodeIdCandidate = "B";
+export const NODE_ID_CANDIDATE: NodeIdCandidate = "A";
 
 /** ARIA 1.2 landmark roles. A landmark scopes the ordinals of everything inside it. */
 const LANDMARKS: ReadonlySet<string> = new Set(["banner", "complementary", "contentinfo", "form", "main", "navigation", "region", "search"]);
@@ -40,6 +44,18 @@ const CONTROLS: ReadonlySet<string> = new Set([
     "button", "link", "tab", "checkbox", "radio", "switch", "textbox", "searchbox", "combobox", "listbox", "option",
     "slider", "spinbutton", "menuitem", "menuitemcheckbox", "menuitemradio", "treeitem", "gridcell",
 ]);
+
+/**
+ * Roles aria.rs names from content although ARIA 1.2 does not: its NAME_FROM_CONTENT minus the
+ * roles of ARIA 1.2 section 5.2.8.5 (https://www.w3.org/TR/wai-aria-1.2/#namefromcontent); section
+ * 5.2.8.4 lists `listitem` as name from author. Such a name repeats the text of the link inside the
+ * listitem, so a rename of that link would move both ids. For these roles a content name is
+ * replaced by the text the node owns. Every other role keeps aria.rs's name: a heading that wraps
+ * a link, a link that wraps a heading and an icon button named by its image's alt all keep their
+ * names, and a heading moves with the link it wraps when that link is renamed, because both
+ * accessible names changed.
+ */
+const OWN_TEXT_NAMED: ReadonlySet<string> = new Set(["listitem"]);
 
 /** Roles that take a node out of the accessibility tree. aria.rs drops them when explicit, but an `img` with empty alt keeps `presentation`. */
 const NO_NODE: ReadonlySet<string> = new Set(["none", "presentation"]);
@@ -63,11 +79,20 @@ export interface NodeIdReport {
     nodes: DerivedNode[];
     /** Nodes that shared every other input with another node, so only the ordinal tells them apart. */
     collided: number;
+    /**
+     * Nodes that share role and normalized accessible name (aria.rs's name, not the id's name
+     * input) with another node in the same landmark chain: the role+name collisions D27 reports.
+     */
+    roleNameCollided: number;
     /** Controls with no accessible name. */
     unnamedControls: number;
 }
 
-/** NFKC, format characters removed, whitespace collapsed, lowercased. */
+/**
+ * NFKC, format characters removed, whitespace collapsed, lowercased. Unlike check.ts `fold`, which
+ * turns punctuation into spaces for loose text matching, this keeps punctuation: "C++" and "C"
+ * are different names.
+ */
 export const normalizeName = (s: string): string =>
     s.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/\s+/gu, " ").trim().toLowerCase();
 
@@ -133,8 +158,8 @@ export function deriveNodeIds(model: PageModel, routeKey: string, candidate: Nod
         } else ownChain.push(chain);
     });
 
-    // Text a node owns: its text nodes that are not inside a descendant with a role. A content name
-    // is replaced by this, so a descendant's rename cannot move its ancestor's id.
+    // Text a node owns: its text nodes that are not inside a descendant with a role. It stands in for
+    // a content name ARIA does not give (OWN_TEXT_NAMED) and is C's extra input.
     const ownText: string[] = nodes.map(() => "");
     nodes.forEach((n, i) => {
         if (n.kind !== "text") return;
@@ -143,35 +168,41 @@ export function deriveNodeIds(model: PageModel, routeKey: string, candidate: Nod
     });
 
     const groups = new Map<string, number>();
-    const pending: { i: number; role: string; chain: readonly LandmarkStep[]; key: string; inputs: unknown[] }[] = [];
+    const roleNames = new Map<string, number>();
+    const pending: { i: number; role: string; chain: readonly LandmarkStep[]; key: string; inputs: unknown[]; roleName: string }[] = [];
     let unnamedControls = 0;
     nodes.forEach((n, i) => {
         const role = roleAt[i];
         if (n.kind !== "element" || role === null || role === undefined) return;
-        const name = normalizeName(n.name_source === "content" ? ownText[i]! : (n.name ?? ""));
-        if (CONTROLS.has(role) && normalizeName(n.name ?? "") === "") unnamedControls++;
+        const accessibleName = normalizeName(n.name ?? "");
+        const name = n.name_source === "content" && OWN_TEXT_NAMED.has(role) ? normalizeName(ownText[i]!) : accessibleName;
+        if (CONTROLS.has(role) && accessibleName === "") unnamedControls++;
         const chain = LANDMARKS.has(role) ? ownChain[i]! : chains[i]!;
+        const roleName = canonicalize([chain, role, accessibleName]);
+        roleNames.set(roleName, (roleNames.get(roleName) ?? 0) + 1);
         const inputs: unknown[] = [chain, role, name];
         if (candidate !== "A") inputs.push(anchorOf(role, n.tag, n.attrs));
         if (candidate === "C") inputs.push(name === "" && !CONTROLS.has(role) && !LANDMARKS.has(role) ? normalizeName(ownText[i]!) : null);
         const key = canonicalize(inputs);
         groups.set(key, (groups.get(key) ?? 0) + 1);
-        pending.push({ i, role, chain, key, inputs });
+        pending.push({ i, role, chain, key, inputs, roleName });
     });
 
     const next = new Map<string, number>();
     const seen = new Set<string>();
     let collided = 0;
-    const out: DerivedNode[] = pending.map(({ i, role, chain, key, inputs }) => {
+    let roleNameCollided = 0;
+    const out: DerivedNode[] = pending.map(({ i, role, chain, key, inputs, roleName }) => {
         const ordinal = next.get(key) ?? 0;
         next.set(key, ordinal + 1);
         if (groups.get(key)! > 1) collided++;
+        if (roleNames.get(roleName)! > 1) roleNameCollided++;
         const id = `n_${sha256Hex(canonicalize(["mochi.node-id/1", routeKey, ...inputs, ordinal])).slice(0, 16)}`;
         if (seen.has(id)) throw new Error(`node id ${id} repeats on ${routeKey}`);
         seen.add(id);
         return { node: nodes[i]!.id, id, role, chain, ordinal };
     });
-    return { candidate, nodes: out, collided, unnamedControls };
+    return { candidate, nodes: out, collided, roleNameCollided, unnamedControls };
 }
 
 /**
