@@ -2146,3 +2146,71 @@ fn golden_coupling_counts_do_not_rise() {
         risen.join("\n")
     );
 }
+
+// ---- page placements --------------------------------------------------------------------------
+
+/// A tab set whose selected tab is a state variable of the bundle (a controlled tab set), its
+/// capture showing the second tab selected.
+const INSTALL_TABS_HTML: &str = r#"<body><div class="install"><div role="tablist" class="install-tabs" aria-label="Install method">
+<button role="tab" class="install-tab" aria-selected="false">npm</button>
+<button role="tab" class="install-tab" aria-selected="true">bun</button></div>
+<pre class="install-code">bun add x</pre></div></body>"#;
+const INSTALL_TABS_JS: &str = r#"function Install(){const[m,s]=x.useState("npm");return n.jsxs("div",{className:"install",children:[n.jsx("div",{role:"tablist",className:"install-tabs","aria-label":"Install method",children:["npm","bun"].map(k=>n.jsx("button",{role:"tab",className:"install-tab","aria-selected":m===k,onClick:()=>s(k),children:k},k))}),n.jsx("pre",{className:"install-code",children:m})]})}"#;
+
+fn install_tabs_analysis() -> PageAnalysis {
+    PageAnalysis::from_parts(
+        "install-tabs.html",
+        Doc::from_html(INSTALL_TABS_HTML),
+        vec![js::extract("install-tabs.js", INSTALL_TABS_JS)],
+    )
+}
+
+/// D12: a controlled tab set keeps its state in the composition. Tabs.Root starts at the tab the
+/// capture shows selected, the page holds no state cell for it and calls it with no props, and
+/// the composition still spreads Root's props after `defaultValue`, so a parent can own
+/// `value`/`onValueChange` without a change to the component.
+#[test]
+fn a_controlled_tab_set_owns_its_state_and_starts_at_the_captured_tab() {
+    let a = install_tabs_analysis();
+    let m = a
+        .recognition
+        .matches
+        .iter()
+        .find(|m| m.primitive == Primitive::Tabs)
+        .unwrap();
+    assert!(
+        matches!(&m.state, StateModel::Controlled { observed, .. } if observed.as_deref() == Some("bun")),
+        "the fixture must be a controlled tab set: {:?}",
+        m.state
+    );
+    let e = emit::emit(
+        &a,
+        &EmitOptions {
+            page: true,
+            ..Default::default()
+        },
+    );
+    let c = e
+        .components
+        .iter()
+        .find(|c| c.primitive == Primitive::Tabs)
+        .unwrap_or_else(|| panic!("{:?}", e.skipped));
+    let src = &e.files[&c.file];
+    assert!(
+        src.contains("defaultValue = 'bun', children, ...props }"),
+        "{src}"
+    );
+    assert!(
+        src.contains("defaultValue={defaultValue} {...props}>"),
+        "{src}"
+    );
+    assert!(!src.contains("onValueChange"), "{src}");
+    let page = e.page.unwrap();
+    assert!(page.hooks.is_empty(), "{:?}", page.hooks);
+    assert!(page.jsx.contains("<InstallTabs />"), "{}", page.jsx);
+    assert!(page.unplaced.is_empty(), "{:?}", page.unplaced);
+    assert_eq!(
+        page.imports,
+        ["import { InstallTabs } from '@/components/install-tabs'"]
+    );
+}

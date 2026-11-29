@@ -270,7 +270,6 @@ fn tabs(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
     {
         gaps.push("the selected tab's captured styles differ from the others'; the selected look is not emitted (no state variant is derived from a capture of one state)".into());
     }
-    let controlled = matches!(m.state, StateModel::Controlled { .. });
     let default = m.props.get("defaultValue").cloned();
     let list_class = jsx.class_value(list);
     let root_class = if root == list {
@@ -299,27 +298,7 @@ fn tabs(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
     if !root_class.is_empty() {
         root_attrs.push(format!("className={}", super::jsx::attr_value(&root_class)));
     }
-    let (props_ty, sig, root_extra) = if controlled {
-        (
-            format!(
-                "type Props = Omit<ComponentProps<typeof {r}>, 'children' | 'value' | 'defaultValue' | 'onValueChange'> & {{\n  value: {ty}Value\n  onValueChange: (value: {ty}Value) => void\n{extra}}}",
-                r = w(Primitive::Tabs, "Root"),
-                extra = if all_panels {
-                    ""
-                } else {
-                    "  children?: ReactNode\n"
-                }
-            ),
-            format!(
-                "{{ value, onValueChange, {}...props }}",
-                if all_panels { "" } else { "children, " }
-            ),
-            vec![
-                "value={value}".to_owned(),
-                "onValueChange={(next) => onValueChange(next as ".to_owned() + &ty + "Value)}",
-            ],
-        )
-    } else {
+    let (props_ty, sig, root_extra) = {
         (
             format!(
                 "type Props = Omit<ComponentProps<typeof {r}>, 'children'>{extra}",
@@ -1669,12 +1648,7 @@ fn render_page(
         let ids: Vec<usize> = std::iter::once(*mid)
             .chain(also.get(mid).cloned().unwrap_or_default())
             .collect();
-        let controlled = matches!(m.state, StateModel::Controlled { .. });
-        let needs_props = match m.primitive {
-            Primitive::Tabs => controlled,
-            Primitive::Dialog | Primitive::NavigationMenu => true,
-            _ => false,
-        };
+        let needs_props = matches!(m.primitive, Primitive::Dialog | Primitive::NavigationMenu);
         if !needs_props {
             continue;
         }
@@ -1691,30 +1665,6 @@ fn render_page(
             duplicates: ids[1..].to_vec(),
         };
         match m.primitive {
-            Primitive::Tabs => {
-                let Some(root) = parts(target, "Root").first().map(|p| p.node) else {
-                    continue;
-                };
-                let var = ident(&format!("{name} value"));
-                let setter = ident(&format!("set {name} value"));
-                let ty = format!("{}Value", type_name(name));
-                let default = target
-                    .props
-                    .get("defaultValue")
-                    .cloned()
-                    .unwrap_or_default();
-                c.hooks.push(format!(
-                    "const [{var}, {setter}] = useState<{ty}>({})",
-                    ts_string(&default)
-                ));
-                c.imports.push("import { useState } from 'react'".into());
-                c.imports.push(format!(
-                    "import type {{ {ty} }} from '{}'",
-                    cx.data_import(name)
-                ));
-                c.node = root;
-                c.call = format!("<{name} value={{{var}}} onValueChange={{{setter}}} />");
-            }
             Primitive::Dialog => {
                 let Some(trigger) = parts(target, "Trigger").first().map(|p| p.node) else {
                     continue;
@@ -1969,10 +1919,9 @@ pub fn emit(a: &PageAnalysis, opts: &EmitOptions<'_>) -> Emitted {
     // A pattern that needs no props can be rendered by name wherever another component's
     // content contains it (a tab set inside an accordion panel).
     for m in &emittable {
-        let controlled = matches!(m.state, StateModel::Controlled { .. });
         let seed = match m.primitive {
-            Primitive::Tabs => !controlled,
-            Primitive::ToggleGroup
+            Primitive::Tabs
+            | Primitive::ToggleGroup
             | Primitive::Toggle
             | Primitive::Accordion
             | Primitive::Switch => true,
