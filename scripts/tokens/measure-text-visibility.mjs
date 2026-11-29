@@ -7,8 +7,9 @@
 // Text elements are elements with non-whitespace text of their own, outside <head>. One is
 // visible when neither it nor an ancestor has display none or opacity 0 and its own computed
 // visibility is not hidden. Run it on the original and on the generated app and compare the
-// "after scroll" lines. Bun only: playwright-core and Chromium are found like the parity driver.
-import { findChromium, loadPlaywright } from '../../benchmarks/src/parity/driver.ts';
+// "after scroll" lines. Bun only: playwright-core and Chromium are found and launched by the
+// parity driver (see collect-scrolled-state.mjs).
+import { launch, loadPlaywright } from '../../benchmarks/src/parity/driver.ts';
 
 const argValue = (name, fallback) => {
   const i = process.argv.indexOf(name);
@@ -53,10 +54,7 @@ const install = () => {
 };
 
 const pw = loadPlaywright();
-const browser = await pw.chromium.launch({
-  executablePath: findChromium(),
-  args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
-});
+const browser = await launch(pw);
 try {
   const page = await (await browser.newContext({ viewport: { width, height }, colorScheme: 'dark' })).newPage();
   await page.goto(url, { waitUntil: 'load' });
