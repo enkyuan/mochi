@@ -1,0 +1,15 @@
+/* Scroll behaviours for scripts/tokens/collect-scrolled-state.mjs: each block sits at a fixed
+   offset (style="top: ...") so its trigger position is known. Written for the test suite. */
+html, body { margin: 0; background: #101418; color: #e8edf2; font: 16px/1.4 sans-serif; }
+.track { position: relative; height: 6000px; }
+.block { position: absolute; left: 24px; width: 280px; height: 80px; margin: 0; }
+.once { opacity: 0; transition: opacity 0.2s; }
+.once.is-in { opacity: 1; }
+.rev { opacity: 0.2; }
+.rev.is-on { opacity: 1; animation: pop 0.2s both; }
+@keyframes pop { from { transform: scale(0.9); } to { transform: scale(1); } }
+.band { visibility: hidden; }
+.band.in-view { visibility: visible; }
+x-reveal { display: block; }
+x-reveal .inner { display: block; opacity: 0; }
+x-reveal[in-view] .inner { opacity: 1; }

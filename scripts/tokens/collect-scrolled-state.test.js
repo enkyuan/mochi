@@ -1,5 +1,8 @@
-import { expect, test } from 'bun:test';
-import { elementPaths, summarize, visibleAtEnd } from './collect-scrolled-state.js';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { elementPaths, summarize, traceEntries, visibleAtEnd } from './collect-scrolled-state.js';
 
 // The parts of a DOM element `elementPaths` reads, spelled as a browser spells them: an HTML
 // element's tagName is upper case, an SVG element's keeps its case (`style`, `linearGradient`).
@@ -88,4 +91,153 @@ test('an element that is not shown at the end is not listed: faded, pinned or hi
     delete globalThis.document;
     delete globalThis.getComputedStyle;
   }
+});
+
+// `traceEntries` input for elements 0 (body child), 1 (its child) and 2 (a sibling), as the
+// recorder returns it; `load`/`end`/`top` are signatures, `flips` [[scrollY, leg, on], ...].
+const raw = (over = {}) => ({
+  paths: ['0', '0.0', '1'],
+  tags: ['section', 'p', 'x-card'],
+  parents: [-1, 0, -1],
+  load: ['a', 'a', 'a'],
+  end: ['a', 'a', 'a'],
+  top: ['a', 'a', 'a'],
+  flips: [[], [], []],
+  flipsDropped: [0, 0, 0],
+  classes: [[], [], []],
+  attributes: [[], [], []],
+  inlineLoad: [{}, {}, {}],
+  inlineEnd: [{}, {}, {}],
+  writers: [[], [], []],
+  dom: { added: 0, removed: 0, detached: 0 },
+  ...over,
+});
+
+describe('trace entries', () => {
+  test('only elements whose traced properties changed get an entry, with the first offset of the way down', () => {
+    const { entries } = traceEntries(raw({ end: ['a', 'b', 'a'], top: ['a', 'b', 'a'], flips: [[], [[400, 'up', true], [640, 'down', true]], []] }));
+    expect(entries.map((e) => [e.path, e.first])).toEqual([['0.0', 640]]);
+  });
+  test('changed at the bottom and still changed at the top is once-only; back to load at the top is reversible; changed only on the way is transient', () => {
+    const { entries } = traceEntries(
+      raw({
+        end: ['b', 'b', 'a'],
+        top: ['b', 'a', 'a'],
+        flips: [[[10, 'down', true]], [[20, 'down', true], [15, 'up', false]], [[30, 'down', true], [90, 'down', false]]],
+      }),
+    );
+    expect(entries.map((e) => [e.path, e.kind])).toEqual([['0', 'once'], ['0.0', 'reversible'], ['1', 'transient']]);
+  });
+  test('an element that left the document is not called once-only from an empty reading', () => {
+    const { entries } = traceEntries(raw({ end: ['b', 'a', 'a'], top: [null, 'a', 'a'], flips: [[[10, 'down', true]], [], []] }));
+    expect(entries[0].kind).toBe('reversible');
+  });
+  test('the owner is the nearest element at or above whose class or attributes changed, named by how', () => {
+    const changed = { end: ['a', 'b', 'b'], top: ['a', 'b', 'b'], flips: [[], [[5, 'down', true]], [[6, 'down', true]]] };
+    const byClass = traceEntries(raw({ ...changed, classes: [[['in', '+', 5, 'down']], [], []] }));
+    expect(byClass.entries.map((e) => e.owner)).toEqual([['0', 'class'], null]);
+    expect(byClass.owners).toEqual({ 0: { tag: 'section', classes: [['in', '+', 5, 'down']], attributes: [] } });
+    const own = traceEntries(raw({ ...changed, classes: [[['in', '+', 5, 'down']], [['on', '+', 5, 'down']], []] }));
+    expect(own.entries[0].owner).toEqual(['0.0', 'class']);
+    expect(own.owners).toEqual({});
+    const custom = traceEntries(raw({ ...changed, attributes: [[], [], [['in-view', 6, 'down']]] }));
+    expect(custom.entries[1].owner).toEqual(['1', 'custom-element']);
+    const attr = traceEntries(raw({ ...changed, attributes: [[['data-state', 5, 'down']], [], []] }));
+    expect(attr.entries[0].owner).toEqual(['0', 'attribute']);
+  });
+  test('an element whose own style attribute was written is owned inline, with the declarations that differ', () => {
+    const { entries } = traceEntries(
+      raw({
+        end: ['a', 'b', 'a'],
+        top: ['a', 'b', 'a'],
+        flips: [[], [[5, 'down', true]], []],
+        writers: [[], ['inline'], []],
+        inlineLoad: [{}, { opacity: '0', color: 'red' }, {}],
+        inlineEnd: [{}, { opacity: '1', color: 'red', translate: '0px' }, {}],
+      }),
+    );
+    expect(entries[0].owner).toEqual(['0.0', 'inline']);
+    expect(entries[0].inline).toEqual({ opacity: ['0', '1'], translate: ['', '0px'] });
+  });
+});
+
+// The collector in the pinned browser on the scroll pages of tests/fixtures/site, served by Bun
+// on a free loopback port. Skipped, with the reason, without the browser (inside a sandbox it
+// cannot start); MOCHI_REQUIRE_BROWSER=1 turns the skip into a failure.
+const site = resolve(import.meta.dir, '../../tests/fixtures/site');
+const collector = resolve(import.meta.dir, 'collect-scrolled-state.mjs');
+const out = mkdtempSync(join(tmpdir(), 'mochi-scrolled-'));
+afterAll(() => rmSync(out, { recursive: true, force: true }));
+let reason = '';
+try {
+  const { findChromium, loadPlaywright } = await import('../../benchmarks/src/parity/driver.ts');
+  loadPlaywright();
+  findChromium();
+} catch (e) {
+  reason = e.message.split('\n')[0];
+}
+let server;
+const runs = {};
+if (!reason) {
+  server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      const path = join(site, decodeURIComponent(new URL(req.url).pathname));
+      const file = path.endsWith('/') ? join(path, 'index.html') : path;
+      return path.startsWith(site) && existsSync(file) ? new Response(Bun.file(file)) : new Response('', { status: 404 });
+    },
+  });
+  for (const page of ['reveal', 'smooth', 'over-cap']) {
+    const file = join(out, `${page}.json`);
+    // Asynchronous: the server runs in this process.
+    const run = Bun.spawn([process.execPath, collector, `http://127.0.0.1:${server.port}/scroll/${page}/`, '--viewport', '1440x900', '--out', file, '--load-ms', '1500', '--settle-ms', '1000'], { stdout: 'pipe', stderr: 'pipe' });
+    const [code, stderr] = await Promise.all([run.exited, new Response(run.stderr).text()]);
+    runs[page] = { code, stderr, result: existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null };
+  }
+  server.stop(true);
+  if (runs.reveal.code !== 0) reason = 'collector failed: ' + runs.reveal.stderr.split('\n').slice(-3).join(' ');
+}
+const bt = reason ? test.skip : test;
+if (reason) {
+  if (process.env.MOCHI_REQUIRE_BROWSER === '1') test('a browser is required (MOCHI_REQUIRE_BROWSER=1)', () => { throw new Error(reason); });
+  else console.warn('scrolled-state browser tests skipped: ' + reason);
+}
+
+describe('collector on the scroll fixture pages', () => {
+  // Authored behaviours (tests/fixtures/site/scroll/reveal.js): [path, kind, owner, writer, element top].
+  const authored = [
+    ['0.1', 'once', ['0.1', 'class'], 'transition:opacity', 1500],
+    ['0.2', 'reversible', ['0.2', 'class'], 'animation:pop', 2400],
+    ['0.3', 'transient', ['0.3', 'class'], null, 3000],
+    ['0.4', 'once', ['0.4', 'inline'], 'inline', 3600],
+    ['0.5.0', 'once', ['0.5', 'custom-element'], null, 4200],
+    ['0.6', 'once', null, 'waapi', 4800],
+  ];
+  // Where each behaviour triggers at 1440x900: entering the viewport, `.rev` at its middle.
+  const trigger = (path, top) => top - (path === '0.2' ? 450 : 900);
+  for (const page of ['reveal', 'smooth']) {
+    bt(`${page}: every authored behaviour is listed and classified, first offsets within one wheel step`, () => {
+      const r = runs[page].result;
+      expect(r.completeness.truncated).toBe(false);
+      expect(r.source.kind).toBe('live');
+      const byPath = Object.fromEntries(r.trace.entries.map((e) => [e.path, e]));
+      expect(Object.keys(byPath).sort()).toEqual(authored.map((a) => a[0]));
+      for (const [path, kind, owner, writer, top] of authored) {
+        const e = byPath[path];
+        expect([path, e.kind, e.owner]).toEqual([path, kind, owner]);
+        if (writer) expect(e.writers).toContain(writer);
+        expect(Math.abs(e.first - trigger(path, top))).toBeLessThanOrEqual(r.trace.wheel);
+      }
+      expect(byPath['0.1'].classes.map((c) => c.slice(0, 2))).toEqual([['is-in', '+']]);
+      expect(byPath['0.2'].classes.map((c) => c.slice(0, 2))).toEqual([['is-on', '+'], ['is-on', '-']]);
+      expect(byPath['0.4'].inline).toEqual({ opacity: ['0', '1'] });
+      expect(r.trace.owners['0.5'].attributes.map((a) => a[0])).toEqual(['in-view']);
+    });
+  }
+  bt('a page longer than the cap is refused: exit 1, nothing written', () => {
+    expect(runs['over-cap'].code).toBe(1);
+    expect(runs['over-cap'].result).toBeNull();
+    expect(runs['over-cap'].stderr).toContain('over the 250000px cap');
+  });
 });

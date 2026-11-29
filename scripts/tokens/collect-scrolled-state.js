@@ -35,6 +35,33 @@
 // has scrolled past (sections that fade out behind them) lists almost nothing, and then almost
 // none of its measurement is used. Nothing is sampled on the way down, unlike the "ever visible"
 // count of measure-text-visibility.mjs.
+//
+// collect-scrolled-state.mjs adds three optional fields to the same format (a file without them
+// still loads, as source "unknown"): `source`, `env`/`envKey` and `completeness` (where it was
+// measured and whether the scroll reached the end; see that script), and `trace`, a forward and
+// reverse ramp: the page is wheel-scrolled down, sampled at every step, then back up to the top.
+//   trace: { wheel, legs: { down, up }, dom: { added, removed, detached },
+//            entries: [ { path, first, kind, flips, classes, attributes, inline, writers, owner }, ... ],
+//            owners: { path: { tag, classes, attributes } } }
+// One entry per element whose traced properties ever differed from their load value:
+//   first       scrollY of the first step (on the way down) at which they differed, or null
+//   kind        "once" (still changed when back at the top), "reversible" (changed at the bottom,
+//               back to the load value at the top) or "transient" (changed on the way, not at the end)
+//   flips       [[scrollY, leg, on], ...]: every step at which "differs from load" switched (leg is
+//               down, end (the wait at the bottom), up or top), at most MAX_FLIPS
+//   classes     [[token, "+" | "-", scrollY, leg], ...]: the first time each class token was
+//               added or removed on the element itself
+//   attributes  [[name, scrollY, leg], ...]: the same for other attributes (not class or style)
+//   inline      { property: [at load, at the bottom] } for inline declarations that differ
+//   writers     what wrote the change, as far as the trace sees it: "animation:<name>" (a CSS
+//               animation), "transition:<property>", "waapi" (an Element.animate or other script
+//               Animation) and "inline" (a style attribute write)
+//   owner       [path, via]: the nearest element at or above this one whose class ("class") or
+//               other attributes ("attribute", "custom-element" for a tag with a hyphen) changed
+//               during the trace; [path, "inline"] when only its own style attribute was written;
+//               null when the trace saw no toggle (a script Animation, a scroll timeline); an
+//               owner without an entry of its own is listed in `owners` with its toggles
+// Paths are those of `changed`. The bottom of `changed` is the end of the downward leg.
 async function collectScrolledState(options = {}) {
   const {
     step = 40, // px per frame of the ramp
@@ -159,4 +186,157 @@ function summarize({ viewport, scrollHeight, properties, all, atLoad, atEnd, sho
   };
 }
 
-if (typeof module !== 'undefined') module.exports = { summarize, elementPaths, visibleAtEnd, collectScrolledState };
+const MAX_FLIPS = 16;
+const MAX_TOKENS = 32;
+const MAX_VALUE = 256;
+
+// In the page: record what changes while collect-scrolled-state.mjs drives the ramp. `leg(name)`
+// names the phase that mutations are attributed to, `step(leg)` names it too and samples every
+// element (after each wheel step and after each settle); `raw()` returns what `traceEntries` needs. Elements are those of `elementPaths`; nodes added later are counted.
+function traceRecorder(all, paths, properties) {
+  const index = new Map(all.map((el, i) => [el, i]));
+  const sig = (el) => {
+    const cs = getComputedStyle(el);
+    return properties.map((p) => cs.getPropertyValue(p)).join('\u0001');
+  };
+  const inlineMap = (el) => {
+    const out = {};
+    const s = el.style;
+    for (let i = 0; s && i < s.length && i < MAX_TOKENS; i++) out[s[i]] = s.getPropertyValue(s[i]).slice(0, MAX_VALUE);
+    return out;
+  };
+  const tokens = (el) => new Set((el.getAttribute('class') || '').split(/\s+/).filter(Boolean));
+  const load = all.map(sig);
+  const inlineLoad = all.map(inlineMap);
+  const on = all.map(() => false);
+  const flips = all.map(() => []);
+  const flipsDropped = all.map(() => 0);
+  const classTokens = all.map(tokens);
+  const classes = all.map(() => new Map());
+  const attributes = all.map(() => new Map());
+  const writers = all.map(() => new Set());
+  const dom = { added: 0, removed: 0, detached: 0 };
+  let leg = 'load';
+  const y = () => Math.round(scrollY);
+  new MutationObserver((records) => {
+    for (const m of records) {
+      if (m.type === 'childList') {
+        dom.added += m.addedNodes.length;
+        dom.removed += m.removedNodes.length;
+        continue;
+      }
+      const i = index.get(m.target);
+      if (i === undefined) continue;
+      if (m.attributeName === 'style') {
+        writers[i].add('inline');
+      } else if (m.attributeName === 'class') {
+        const now = tokens(m.target);
+        for (const t of now) if (!classTokens[i].has(t) && !classes[i].has('+' + t)) classes[i].set('+' + t, [t, '+', y(), leg]);
+        for (const t of classTokens[i]) if (!now.has(t) && !classes[i].has('-' + t)) classes[i].set('-' + t, [t, '-', y(), leg]);
+        classTokens[i] = now;
+      } else if (!attributes[i].has(m.attributeName)) {
+        attributes[i].set(m.attributeName, [m.attributeName, y(), leg]);
+      }
+    }
+  }).observe(document.body, { subtree: true, childList: true, attributes: true });
+  // CSS animations and transitions announce themselves; script Animations are seen by sampling.
+  const event = (prefix, name) => (e) => {
+    const i = index.get(e.target);
+    if (i !== undefined && !e.pseudoElement) writers[i].add(`${prefix}:${e[name]}`);
+  };
+  document.addEventListener('animationstart', event('animation', 'animationName'), true);
+  document.addEventListener('transitionrun', event('transition', 'propertyName'), true);
+  // A change is attributed to the position at the start of the step, then two animation frames
+  // pass: IntersectionObserver callbacks and scroll handlers have run for that position and a
+  // transition they started has a first frame (a smooth scroller may move on meanwhile).
+  const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const step = async (name) => {
+    leg = name;
+    const at = y();
+    await frames();
+    all.forEach((el, i) => {
+      if (!el.isConnected) return;
+      const now = sig(el) !== load[i];
+      if (now !== on[i]) {
+        on[i] = now;
+        if (flips[i].length < MAX_FLIPS) flips[i].push([at, name, now]);
+        else flipsDropped[i] += 1;
+      }
+      if (now) {
+        for (const a of el.getAnimations ? el.getAnimations() : []) {
+          if (a.effect && a.effect.target === el && !a.effect.pseudoElement && !('animationName' in a) && !('transitionProperty' in a)) writers[i].add('waapi');
+        }
+      }
+    });
+    return [y(), document.documentElement.scrollHeight, innerHeight];
+  };
+  const snapshot = () => all.map((el) => (el.isConnected ? sig(el) : null));
+  const raw = (end, top) => {
+    dom.detached = all.filter((el) => !el.isConnected).length;
+    return {
+      paths,
+      tags: all.map((el) => el.localName.toLowerCase()),
+      parents: all.map((el) => (index.has(el.parentElement) ? index.get(el.parentElement) : -1)),
+      load,
+      end,
+      top,
+      flips,
+      flipsDropped,
+      classes: classes.map((m) => [...m.values()].slice(0, MAX_TOKENS)),
+      attributes: attributes.map((m) => [...m.values()].slice(0, MAX_TOKENS)),
+      inlineLoad,
+      inlineEnd: all.map(inlineMap),
+      writers: writers.map((s) => [...s].sort()),
+      dom,
+    };
+  };
+  return { leg: (name) => (leg = name), step, snapshot, raw };
+}
+
+// Pure: the trace entries from a recorder's raw output, `end` and `top` being `snapshot()` at the
+// bottom and back at the top (null for an element no longer in the document), and `owners`: the
+// tag and toggles of each owner that has no entry of its own.
+function traceEntries(r) {
+  const n = r.paths.length;
+  const differs = (snap, i) => snap[i] !== null && snap[i] !== r.load[i];
+  const toggled = (i) => r.classes[i].length > 0 || r.attributes[i].length > 0;
+  // [index, via] of the nearest toggled element at or above `i`.
+  const owner = (i) => {
+    for (let j = i; j >= 0; j = r.parents[j]) {
+      if (toggled(j)) return [j, r.tags[j].includes('-') ? 'custom-element' : r.classes[j].length ? 'class' : 'attribute'];
+    }
+    return r.writers[i].includes('inline') ? [i, 'inline'] : null;
+  };
+  const entries = [];
+  const owners = {};
+  for (let i = 0; i < n; i++) {
+    if (!r.flips[i].length) continue;
+    const firstOn = r.flips[i].find(([, leg, on]) => on && (leg === 'down' || leg === 'end'));
+    const atEnd = differs(r.end, i);
+    const inline = {};
+    const keys = new Set([...Object.keys(r.inlineLoad[i]), ...Object.keys(r.inlineEnd[i])]);
+    for (const k of keys) {
+      const a = r.inlineLoad[i][k] ?? '';
+      const b = r.inlineEnd[i][k] ?? '';
+      if (a !== b) inline[k] = [a, b];
+    }
+    const by = owner(i);
+    const entry = {
+      path: r.paths[i],
+      first: firstOn ? firstOn[0] : null,
+      kind: atEnd ? (differs(r.top, i) ? 'once' : 'reversible') : 'transient',
+      flips: r.flips[i],
+      classes: r.classes[i],
+      attributes: r.attributes[i],
+      inline,
+      writers: r.writers[i],
+      owner: by && [r.paths[by[0]], by[1]],
+    };
+    if (r.flipsDropped[i]) entry.flipsDropped = r.flipsDropped[i];
+    entries.push(entry);
+    if (by && !r.flips[by[0]].length) owners[r.paths[by[0]]] = { tag: r.tags[by[0]], classes: r.classes[by[0]], attributes: r.attributes[by[0]] };
+  }
+  return { entries, owners };
+}
+
+if (typeof module !== 'undefined') module.exports = { summarize, elementPaths, visibleAtEnd, collectScrolledState, traceRecorder, traceEntries };
