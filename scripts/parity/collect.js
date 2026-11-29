@@ -61,24 +61,28 @@
     const al = e.getAttribute('aria-label');
     if (al) return norm(al);
     const lb = e.getAttribute('aria-labelledby');
-    if (lb) { const t = lb.split(/\s+/).map(id => document.getElementById(id)).filter(Boolean).map(n => norm(textOfNode(n))).join(' '); if (t) return t; }
+    const scope = e.getRootNode().getElementById ? e.getRootNode() : document; // ids resolve in the element's own tree (document or shadow root)
+    if (lb) { const t = lb.split(/\s+/).map(id => scope.getElementById(id)).filter(Boolean).map(n => norm(textOfNode(n))).join(' '); if (t) return t; }
     const alt = e.getAttribute('alt'); if (alt) return norm(alt);
     const title = e.getAttribute('title'); if (title) return norm(title);
     return norm(textOfNode(e)).slice(0, 120);
   };
   const DATA_RE = /^data-(base-ui|slot|state|open|closed|popup|checked|unchecked|selected|active|inactive|orientation|disabled|starting|ending|side|align|anchor|pressed|highlighted|expanded|panel|trigger|index|value|mochi|type|variant|size)/;
-  // One predicate for describe() and find(): same tag, same role, same accessible name.
+  // One predicate and one candidate list for describe() and find(): same tag, same role, same accessible name.
   // The nth match is returned only if it exists; a descriptor never resolves to a different element.
+  // Candidates are the document's elements in tree order, then those of open shadow roots (hosts in that order, nested
+  // ones after): light-DOM nth values do not depend on shadow content.
   const sameKind = (n, d) => n.tagName.toLowerCase() === d.tag && roleOf(n) === d.role && nameOf(n) === d.name;
+  const kindOf = d => { const all = [...document.querySelectorAll('*')]; for (let i = 0; i < all.length; i++) if (all[i].shadowRoot) all.push(...all[i].shadowRoot.querySelectorAll('*')); return all.filter(n => sameKind(n, d)); };
   const describe = e => {
     if (!e || e.nodeType !== 1) return null;
     const d = { tag: e.tagName.toLowerCase(), role: roleOf(e), name: nameOf(e), text: norm(textOfNode(e)).slice(0, 80), path: pathOf(e) };
-    d.nth = [...document.querySelectorAll(d.tag)].filter(n => sameKind(n, d)).indexOf(e);
+    d.nth = kindOf(d).indexOf(e);
     return d;
   };
   const find = d => {
     if (!d || !Number.isInteger(d.nth) || d.nth < 0) return null;
-    return [...document.querySelectorAll(d.tag)].filter(n => sameKind(n, d))[d.nth] || null;
+    return kindOf(d)[d.nth] || null;
   };
   const activeElement = () => {
     const a = document.activeElement;

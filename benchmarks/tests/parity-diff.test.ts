@@ -307,6 +307,93 @@ describe('collector locating helpers (happy-dom)', () => {
       expect(api.find(api.describe(el))?.id, id).toBe(id);
     }
   });
+
+  // Property tests over generated DOMs: duplicate tags, roles and names, aria-label / aria-labelledby / title / alt names,
+  // nested and sibling open shadow roots (with ids and labels of their own), script and style text inside controls.
+  type Api = { find(d: object): Element | null; describe(e: Element): { tag: string; role: string; name: string; nth: number } | null };
+  const generated = (seed: number, src = collector) => {
+    let s = seed >>> 0;
+    const rnd = () => { s = (s + 0x6d2b79f5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    const pick = <T,>(xs: T[]) => xs[Math.floor(rnd() * xs.length)];
+    const w = new Window({ url: 'http://x.test/' });
+    const doc = w.document as unknown as Document;
+    Object.assign(doc, { fonts: Object.assign([], { ready: Promise.resolve() }), getAnimations: () => [], images: [] });
+    let ids = 0;
+    const grow = (parent: Element | ShadowRoot, depth: number) => {
+      const n = 1 + Math.floor(rnd() * 4);
+      for (let i = 0; i < n; i++) {
+        const e = doc.createElement(pick(['button', 'a', 'div', 'span', 'li', 'h2', 'input', 'nav', 'summary', 'section', 'p']));
+        const r = rnd();
+        if (r < 0.3) e.setAttribute('aria-label', pick(['Menu', 'Open', 'Products', 'Menu ']));
+        else if (r < 0.4) e.setAttribute('title', pick(['Menu', 'Help']));
+        else if (r < 0.5) e.setAttribute('aria-labelledby', 'l' + Math.floor(rnd() * (ids + 2)));
+        if (rnd() < 0.25) e.setAttribute('role', pick(['button', 'tab', 'link', 'menuitem', 'none']));
+        if (rnd() < 0.3) e.id = 'l' + ids++;
+        if (rnd() < 0.7) e.append(pick(['Menu', 'Products', 'Docs', ' Menu', 'Products\n', '']));
+        if (rnd() < 0.1) { const sc = doc.createElement(pick(['script', 'style'])); sc.textContent = 'x'; e.append(sc); }
+        parent.appendChild(e);
+        if (depth < 3 && rnd() < 0.5) grow(e, depth + 1);
+        if (depth < 3 && rnd() < 0.15 && ['div', 'span', 'section', 'nav'].includes(e.tagName.toLowerCase())) grow(e.attachShadow({ mode: 'open' }), depth + 1);
+      }
+    };
+    grow(doc.body, 0);
+    const api = (w as unknown as { eval(s: string): Api }).eval(src);
+    const all: Element[] = [...doc.querySelectorAll('*')];
+    for (let i = 0; i < all.length; i++) if (all[i].shadowRoot) all.push(...all[i].shadowRoot!.querySelectorAll('*'));
+    return { api, all, rnd };
+  };
+  const roundTripFailures = (seeds: number, src = collector) => {
+    const bad: string[] = [];
+    for (let seed = 1; seed <= seeds; seed++) {
+      const { api, all } = generated(seed, src);
+      for (const e of all) if (api.find(api.describe(e)!) !== e) bad.push(`seed ${seed}: ${JSON.stringify(api.describe(e))}`);
+    }
+    return bad;
+  };
+  const falsePositives = (seeds: number, src = collector) => {
+    const bad: string[] = [];
+    for (let seed = 1; seed <= seeds; seed++) {
+      const { api, all, rnd } = generated(seed, src);
+      for (let k = 0; k < 40; k++) {
+        const d = { ...api.describe(all[Math.floor(rnd() * all.length)])! };
+        const m = Math.floor(rnd() * 5); // perturb one field, or none
+        if (m === 1) d.nth += 1 + Math.floor(rnd() * 3); else if (m === 2) d.name += 'x'; else if (m === 3) d.role = d.role ? '' : 'button'; else if (m === 4) d.tag = d.tag === 'div' ? 'span' : 'div';
+        const r = api.find(d);
+        if (!r) continue;
+        const back = api.describe(r)!;
+        if (back.tag !== d.tag || back.role !== d.role || back.name !== d.name || back.nth !== d.nth) bad.push(`seed ${seed}: ${JSON.stringify(d)} -> ${JSON.stringify(back)}`);
+      }
+    }
+    return bad;
+  };
+  test('property: find(describe(e)) === e for every element of 150 generated DOMs, shadow roots included', () => {
+    expect(roundTripFailures(150)).toEqual([]);
+  }, 60000);
+  test('property: find(d) is null or the very element describe() calls d (never another one)', () => {
+    expect(falsePositives(150)).toEqual([]);
+  }, 60000);
+  test('the properties catch a find() that falls back to the first match, and one that ignores shadow roots', () => {
+    const fallback = collector.replace('return kindOf(d)[d.nth] || null;', 'return kindOf(d)[d.nth] || kindOf(d)[0] || null;');
+    const lightOnly = collector.replace('return kindOf(d)[d.nth] || null;', "return [...document.querySelectorAll(d.tag)].filter(n => sameKind(n, d))[d.nth] || null;");
+    expect(fallback).not.toBe(collector);
+    expect(lightOnly).not.toBe(collector);
+    expect(falsePositives(60, fallback).length).toBeGreaterThan(0);
+    expect(roundTripFailures(60, lightOnly).length).toBeGreaterThan(0);
+  }, 60000);
+  test('regression: a control inside an open shadow root is described and found; its aria-labelledby resolves in that root', () => {
+    const w = new Window({ url: 'http://x.test/' }), doc = w.document as unknown as Document;
+    doc.body.innerHTML = '<button>Menu</button><div id="host"></div>';
+    const root = doc.getElementById('host')!.attachShadow({ mode: 'open' });
+    root.innerHTML = '<span id="lbl">Open navigation</span><button id="in" aria-labelledby="lbl">Menu</button><button>Menu</button>';
+    const api = (w as unknown as { eval(s: string): Api }).eval(collector);
+    const inner = root.getElementById('in')!;
+    const d = api.describe(inner)!;
+    expect(d).toMatchObject({ tag: 'button', role: 'button', name: 'Open navigation', nth: 0 });
+    expect(api.find(d)).toBe(inner);
+    // light-DOM nth values are unchanged by shadow content: the light button stays #0, the shadow "Menu" button is #1
+    expect(api.describe(doc.querySelector('button')!)!.nth).toBe(0);
+    expect(api.describe(root.querySelectorAll('button')[1])!.nth).toBe(1);
+  });
 });
 
 describe('inventory: review regressions', () => {
