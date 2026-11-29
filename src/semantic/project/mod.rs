@@ -39,7 +39,51 @@ pub enum StyleSource {
     CapturedSheets,
 }
 
+/// The framework a generated project is written for, shared by `mochi export --framework` and
+/// `mochi semantic --assemble --framework`. The CLI value is also the report's `framework`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Framework {
+    TanstackStart,
+    Next,
+    Astro,
+    Sveltekit,
+}
+
+impl std::fmt::Display for Framework {
+    /// The CLI value (`tanstack-start`).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use clap::ValueEnum;
+        let value = self.to_possible_value().expect("no variant is skipped");
+        f.write_str(value.get_name())
+    }
+}
+
+/// The framework and style pairs that have a writer. [`supported`] refuses every other pair.
+const SUPPORTED: [(Framework, StyleSource); 2] = [
+    (Framework::TanstackStart, StyleSource::Translated),
+    (Framework::TanstackStart, StyleSource::CapturedSheets),
+];
+
+/// Refuse a framework and style pair that has no writer. [`assemble`] calls it before it reads
+/// the capture, so a refused pair costs no work and leaves nothing to write.
+pub fn supported(framework: Framework, styles: StyleSource) -> Result<()> {
+    if SUPPORTED.contains(&(framework, styles)) {
+        return Ok(());
+    }
+    let pairs: Vec<String> = SUPPORTED
+        .iter()
+        .map(|(f, s)| format!("{f} with {s:?} styles"))
+        .collect();
+    anyhow::bail!(
+        "--framework {framework} with {styles:?} styles is not implemented; supported: {}",
+        pairs.join(", ")
+    )
+}
+
 pub struct Options<'a> {
+    /// The framework of the project; see [`supported`].
+    pub framework: Framework,
     /// Evidence viewport (`1440x900`); default: the widest captured per page.
     pub viewport: Option<&'a str>,
     /// Assemble at most this many routes.
@@ -132,6 +176,7 @@ fn document_attrs(doc: &Doc, style: &dyn emit::StyleBridge) -> Document {
 }
 
 pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
+    supported(opts.framework, opts.styles)?;
     let manifest: serde_json::Value = serde_json::from_slice(
         &std::fs::read(capture_dir.join("manifest.json"))
             .context("reading capture manifest.json")?,

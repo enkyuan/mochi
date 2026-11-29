@@ -1,5 +1,6 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use mochi::semantic::project::Framework;
 use mochi::{
     analysis, authored, clean, crawl, edit, evidence, export, interpret, lift, parity, project,
     serve, trackers, util,
@@ -198,10 +199,6 @@ enum Command {
     },
     /// Remove recognized analytics tags and script loaders.
     StripTrackers { site: PathBuf },
-}
-#[derive(Clone, clap::ValueEnum)]
-enum Framework {
-    TanstackStart,
 }
 #[derive(Clone, clap::ValueEnum)]
 enum InterpreterProvider {
@@ -449,13 +446,17 @@ fn main() -> Result<()> {
         Command::Export {
             site,
             out,
-            framework: Framework::TanstackStart,
+            framework,
             authored_spec,
             compatibility,
             interpretation,
             recover_client_routes,
             no_recover_client,
         } => {
+            anyhow::ensure!(
+                framework == Framework::TanstackStart,
+                "mochi export writes only tanstack-start projects; --framework {framework} is not implemented"
+            );
             if let Some(specification) = authored_spec {
                 let report = authored::generate(&site, &specification, &out)?;
                 println!(

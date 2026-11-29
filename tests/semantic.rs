@@ -1129,6 +1129,7 @@ fn assembling_natural_gives_a_complete_project_without_a_recovered_bundle() {
     let project = mochi::semantic::project::assemble(
         root,
         &mochi::semantic::project::Options {
+            framework: mochi::semantic::project::Framework::TanstackStart,
             viewport: Some("1440x900"),
             routes: None,
             tokens: false,
@@ -1578,6 +1579,7 @@ fn assembling_garden_and_microsoft_keeps_child_routes_apart_and_runs_nothing_fro
         let project = mochi::semantic::project::assemble(
             &root,
             &mochi::semantic::project::Options {
+                framework: mochi::semantic::project::Framework::TanstackStart,
                 viewport: None,
                 routes: None,
                 tokens: false,
@@ -2006,10 +2008,11 @@ fn golden_capture(root: &Path) {
 
 /// The assembled project of [`golden_capture`], with captured class names and no tokens run.
 fn golden_project() -> Files {
-    use mochi::semantic::project::{Options, StyleSource, assemble};
+    use mochi::semantic::project::{Framework, Options, StyleSource, assemble};
     let dir = tempfile::tempdir().unwrap();
     golden_capture(dir.path());
     let options = Options {
+        framework: Framework::TanstackStart,
         viewport: None,
         routes: None,
         tokens: false,

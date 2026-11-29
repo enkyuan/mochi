@@ -29,6 +29,15 @@ pub struct Args {
     /// document, head, components, data, assets and fonts with provenance, provisional styles).
     #[arg(long, conflicts_with_all = ["emit", "no_js"])]
     pub assemble: bool,
+    /// With --assemble: the framework of the project. Only tanstack-start is implemented; any
+    /// other value fails before anything is read or written.
+    #[arg(
+        long,
+        value_enum,
+        default_value = "tanstack-start",
+        requires = "assemble"
+    )]
+    pub framework: super::project::Framework,
     /// With --assemble: do not run the tokens pipeline (the project then has no stylesheet).
     #[arg(long, requires = "assemble", conflicts_with = "captured_css")]
     pub no_tokens: bool,
@@ -97,6 +106,7 @@ fn write_project(args: &Args) -> Result<()> {
     let project = super::project::assemble(
         &args.capture,
         &super::project::Options {
+            framework: args.framework,
             viewport: args.viewport.as_deref(),
             routes: args.routes,
             tokens: !args.no_tokens,
@@ -195,4 +205,70 @@ pub fn run(args: Args) -> Result<()> {
         args.out.join("report.md").display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::semantic::project::{Framework, StyleSource, supported};
+    use clap::{Parser, ValueEnum};
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: Args,
+    }
+
+    #[test]
+    fn every_unsupported_framework_and_style_pair_fails_before_anything_is_read_or_written() {
+        let dir = tempfile::tempdir().unwrap();
+        // No manifest: a refusal that read the capture would fail on the missing file instead.
+        let capture = dir.path().join("capture");
+        let mut refused = 0;
+        for framework in Framework::value_variants() {
+            for (styles, flags) in [
+                (StyleSource::Translated, &[][..]),
+                (StyleSource::CapturedSheets, &["--captured-css"][..]),
+            ] {
+                if supported(*framework, styles).is_ok() {
+                    continue;
+                }
+                refused += 1;
+                let out = dir.path().join(format!("{framework}-{styles:?}"));
+                let mut argv = vec![
+                    "mochi-semantic".to_owned(),
+                    capture.display().to_string(),
+                    "--assemble".into(),
+                    "--framework".into(),
+                    framework.to_string(),
+                    "-o".into(),
+                    out.display().to_string(),
+                ];
+                argv.extend(flags.iter().map(|f| f.to_string()));
+                let err = run(Cli::parse_from(argv).args).unwrap_err().to_string();
+                assert!(
+                    err.contains(&format!(
+                        "--framework {framework} with {styles:?} styles is not implemented"
+                    )),
+                    "{err}"
+                );
+                assert!(!out.exists(), "{} was created", out.display());
+            }
+        }
+        assert_eq!(
+            refused, 6,
+            "next, astro and sveltekit with either style source"
+        );
+    }
+
+    #[test]
+    fn the_framework_value_is_the_same_on_the_command_line_and_in_the_report() {
+        for framework in Framework::value_variants() {
+            let cli = framework.to_possible_value().unwrap();
+            let json = serde_json::to_value(framework).unwrap();
+            assert_eq!(json, cli.get_name(), "{framework:?}");
+            assert_eq!(framework.to_string(), cli.get_name());
+            assert_eq!(Framework::from_str(cli.get_name(), false), Ok(*framework));
+        }
+    }
 }
