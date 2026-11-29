@@ -219,8 +219,9 @@ The fixture's `at-rules.css` holds `src: url(/_next/static/media/fixture.a1b2c3d
 format("woff2")`. Built CSS, `grep -o "@font-face{[^}]*}"`: Turbopack
 (`.next/static/chunks/*.css`), `NEXT build --webpack` and the Vite build all print the same
 `@font-face{font-family:Fixture;src:url(/_next/static/media/fixture.a1b2c3d4.woff2)format("woff2");font-display:swap}`:
-the root-relative URL is left as written and no file is emitted for it (`ls .next/static/media` is
-empty). The font is served only through the rewrite in (e).
+the root-relative URL is left as written and no file is emitted for it (neither build creates
+`.next/static/media`, and `find .next -name '*.woff2'` finds 0 files). The font is served only through
+the rewrite in (e).
 
 ## (j) 6- and 7-decimal values per bundler
 
@@ -241,3 +242,80 @@ the arbitrary-value class names keep `0\.970492`.
 `426ms` (Garden) with Turbopack, `342ms` and `402ms` with `--webpack`; exit 0 each time.
 `tsc --noEmit` through `bun run check` exit 0 for both (0.55 s and 0.59 s wall including `next
 typegen`).
+
+## (b) `bun --bun next build/start` against the Node-run CLI
+
+Fresh copies of both hand-ports, each with one line added to `next.config.ts` that prints
+`process.versions.bun` or `process.version` (the proof of which runtime ran), built outside the sandbox:
+
+| Command | Fixture | Garden |
+|---|---|---|
+| `node node_modules/next/dist/bin/next build` | exit 0, 10.1 s, prints `config runtime: node v24.20.0` | exit 0, 10.8 s |
+| `bun --bun node_modules/next/dist/bin/next build` | exit 0, 7.9 s, prints `config runtime: bun 1.4.4` | exit 0, 11.3 s |
+| `bun --bun ... next start`, then `errors.mjs` over every route and `/nope` | 200 per route, 0 console errors, 0 page errors; `/nope` 404 with the same 1 error as Node | 200 per route, 0 errors; `/nope` the same |
+| built CSS, `cat .next/static/chunks/*.css \| shasum -a 256` (`cmpbuild.sh`) | **identical** (same file name, same hash) | **identical** |
+| prerendered HTML, `.next/server/app/**/*.html`, after replacing each build's `BUILD_ID` | **0 of 5 identical** | **0 of 7 identical** |
+| the same comparison between two Node builds | 5 of 5 identical | 7 of 7 identical |
+
+So the Node build is deterministic up to the build id, and the Bun build differs in the HTML in two
+ways (`diff` of `docs.html` split at `>`): Next's own `<meta name="viewport">` comes **after** the
+page's viewport meta instead of before it, and the RSC payload is split into more
+`self.__next_f.push` scripts (Garden `/` after hydration: 77 `<body>` children under Bun against 11
+under Node). Wall times are single runs on a shared machine.
+
+## (d) `next.config.ts` against `next.config.mjs` under `"type": "module"` and Bun
+
+| Config file | Runtime | Observed |
+|---|---|---|
+| `next.config.ts` (`import type { NextConfig }`, `export default`) | Node | `✓ Running next.config.ts took 90-124ms`, build exit 0, rewrites served (e) |
+| `next.config.ts` | Bun (`bun --bun`) | `took 67-140ms`, prints `bun 1.4.4`, build exit 0, `next start` serves every route |
+| `next.config.mjs` (same object, JSDoc type) | Node | `✓ Running next.config.mjs took 21ms`, build exit 0, `curl` of the rewritten font 200, 632 bytes |
+| `next.config.mjs` | Bun | `took 16ms`, prints `bun 1.4.4`, build exit 0, rewritten font 200, 632 bytes |
+
+All four work with `"type": "module"`; the `.mjs` file loads 4 to 8 times faster (single runs).
+
+## (k) Head mechanisms; (l) the viewport
+
+Fixture route `/docs`, the same head entries three ways, read in Chromium with JavaScript off (server
+HTML) and after hydration (`headbody.mjs`); the two reads were identical for every variant.
+
+| Variant | `<head>` order (stylesheet and script links collapsed) | Duplicates | JSON-LD |
+|---|---|---|---|
+| TanStack reference | charset, viewport (captured), image preload, stylesheet, title, description, og:title, modulepreloads, icon, canonical, JSON-LD | none | in `<head>` |
+| A. plain elements from the server page (the hand-port) | charset, **Next's viewport**, **captured viewport**, image preload, stylesheet, scripts, title, description, og:title, icon, canonical | **two `viewport` metas** | first `<body>` element after Next's `<div hidden>` |
+| B. Metadata API (`export const metadata` with title, description, openGraph.title, icons, alternates.canonical; `export const viewport = { width: 'device-width', initialScale: 1 }`) | charset, viewport, preload, stylesheet, scripts, title, description, canonical, og:title, **og:description**, **twitter:card=summary**, **twitter:title**, **twitter:description**, icon | none, but **4 tags the capture does not have** (Next derives them from title and description) | in `<body>` (rendered by the page) |
+| C. literal `<head>` in the root layout | as A | two `viewport` metas | in `<head>` |
+
+(l) Next always emits its own `<meta name="viewport" content="width=device-width, initial-scale=1"/>`
+(comma and space) when no `viewport` export is given; the captured `width=device-width,initial-scale=1`
+(no space) survives verbatim only as a second, plain meta (A, C). Through the `viewport` export (B) the
+value is Next's serialization with `, `; whether that export can carry the captured string unchanged
+was not measured. Garden shows the same duplicate on every route.
+
+## (m) Elements Next adds to `<body>`
+
+Server HTML (JavaScript off) against after hydration, `headbody.mjs`, Node-built `next start`:
+
+| Project and route | Server HTML `<body>` children | Added after hydration |
+|---|---|---|
+| fixture `/docs` (variant A) | `div[hidden]` (Next's metadata outlet), `script` JSON-LD, the 3 captured landmarks, `script#_R_` and 3 inline/src RSC scripts | `next-route-announcer` (last child) |
+| Garden `/articles` | `div[hidden]` (Next), the captured `div[hidden]`, `header`, `main`, `footer`, 4 RSC scripts | `next-route-announcer` |
+| TanStack fixture `/docs`, for comparison | the 3 landmarks and 4 scripts | nothing added; the 3 inline scripts are removed |
+
+Next removes nothing after hydration; it adds exactly one element.
+
+## (n) Folder names with `$`, a leading `-`, `~` and `%5F`
+
+Probe folders under `src/app/(docs)/n/`, one `page.tsx` each, `NEXT build` exit 0, then `curl`:
+
+| Folder | Route table | Request | Status |
+|---|---|---|---|
+| `$dollar` | `/n/$dollar` | `/n/$dollar` | 200 |
+| | | `/n/%24dollar` | **404** |
+| `-dash` | `/n/-dash` | `/n/-dash` | 200 |
+| `tilde~x` | `/n/tilde~x` | `/n/tilde~x` | 200 |
+| `%5Funder` | `/n/_under` | `/n/_under` | 200 |
+| | | `/n/%5Funder` | 404 |
+| `_private` | absent | `/n/_private` | 404 (a private folder) |
+
+So a captured segment starting with `_` needs the `%5F` folder prefix; `$`, `-` and `~` are literal.
