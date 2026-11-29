@@ -554,6 +554,15 @@ fn check_evidence_validates_scrolled_states_against_their_snapshots() {
         &|v| v["completeness"]["steps"] = json!(0),
         "misses its bottom",
     );
+    // A negative scrollY is not a position, even on a page short enough for it to look complete.
+    edit(
+        &|v| {
+            v["scroll_height"] = json!(100);
+            v["completeness"]["scrollHeight"] = json!(100);
+            v["completeness"]["reachedScrollY"] = json!(-50);
+        },
+        "misses its bottom",
+    );
     write(&live, "one.json", &state(Some("live")));
     for origin in ["http://example.test", "https://127.0.0.1:47000"] {
         let mut far = state(Some("replay"));
@@ -561,8 +570,11 @@ fn check_evidence_validates_scrolled_states_against_their_snapshots() {
         write(&replay, "one.json", &far);
         assert!(error(root.path()).contains("not at a loopback"), "{origin}");
     }
-    write(&replay, "one.json", &state(Some("live")));
-    assert!(error(root.path()).contains("stored as replay"));
+    // Only replay output may sit in the replay place: not live, nor a file of unknown source.
+    for kind in [Some("live"), None] {
+        write(&replay, "one.json", &state(kind));
+        assert!(error(root.path()).contains("stored as replay"), "{kind:?}");
+    }
     std::fs::remove_file(replay.join("one.json")).unwrap();
     write(&live, "two.json", &state(Some("live")));
     assert!(error(root.path()).contains("has no snapshot"));
