@@ -293,6 +293,23 @@ impl<'s> Lower<'s> {
     fn line(&self, span: Span) -> usize {
         line_of(&self.raw.line_starts, span.start)
     }
+    /// A call or `new` expression, lowered where it stands in the function chain.
+    fn call_l(&self, span: Span, callee: &Expression<'_>, arguments: &[Argument<'_>]) -> CallL {
+        CallL {
+            span,
+            conditional: self.cond_depth > 0,
+            callee: self.lower(callee, 0),
+            args: arguments
+                .iter()
+                .map(|a| match a.as_expression() {
+                    Some(e) => self.lower(e, 0),
+                    None => X::Other("spread".into()),
+                })
+                .collect(),
+            line: self.line(span),
+            chain: self.stack.clone(),
+        }
+    }
     fn sig(&mut self, name: &'static str, matched: &'static str, span: Span, value: Option<X>) {
         let line = self.line(span);
         self.raw.sigs.push(SigRaw {
@@ -469,21 +486,7 @@ impl<'a, 's> Visit<'a> for Lower<'s> {
         walk::walk_assignment_expression(self, it);
     }
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
-        let call = CallL {
-            span: it.span,
-            conditional: self.cond_depth > 0,
-            callee: self.lower(&it.callee, 0),
-            args: it
-                .arguments
-                .iter()
-                .map(|a| match a.as_expression() {
-                    Some(e) => self.lower(e, 0),
-                    None => X::Other("spread".into()),
-                })
-                .collect(),
-            line: self.line(it.span),
-            chain: self.stack.clone(),
-        };
+        let call = self.call_l(it.span, &it.callee, &it.arguments);
         self.raw.news.push(call);
         walk::walk_new_expression(self, it);
     }
@@ -553,21 +556,7 @@ impl<'a, 's> Visit<'a> for Lower<'s> {
         walk::walk_import_expression(self, it);
     }
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
-        let call = CallL {
-            span: it.span,
-            conditional: self.cond_depth > 0,
-            callee: self.lower(&it.callee, 0),
-            args: it
-                .arguments
-                .iter()
-                .map(|a| match a.as_expression() {
-                    Some(e) => self.lower(e, 0),
-                    None => X::Other("spread".into()),
-                })
-                .collect(),
-            line: self.line(it.span),
-            chain: self.stack.clone(),
-        };
+        let call = self.call_l(it.span, &it.callee, &it.arguments);
         let owner = self.stack.last().copied().unwrap_or(0);
         self.raw.funs[owner].calls.push(call);
         walk::walk_call_expression(self, it);
