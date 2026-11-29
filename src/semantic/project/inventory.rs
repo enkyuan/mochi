@@ -473,7 +473,10 @@ mod tests {
 
     /// The inventory the project report gets for a page: analysis, page emit, [`route`].
     fn survey_doc(doc: Doc, files: &[(&str, &str)]) -> RouteInventory {
-        let js: Vec<JsFacts> = files.iter().map(|(f, s)| extract(f, s)).collect();
+        survey_facts(doc, files.iter().map(|(f, s)| extract(f, s)).collect())
+    }
+
+    fn survey_facts(doc: Doc, js: Vec<JsFacts>) -> RouteInventory {
         let a = PageAnalysis::from_parts("page", doc, js);
         let emitted = emit(
             &a,
@@ -685,27 +688,32 @@ mod tests {
     /// and a canvas inside an svg is the svg's, as in the graphics count.
     #[test]
     fn surfaces_are_attributed_by_the_rule_that_names_their_chunk() {
-        let inv = survey(
-            r#"<html><body>
+        let canvas_site = "function C() { return jsx('canvas', {}); }";
+        let mut hero = extract("hero.js", canvas_site);
+        // The class prop's own extraction is the js module's test; here the site carries
+        // the tokens it would give.
+        hero.sites[0].class_tokens = vec!["hero-gl".into(), "wide".into()];
+        let js = vec![
+            extract(
+                "gl.js",
+                "function g() { customElements.define('x-gl', class extends HTMLElement {}); }",
+            ),
+            extract("plain.js", canvas_site),
+            hero,
+            extract("a.js", "function a(c) { return c.getContext('2d'); }"),
+            extract("b.js", "function b(c) { return c.getContext('webgl'); }"),
+        ];
+        let inv = survey_facts(
+            page(
+                r#"<html><body>
             <x-gl><div><canvas></canvas></div></x-gl>
             <canvas class="hero-gl wide"></canvas>
             <canvas></canvas>
             <svg><foreignObject><canvas></canvas></foreignObject></svg>
         </body></html>"#,
-            "https://site.test/",
-            &[
-                (
-                    "gl.js",
-                    "function g() { customElements.define('x-gl', class extends HTMLElement {}); }",
-                ),
-                ("plain.js", "function P() { return jsx('canvas', {}); }"),
-                (
-                    "hero.js",
-                    "function H() { return jsx('canvas', { className: 'hero-gl wide' }); }",
-                ),
-                ("a.js", "function a(c) { return c.getContext('2d'); }"),
-                ("b.js", "function b(c) { return c.getContext('webgl'); }"),
-            ],
+                "https://site.test/",
+            ),
+            js,
         );
         let found = surfaces(&inv);
         assert_eq!(found.len(), 3, "{found:?}");
