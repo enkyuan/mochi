@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { elementPaths, summarize, traceEntries, visibleAtEnd } from './collect-scrolled-state.js';
+import { classifyHiddenText } from './measure-text-visibility.mjs';
 
 // The parts of a DOM element `elementPaths` reads, spelled as a browser spells them: an HTML
 // element's tagName is upper case, an SVG element's keeps its case (`style`, `linearGradient`).
@@ -159,6 +160,46 @@ describe('trace entries', () => {
     expect(entries[0].owner).toEqual(['0.0', 'inline']);
     expect(entries[0].inline).toEqual({ opacity: ['0', '1'], translate: ['', '0px'] });
   });
+});
+
+// A capture snapshot (compact styles) whose body holds one hidden text element per class, and a
+// second viewport of the same page where only `duplicate` is visible.
+const snapshot = (visible = []) => {
+  const strings = ['visibility', 'hidden', 'visible', 'position', 'fixed', 'static'];
+  const maps = [[[0, 2], [3, 5]], [[0, 1], [3, 5]], [[0, 2], [3, 4]]]; // shown, hidden, fixed
+  const names = ['revealed', 'transient', 'dialog', 'duplicate', 'fixed', 'never', 'unshown', 'shown'];
+  const nodes = [{ parent: null, kind: 'element', tag: 'html', style: 0 }, { parent: 0, kind: 'element', tag: 'body', style: 0 }];
+  for (const name of names) {
+    const host = name === 'dialog' ? [{ name: 'role', value: 'dialog' }] : [];
+    const style = name === 'shown' || visible.includes(name) ? 0 : 1;
+    nodes.push({ parent: 1, kind: 'element', tag: 'div', style: name === 'fixed' ? 2 : 0, attributes: host });
+    nodes.push({ parent: nodes.length - 1, kind: 'element', tag: 'p', style, attributes: [] });
+    nodes.push({ parent: nodes.length - 1, kind: 'text', value: name });
+  }
+  return { nodes, styles: { strings, maps } };
+};
+
+test('every hidden text element of a snapshot gets exactly one class, the first that applies', () => {
+  const scrolled = {
+    shown: ['0.0', '7.0'],
+    changed: [],
+    trace: { entries: [{ path: '0.0', kind: 'once' }, { path: '1.0', kind: 'transient' }, { path: '6.0', kind: 'once' }] },
+  };
+  const r = classifyHiddenText(snapshot(), scrolled, [snapshot(['duplicate'])]);
+  expect(r.hidden).toEqual({ visibility: 7, display: 0, opacity: 0 });
+  expect(r.items.map(([path, , , cls]) => [path, cls])).toEqual([
+    ['0.0', 'revealed'],
+    ['1.0', 'pinned'],
+    ['2.0', 'panel'],
+    ['3.0', 'duplicate'],
+    ['4.0', 'pinned'],
+    ['5.0', 'never'],
+    // changed by the scroll but hidden again at the bottom
+    ['6.0', 'never'],
+  ]);
+  // Shown at the bottom but not changed by the scroll is not a reveal; without a file nothing is.
+  expect(classifyHiddenText(snapshot(), { ...scrolled, trace: { entries: [] } }).classes.revealed).toBe(0);
+  expect(classifyHiddenText(snapshot(), null).classes).toEqual({ revealed: 0, pinned: 1, panel: 1, duplicate: 0, never: 5 });
 });
 
 // The collector in the pinned browser on the scroll pages of tests/fixtures/site, served by Bun
