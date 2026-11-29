@@ -12,7 +12,7 @@ const base = () => structuredClone(loadModel("base"));
 describe("page model schema", () => {
     test("every stability fixture (mochi semantic --page-model output) validates", () => {
         const files = listJson(stabilityDir);
-        expect(files.length).toBe(5);
+        expect(files.length).toBe(8);
         for (const file of files) expect(validatePageModel(readJson(join(stabilityDir, file)))).toMatchObject({ ok: true });
     });
 
