@@ -20,6 +20,11 @@ Each site was assembled twice with the release build:
 `custom_elements` and `graphics`), sorted with `jq -S`, are byte-equal between the two runs
 for all three sites (SHA-256 prefixes `21331fcdd2435c82`, `3c068b1f68643be9`,
 `50769a6e5b8c9742`). Route counts are for the 1440x900 viewport, the assembler's default.
+The selection is `jq -S '[.inventory[] | {route, surfaces, libraries, script_motion,
+techniques, custom_elements_defined, css_animated_elements, css_transition_elements,
+custom_elements, graphics}]'`. After the review fixes (code at `b6cf4b1`), the debug builds of
+`5875874` and `b6cf4b1` give byte-equal `project.report.json` files on all three captures,
+with the same three prefixes.
 
 ## Libraries: three levels per site (decision D24)
 
@@ -48,10 +53,12 @@ ran. D24 counts them as named entries (also for H1).
 
 | Site | Library | Call site (chunk @ byte offset) | Routes |
 | --- | --- | --- | --- |
-| Natural | motion | `assets/index-B9Rptuot.js@2503633` | 3/3 |
-| Natural | motion | `assets/index-B9Rptuot.js@2504395` | 3/3 |
-| Natural | motion | `assets/index-B9Rptuot.js@2504746` | 3/3 |
-| Microsoft AI | jquery | `wp-content/plugins/microsoft-uhf/assets/microsoft-uhf.js@264`, the `(function ($) { .. })(jQuery)` form (D24 amendment) | 3/3 |
+| Natural | motion | entry chunk @ 2503633 | 3/3 |
+| Natural | motion | entry chunk @ 2504395 | 3/3 |
+| Natural | motion | entry chunk @ 2504746 | 3/3 |
+| Microsoft AI | jquery | header plugin chunk @ 264, the `(function ($) { .. })(jQuery)` form (D24 amendment) | 3/3 |
+
+Chunks are named by role; `libraries[].call_sites` in each route's inventory gives the path.
 
 Natural: 3 entries. Garden: 0. Microsoft AI: 1.
 
@@ -61,7 +68,7 @@ Natural: 3 entries. Garden: 0. Microsoft AI: 1.
 | --- | --- | --- | --- | --- | --- |
 | Natural | `/` | 1 canvas | the scene chunk, by three's `data-engine` | three r183 (chunk also bundles r3f, orbit-controls, pcss-soft-shadows) | 2d, webgl2 |
 | Garden | `/` | 5 canvases | 1 by a `jsx("canvas")` call with its classes; 4 because the chunk is the only loaded one requesting a context | none | 2d |
-| Microsoft AI | `/` | 1 canvas | `BlockGL` chunk, which defines the enclosing custom element | none (site-owned) | 2d, webgl, webgl2 (with the chunk it imports) |
+| Microsoft AI | `/` | 1 canvas | the GL block chunk, which defines the enclosing custom element | none (site-owned) | 2d, webgl, webgl2 (with the chunk it imports) |
 | Microsoft AI | model page | 1 canvas | the chart module, named by its enclosing custom element's URL attribute | none | 2d |
 | Microsoft AI | model page | 1 video | not drawn by script; not counted as a canvas | | |
 
@@ -91,9 +98,9 @@ count includes Motion's own driver in the entry chunk), not elements.
 | Microsoft AI | model page | 0 | 23 | 360 | 8 | 6 / 2 / 1 | 4 | 50 | 0 | 33 |
 
 Microsoft AI custom elements on `/`: 51 defined by loaded chunks (50 in the theme entry chunk,
-1 in `BlockGL`); of the 35 custom elements in the inventory's `custom_elements` list, 12 are
-defined by a loaded chunk and 23 are not (on all three routes 23 are not; D24 amendment: the
-`uhf.microsoft.com` header chunks are loaded but absent from the capture).
+1 in the GL block chunk); of the 35 custom elements in the inventory's `custom_elements` list,
+12 are defined by a loaded chunk and 23 are not (on all three routes 23 are not; D24
+amendment: the external header host's chunks are loaded but absent from the capture).
 
 CSS in the captured stylesheets (1440x900 evidence, a text count over the captured rule text,
 `@keyframes` blocks and `animation-timeline` declarations other than `auto`):
@@ -134,11 +141,21 @@ Garden's numbers equal the ones D07 recorded (9 references, 4 names, 3 inputs, 9
 
 ## Measured gaps
 
-- **CSS animation timing is not captured.** `src/source_capture.js:141` skips every animation
-  that has `animationName` or `transitionProperty` (CSS animations and transitions) and records
-  only script-created animations' keyframe values in `animation_states`; no keyframes, timing
-  or easing are stored for CSS animations or transitions. The corpus captures predate
-  `animation_states` altogether. For C1 and the M track; not changed here.
+- **The runtime state of CSS animations and transitions is not captured.** What the capture
+  does hold: the `@keyframes` blocks and the `animation-*`/`transition-*` declarations in the
+  captured stylesheet text (counted above), and each node's computed `animation-*` and
+  `transition-*` longhands (the CSS-animated and CSS-transition columns read them). What it
+  does not: `animation_states`, the per-element values that `getAnimations()` reports, is
+  written for script-created animations only, because `src/source_capture.js:141` skips every
+  animation with `animationName` or `transitionProperty`. So no capture says where a running
+  CSS animation or transition stood at capture time. Of the 18 evidence pages of the three
+  captures, only Garden's `/` (both viewports) has `animation_states`, with 3 nodes each
+  (script animations: opacity and transform). C1 must recapture before a per-element state
+  exists for the rest. For C1 and the M track; not changed here.
+- **A census count cannot be opened per element or call.** `script_motion` keeps kind, chunk
+  and count only: `EffectRecord` carries a line and no byte offset, and a minified chunk is
+  one line. Bundled-level signatures keep their offsets in the js facts, but the inventory's
+  `bundled_in` lists chunks only. Only level-2 call sites reach the report as `chunk@offset`.
 - **Motion at level 2 is not settled by the capture.** 3 Motion call sites on 3/3 Natural
   routes; nothing on a captured route shows them ran (no rendered trace exists before C1).
 - **d3 call sites are not followed.** The model page's d3 chunk is loaded through a dynamic
