@@ -7,13 +7,14 @@
 // The page is scrolled with real wheel events in small steps (smooth scrollers and scroll-driven
 // reveal scripts ignore programmatic `scrollTo` jumps, and a background or hidden browser tab
 // does not run them at all, which is why this drives its own headless browser). Bun only: it
-// finds `playwright-core` and Chromium like the parity driver (benchmarks/src/parity/driver.ts:
-// MOCHI_PLAYWRIGHT, benchmarks/node_modules or gstack's; MOCHI_CHROME or Playwright's cache).
+// finds `playwright-core` and launches Chromium through the parity driver
+// (benchmarks/src/parity/driver.ts: MOCHI_PLAYWRIGHT, benchmarks/node_modules or gstack's, not
+// <cwd>/node_modules; MOCHI_CHROME or Playwright's cache).
 import { createRequire } from 'node:module';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findChromium, loadPlaywright } from '../../benchmarks/src/parity/driver.ts';
+import { launch, loadPlaywright } from '../../benchmarks/src/parity/driver.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -54,10 +55,7 @@ const install = (props) => {
 };
 
 const pw = loadPlaywright();
-const browser = await pw.chromium.launch({
-  executablePath: findChromium(),
-  args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
-});
+const browser = await launch(pw);
 try {
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: 'dark' });
   const page = await context.newPage();
