@@ -159,4 +159,4 @@ function summarize({ viewport, scrollHeight, properties, all, atLoad, atEnd, sho
   };
 }
 
-if (typeof module !== 'undefined') module.exports = { summarize, elementPaths, collectScrolledState };
+if (typeof module !== 'undefined') module.exports = { summarize, elementPaths, visibleAtEnd, collectScrolledState };
