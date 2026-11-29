@@ -21,8 +21,9 @@
 // The scroll is refused, and nothing is written for that page and viewport, when a leg does not
 // reach its end: its distance (scrollHeight - innerHeight) is over --max-leg-px, it takes more
 // than twice the wheel steps the distance needs (plus 60), it stops moving for 60 steps (a smooth
-// scroller that ignores the wheel), or it runs past its time cap (--leg-ms, else 1.5 s per step of
-// that step budget), or the file would be over 8 MiB. The script then exits 1 and names what was
+// scroller that ignores the wheel), or it runs past its time cap (--leg-ms, else 4 s per step of
+// that step budget: a backstop for a page that stops answering, not a pace; Garden's desktop home
+// page took 1.5 to 3 s per step on a loaded machine), or the file would be over 8 MiB. The script then exits 1 and names what was
 // refused; the budget is re-derived from scrollHeight at each step, so a growing page gets more.
 //
 // The page is scrolled with real wheel events in small steps (smooth scrollers and scroll-driven
@@ -97,7 +98,7 @@ async function ramp(page, dir, leg) {
     if (distance > budget.maxLegPx) return { leg, steps, ms: Date.now() - started, maxY, reached: false, reason: `scroll distance ${distance}px is over the ${budget.maxLegPx}px cap` };
     if (dir > 0 ? y + vh >= h - 2 : y <= 1) return { leg, steps, ms: Date.now() - started, maxY, reached: true };
     const stepBudget = Math.ceil(distance / budget.wheel) * 2 + 60;
-    const capMs = budget.legMs ?? stepBudget * 1500;
+    const capMs = budget.legMs ?? stepBudget * 4000;
     if (steps >= stepBudget) return { leg, steps, ms: Date.now() - started, maxY, reached: false, reason: `${steps} wheel steps did not reach the ${dir > 0 ? 'bottom' : 'top'} (budget ${stepBudget} for ${distance}px)` };
     if (Date.now() - started > capMs) return { leg, steps, ms: Date.now() - started, maxY, reached: false, reason: `the ${leg} leg ran past its ${capMs} ms cap at scrollY ${y}` };
     await page.mouse.wheel(0, dir * budget.wheel);
@@ -146,7 +147,10 @@ async function collectOne(browser, { target, width, height, colorScheme, allowed
     const raw = await page.evaluate(([e, t]) => window.__scrolledState.trace.raw(e, t), [endSnap, topSnap]);
     const legs = Object.fromEntries([down, up].map(({ leg, ...rest }) => [leg, rest]));
     const completeness = { reachedScrollY: down.maxY, scrollHeight, steps: down.steps + up.steps, truncated: !(down.reached && up.reached), legs };
-    if (completeness.truncated) return { refused: [down, up].filter((l) => !l.reached).map((l) => `${l.leg}: ${l.reason}`).join('; '), completeness };
+    if (completeness.truncated) {
+      const legsRun = [down, up].map((l) => `${l.leg} ${l.steps} steps in ${l.ms} ms`).join(', ');
+      return { refused: `${[down, up].filter((l) => !l.reached).map((l) => `${l.leg}: ${l.reason}`).join('; ')} (${legsRun})`, completeness };
+    }
     const result = summarize({ viewport: `${width}x${height}`, scrollHeight, properties, all: names, atLoad, atEnd, shown });
     result.trace = { wheel: budget.wheel, frameMs: budget.frameMs, dom: raw.dom, ...traceEntries(raw) };
     result.completeness = completeness;
@@ -170,25 +174,37 @@ function writeResult(file, result) {
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const loopback = (u) => ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname);
 
+// Capture mode: everything that can be refused is checked before a browser starts.
+function capturePlan() {
+  const origin = argValue('--origin', '');
+  if (!origin) throw new Error('--capture needs --origin live or --origin <mochi serve url>');
+  const kind = origin === 'live' ? 'live' : 'replay';
+  const replay = kind === 'replay' ? new URL(origin) : null;
+  if (replay && !loopback(replay)) throw new Error(`a replay origin must be loopback (mochi serve), not ${replay.origin}`);
+  const manifestBytes = readFileSync(join(capture, 'manifest.json'));
+  const manifest = JSON.parse(manifestBytes);
+  const pages = (manifest.pages || []).flatMap((p) => (p.source_evidence || []).map((file) => ({ page: p, file })));
+  if (!pages.length) throw new Error(`${capture}/manifest.json lists no source evidence (clone with --source-evidence)`);
+  const live = new Set([new URL(manifest.source).origin]);
+  for (const p of manifest.pages) for (const u of [p.url, p.final_url]) if (u) live.add(new URL(u).origin);
+  for (const host of manifest.external_hosts || []) if (host) for (const scheme of ['https', 'http']) live.add(`${scheme}://${host}`);
+  return { kind, replay, manifestBytes, manifest, pages, allowedOrigins: replay ? [replay.origin] : [...live] };
+}
+let plan;
+try {
+  plan = capture ? capturePlan() : null;
+} catch (e) {
+  console.error(`collect-scrolled-state: ${e.message}`);
+  process.exit(2);
+}
+
 const pw = loadPlaywright();
 const browser = await launch(pw);
 const refused = [];
 try {
   const { env, envKey } = await environment(browser);
-  if (capture) {
-    const origin = argValue('--origin', '');
-    if (!origin) throw new Error('--capture needs --origin live or --origin <mochi serve url>');
-    const kind = origin === 'live' ? 'live' : 'replay';
-    const replay = kind === 'replay' ? new URL(origin) : null;
-    if (replay && !loopback(replay)) throw new Error(`a replay origin must be loopback (mochi serve), not ${replay.origin}`);
-    const manifestBytes = readFileSync(join(capture, 'manifest.json'));
-    const manifest = JSON.parse(manifestBytes);
-    const pages = (manifest.pages || []).flatMap((p) => (p.source_evidence || []).map((file) => ({ page: p, file })));
-    if (!pages.length) throw new Error(`${capture}/manifest.json lists no source evidence (clone with --source-evidence)`);
-    const live = new Set([new URL(manifest.source).origin]);
-    for (const p of manifest.pages) for (const u of [p.url, p.final_url]) if (u) live.add(new URL(u).origin);
-    for (const host of manifest.external_hosts || []) if (host) for (const scheme of ['https', 'http']) live.add(`${scheme}://${host}`);
-    const allowedOrigins = replay ? [replay.origin] : [...live];
+  if (plan) {
+    const { kind, replay, manifestBytes, manifest, pages, allowedOrigins } = plan;
     for (const { page, file } of pages) {
       const snapshotBytes = readFileSync(join(capture, file));
       const snapshot = JSON.parse(snapshotBytes);

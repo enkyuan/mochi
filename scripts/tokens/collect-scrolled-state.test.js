@@ -211,6 +211,19 @@ test('every hidden text element of a snapshot gets exactly one class, the first 
   expect(classifyHiddenText(snapshot(), null).classes).toEqual({ revealed: 0, pinned: 1, panel: 1, duplicate: 0, never: 5 });
 });
 
+test('capture mode refuses a missing or non-loopback replay origin before it starts a browser', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mochi-scrolled-args-'));
+  try {
+    const run = (...args) => Bun.spawnSync([process.execPath, resolve(import.meta.dir, 'collect-scrolled-state.mjs'), '--capture', dir, ...args], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, MOCHI_CHROME: '/nonexistent' } });
+    const missing = run();
+    expect([missing.exitCode, missing.stderr.toString()]).toEqual([2, 'collect-scrolled-state: --capture needs --origin live or --origin <mochi serve url>\n']);
+    const remote = run('--origin', 'https://example.test');
+    expect([remote.exitCode, remote.stderr.toString()]).toEqual([2, 'collect-scrolled-state: a replay origin must be loopback (mochi serve), not https://example.test\n']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // The collector in the pinned browser on the scroll pages of tests/fixtures/site, served by Bun
 // on a free loopback port. Skipped, with the reason, without the browser (inside a sandbox it
 // cannot start); MOCHI_REQUIRE_BROWSER=1 turns the skip into a failure.
