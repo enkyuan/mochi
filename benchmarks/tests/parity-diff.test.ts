@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonStyle, diffCollections, type Collection, type El } from '../src/parity/diff';
 import { gateDifferences, gateStates } from '../src/parity/facts';
+import { withActionability } from '../src/parity/driver';
 import { buildInventory, REVEAL_TIMEOUT_MS } from '../src/parity/inventory';
 import { MUTATIONS } from '../src/parity/mutations';
 import { diffRuns, statusOf } from '../src/parity/pair';
@@ -274,6 +275,19 @@ describe('gate facts differ exactly when the TS report has a major item', () => 
     expect(r.facts['page.state.focusOrder']).not.toBe(c.facts['page.state.focusOrder']);
     expect(r.facts['page.state.reachedScrollY']).not.toBe(c.facts['page.state.reachedScrollY']);
     expect(c.errors).toEqual(['step: click: boom']);
+  });
+});
+
+describe('step errors name the actionability check that failed', () => {
+  // call-log shapes copied from the corpus diagnosis (playwright-core 1.65.1, ANSI dim codes included)
+  const log = (...lines: string[]) => ['click: Timeout 5000ms exceeded.', 'Call log:', '\x1b[2m  - attempting click action\x1b[22m', ...lines.map(l => `\x1b[2m      - ${l}\x1b[22m`)].join('\n');
+  test('inert, not visible, outside the viewport, intercepted, and a plain error', () => {
+    expect(withActionability(log('element is visible, enabled and stable', 'element is inert'))).toBe('click: Timeout 5000ms exceeded. [element is inert]');
+    expect(withActionability(log('element is not visible'))).toBe('click: Timeout 5000ms exceeded. [element is not visible]');
+    expect(withActionability(log('scrolling into view if needed', 'done scrolling', 'element is outside of the viewport'))).toBe('click: Timeout 5000ms exceeded. [element is outside of the viewport]');
+    expect(withActionability(log('<scroll-object class="relative w-full in-view">…</scroll-object> from <main id="main-content">…</main> subtree intercepts pointer events'))).toBe('click: Timeout 5000ms exceeded. [<scroll-object> from <main> subtree intercepts pointer events]');
+    expect(withActionability(log('<div style="position:fixed"></div> intercepts pointer events'))).toBe('click: Timeout 5000ms exceeded. [<div> intercepts pointer events]');
+    expect(withActionability('ref: target not found: button "Menu" #0')).toBe('ref: target not found: button "Menu" #0');
   });
 });
 

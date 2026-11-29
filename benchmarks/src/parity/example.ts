@@ -58,6 +58,8 @@ export const STATES: StateSpec[] = [
 
 export interface ExampleOutcome {
   candidate: Record<string, ReturnType<typeof statusOf>>;
+  /** Every failed step of every run (state, side, error): empty when the oracle executed every scheduled step. */
+  stepErrors: string[];
   variants: Record<string, { seenIn: ReturnType<typeof statusOf>; items: string[]; unseenIn?: ReturnType<typeof statusOf> }>;
 }
 const describeItems = (r: ReturnType<typeof diffRuns>) => [...new Set([...r.pairs.flatMap(p => p.items.map(i => `${i.dim}:${i.prop}${i.severity === 'minor' ? '(minor)' : ''}`)), ...r.pageFacts.map(i => `${i.dim}:${i.prop}`), ...r.stateItems.map(i => `${i.dim}:${i.prop.replace(/\[\d+\]/, '')}`), ...(r.summary.refMissing ? ['missing'] : []), ...(r.summary.candExtra ? ['extra'] : [])])];
@@ -71,10 +73,11 @@ export async function runExample(out?: string, log: (m: string) => void = consol
     const s = structuredClone(spec);
     const ref = await runState(browser, { origin: O, label: 'ref' }, s, { allowedOrigins: [O], fulfill: serve('reference') });
     const c = await runState(browser, { origin: O, label: 'cand' }, s, { allowedOrigins: [O], fulfill: cand });
+    for (const [side, r] of [['ref', ref], ['cand', c]] as const) for (const e of r.stepErrors) outcome.stepErrors.push(`${spec.name} ${side}: ${e}`);
     return diffRuns(ref, c, { siteOrigins: [O] });
   };
   if (out) { mkdirSync(out, { recursive: true }); write(join(out, 'run.json'), await environment(browser)); }
-  const outcome: ExampleOutcome = { candidate: {}, variants: {} };
+  const outcome: ExampleOutcome = { candidate: {}, variants: {}, stepErrors: [] };
   for (const spec of STATES) {
     const r = await pair(spec, serve('candidate'));
     outcome.candidate[spec.name] = statusOf(r);

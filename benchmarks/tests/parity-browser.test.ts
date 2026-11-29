@@ -2,7 +2,9 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { environment, findChromium, launch, loadPlaywright } from '../src/parity/driver';
+import { environment, findChromium, inject, launch, loadPlaywright, runState } from '../src/parity/driver';
+import { REVEAL_TIMEOUT_MS } from '../src/parity/inventory';
+import type { StateSpec } from '../src/parity/state';
 import { runExample, verdict, VARIANTS } from '../src/parity/example';
 
 // Real Chromium over the offline fixtures (no sockets). Reported as skipped, with the reason,
@@ -33,12 +35,91 @@ describe('collector + driver on offline fixtures', () => {
     if (v.unseenIn) expect(['identical', 'minor_only']).toContain(r.unseenIn!);
   });
   t('verdict() has no problems', () => expect(verdict(outcome!)).toEqual([]));
+  t('the oracle executed every scheduled step of every fixture state (kappa = 1)', () => expect(outcome!.stepErrors).toEqual([]));
   t('run.json records the environment and its key', () => {
     const { env, envKey } = JSON.parse(readFileSync(join(out, 'run.json'), 'utf8'));
     expect(Object.keys(env).sort()).toEqual(['arch', 'bun', 'chromium', 'cpus', 'executableSha256', 'launchArgs', 'os', 'pinned', 'playwright']);
     if (!process.env.MOCHI_PLAYWRIGHT) expect(env.pinned).toBe(!process.env.MOCHI_CHROME);
     expect(env.executableSha256).toMatch(/^[0-9a-f]{64}$/);
     expect(envKey).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+// Synthetic pages, one per cause class the corpus diagnosis found (docs/reports/2026-11-29-oracle-steps.md). Each click
+// handler records event.isTrusted in the title, so a passing step is proven to be a real pointer click on that element.
+const PAGES: Record<string, string> = {
+  '/shadow': `<button>Menu</button><div id="host"></div><script>const r=host.attachShadow({mode:'open'});r.innerHTML='<span id="l">Open navigation</span><button aria-labelledby="l" aria-expanded="false">Menu</button>';const b=r.querySelector('button');b.onclick=e=>{b.setAttribute('aria-expanded','true');document.title='shadow '+e.isTrusted}</script>`,
+  '/dupes': `${[0, 1, 2].map(i => `<button aria-expanded="false" onclick="document.title='dupe ${i} '+event.isTrusted">Open</button>`).join('')}<svg width="60" height="60"><foreignObject width="60" height="60"><p>in svg</p></foreignObject><linearGradient id="g"></linearGradient></svg>`,
+  '/reveal': `<div style="height:3000px"></div><button id="r" aria-expanded="false" style="visibility:hidden">Later</button><div style="height:400px"></div><script>new IntersectionObserver(([x],o)=>{if(x.isIntersecting){o.disconnect();setTimeout(()=>r.style.visibility='visible',6000)}}).observe(r);r.onclick=e=>document.title='reveal '+e.isTrusted</script>`,
+  '/inert': `<div inert><button aria-expanded="false" onclick="document.title='inert clicked'">Drawer</button></div>`,
+  '/covered': `<button aria-expanded="false" onclick="document.title='covered clicked'">Under</button><div style="position:fixed;inset:0;background:#fff8"></div>`,
+};
+const synthetic: { title: Record<string, string>; errors: Record<string, string[]>; roundTrip: Record<string, { elements: number; failures: string[] }> } = { title: {}, errors: {}, roundTrip: {} };
+const target = (name: string, nth = 0) => ({ tag: 'button', role: 'button', name, text: name, nth });
+if (outcome) {
+  const browser = await launch(loadPlaywright());
+  const O = 'http://parity.test';
+  const fixtures = resolve(import.meta.dir, '../fixtures/parity');
+  const serve = (u: URL) => {
+    if (PAGES[u.pathname]) return { status: 200, contentType: 'text/html', body: `<!doctype html><title>start</title><body style="margin:0">${PAGES[u.pathname]}</body>` };
+    const [site, rel] = u.pathname.split('/').slice(1);
+    try { return { status: 200, contentType: rel.endsWith('.css') ? 'text/css' : rel.endsWith('.png') ? 'image/png' : 'text/html', body: readFileSync(join(fixtures, site, rel || 'index.html')) }; } catch { return null; }
+  };
+  const go = async (name: string, route: string, steps: StateSpec['steps']) => {
+    const r = await runState(browser, { origin: O, label: 'ref' }, { name, route, viewport: [800, 600], reducedMotion: false, phase: 'interaction', steps, tags: [] }, { allowedOrigins: [O], fulfill: serve, hashAssets: false });
+    synthetic.title[name] = r.collection.facts['doc.title'] as string;
+    synthetic.errors[name] = r.stepErrors;
+  };
+  await go('shadow', '/shadow', [{ op: 'click', target: { ...target('Open navigation'), text: 'Menu' } }]);
+  await go('dupes', '/dupes', [{ op: 'click', target: target('Open', 2) }]);
+  await go('reveal', '/reveal', [{ op: 'click', target: target('Later'), timeoutMs: REVEAL_TIMEOUT_MS }]);
+  await go('reveal-default-timeout', '/reveal', [{ op: 'click', target: target('Later') }]);
+  await go('inert', '/inert', [{ op: 'click', target: target('Drawer') }]);
+  await go('covered', '/covered', [{ op: 'click', target: target('Under') }]);
+  // invariant (a) in the real engine: every element of every page (shadow trees included) round-trips through describe/find
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.route('**/*', (route: any) => { const f = serve(new URL(route.request().url())); return f ? route.fulfill(f) : route.fulfill({ status: 404, body: '' }); });
+  for (const route of [...Object.keys(PAGES), '/reference/', '/candidate/']) {
+    await page.goto(O + route);
+    await inject(page);
+    synthetic.roundTrip[route] = await page.evaluate(() => {
+      const P = (globalThis as any).__mochiParity;
+      const all: Element[] = [...document.querySelectorAll('*')];
+      for (let i = 0; i < all.length; i++) if (all[i].shadowRoot) all.push(...all[i].shadowRoot!.querySelectorAll('*'));
+      return { elements: all.length, failures: all.filter(e => P.find(P.describe(e)) !== e).map(e => JSON.stringify(P.describe(e))) };
+    });
+  }
+  await context.close();
+  await browser.close();
+}
+
+describe('oracle steps on synthetic pages, one per diagnosed cause class', () => {
+  t('a control in an open shadow root is found by its labelledby name and clicked for real', () => {
+    expect(synthetic.errors.shadow).toEqual([]);
+    expect(synthetic.title.shadow).toBe('shadow true');
+  });
+  t('of three controls with one name, nth 2 is the one clicked', () => {
+    expect(synthetic.errors.dupes).toEqual([]);
+    expect(synthetic.title.dupes).toBe('dupe 2 true');
+  });
+  t('a target revealed 6 s after it scrolls into view is clicked with its step timeout, and fails with the 5 s default', () => {
+    expect(synthetic.errors.reveal).toEqual([]);
+    expect(synthetic.title.reveal).toBe('reveal true');
+    expect(synthetic.errors['reveal-default-timeout']).toEqual(['click: click: Timeout 5000ms exceeded. [element is not visible]']);
+    expect(synthetic.title['reveal-default-timeout']).toBe('start');
+  });
+  t('inert and covered targets are refused with the named check, never clicked another way', () => {
+    expect(synthetic.errors.inert).toEqual(['click: click: Timeout 5000ms exceeded. [element is inert]']);
+    expect(synthetic.errors.covered).toEqual(['click: click: Timeout 5000ms exceeded. [<div> intercepts pointer events]']);
+    expect([synthetic.title.inert, synthetic.title.covered]).toEqual(['start', 'start']);
+  });
+  t('find(describe(e)) === e for every element of the synthetic and fixture pages, shadow trees and SVG included', () => {
+    expect(Object.keys(synthetic.roundTrip).length).toBe(Object.keys(PAGES).length + 2);
+    for (const [route, r] of Object.entries(synthetic.roundTrip)) {
+      expect(r.elements, route).toBeGreaterThan(3);
+      expect(r.failures, route).toEqual([]);
+    }
   });
 });
 

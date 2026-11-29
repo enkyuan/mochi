@@ -237,11 +237,27 @@ async function runStep(page: any, step: Step, opt: RunOptions, focusOrder: Recor
     default: {
       const el = await handleFor(page, step.target);
       if (!el) throw new Error(`${label}: target not found: ${desc(step.target)}`);
-      if (step.op === 'hover') { await el.scrollIntoViewIfNeeded(); await el.hover({ timeout: 5000 }); await advance(700); }
-      else if (step.op === 'click') { await el.scrollIntoViewIfNeeded(); await el.click({ timeout: 5000 }); await advance(900); }
-      else if (step.op === 'focus') { await el.focus(); await advance(300); }
+      // Real pointer actions only. A step's own timeoutMs (set by the inventory for targets revealed by scrolling) replaces the 5 s default.
+      const timeout = (step.op === 'hover' || step.op === 'click') && step.timeoutMs ? step.timeoutMs : 5000;
+      try {
+        if (step.op === 'hover') { await el.scrollIntoViewIfNeeded(); await el.hover({ timeout }); await advance(700); }
+        else if (step.op === 'click') { await el.scrollIntoViewIfNeeded(); await el.click({ timeout }); await advance(900); }
+        else if (step.op === 'focus') { await el.focus(); await advance(300); }
+      } catch (e) { throw new Error(withActionability((e as Error).message)); }
     }
   }
+}
+
+/**
+ * The first line of a Playwright action error plus the last actionability check its call log reports (`element is inert`,
+ * `element is not visible`, `element is outside of the viewport`, `<x> intercepts pointer events`, `element is not <state>`;
+ * the messages ElementHandle's retry loop logs in playwright-core), so a failed step names its cause.
+ */
+export function withActionability(message: string): string {
+  const lines = message.replace(/\x1b\[[0-9;]*m/g, '').split('\n');
+  const checks = lines.map(l => l.trim().replace(/^- /, '')).filter(l => /^element is (inert|not \w+|outside of the viewport)$| intercepts pointer events$/.test(l));
+  const last = checks[checks.length - 1]?.replace(/<([\w-]+)[^>]*>…?<\/\1>/g, '<$1>');
+  return last ? `${lines[0]} [${last}]` : lines[0];
 }
 
 const STYLE_SNAPSHOT = `(() => { const out = []; for (const e of [document.documentElement, ...document.querySelectorAll('*')]) for (const pe of [null, '::before', '::after']) { const c = getComputedStyle(e, pe); const m = {}; for (let i = 0; i < c.length; i++) m[c[i]] = c.getPropertyValue(c[i]); out.push([(pe || '') + (e.tagName + (e.id ? '#' + e.id : '') + '.' + String(e.getAttribute('class') || '').split(' ')[0]), m]); } globalThis.__mochiSnap = out; return globalThis.__mochiParity.hash(JSON.stringify(out)); })()`;
