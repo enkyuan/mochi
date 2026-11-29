@@ -543,10 +543,12 @@ fn check_evidence_validates_scrolled_states_against_their_snapshots() {
         "misses its bottom",
     );
     write(&live, "one.json", &state(Some("live")));
-    let mut far = state(Some("replay"));
-    far["source"]["origin"] = json!("https://example.test");
-    write(&replay, "one.json", &far);
-    assert!(error(root.path()).contains("not at a loopback"));
+    for origin in ["http://example.test", "https://127.0.0.1:47000"] {
+        let mut far = state(Some("replay"));
+        far["source"]["origin"] = json!(origin);
+        write(&replay, "one.json", &far);
+        assert!(error(root.path()).contains("not at a loopback"), "{origin}");
+    }
     write(&replay, "one.json", &state(Some("live")));
     assert!(error(root.path()).contains("stored as replay"));
     std::fs::remove_file(replay.join("one.json")).unwrap();
