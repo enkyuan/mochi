@@ -1588,3 +1588,52 @@ fn a_measured_end_state_replaces_the_reveal_guess_for_the_same_property() {
     assert_eq!(u.settled_from_computed.get("translate"), Some(&1), "{u:?}");
     assert_eq!(p.report.check.different, 0, "{:?}", p.report.check.samples);
 }
+
+#[test]
+fn a_measured_end_state_is_applied_only_at_widths_that_activate_the_captured_rules() {
+    // The reveal rule exists below 1100px only; the capture (1000px) and the scroll measurement
+    // see it. Wider, no rule shows the element, so it stays hidden there as on the page.
+    let p = reveal_page(
+        &[
+            (None, "html", vec![A("class", "")]),
+            (Some(0), "body", vec![A("class", "")]),
+            (Some(1), "p", vec![A("class", "x")]),
+        ],
+        &[("font-size", "16px"), ("opacity", "0")],
+        &[".x { opacity: 0 } @media (max-width: 1100px) { .x.is-revealed { opacity: 1 } }"],
+        json!({"__scrolled": {
+            "version": 3, "viewport": "1000x800", "scroll_height": 3000, "elements": 1,
+            "changed": [["0", "p", "x", {"opacity": ["0", "1"]}]],
+            "shown": ["0"]}}),
+    );
+    let c = &p.classes[&2];
+    let has = |class: &str| c.split_whitespace().any(|x| x == class);
+    assert!(has("opacity-100"), "{c}");
+    assert!(
+        has("min-[1101px]:opacity-0"),
+        "wider widths stay hidden: {c}"
+    );
+    let u = &p.report.untranslated;
+    assert_eq!(u.scrolled_end_state_elements, 1, "{u:?}");
+    assert_eq!(u.settled_from_computed.get("opacity"), Some(&1), "{u:?}");
+    assert_eq!(p.report.check.different, 0, "{:?}", p.report.check.samples);
+    // Captured mid-fade (0.2 against the rule's 0): the load value is settled at every width and
+    // the measured end replaces it at the captured one. The property is still counted once.
+    let q = reveal_page(
+        &[
+            (None, "html", vec![A("class", "")]),
+            (Some(0), "body", vec![A("class", "")]),
+            (Some(1), "p", vec![A("class", "x")]),
+        ],
+        &[("font-size", "16px"), ("opacity", "0.2")],
+        &[".x { opacity: 0 }"],
+        json!({"__scrolled": {
+            "version": 3, "viewport": "1000x800", "scroll_height": 3000, "elements": 1,
+            "changed": [["0", "p", "x", {"opacity": ["0.2", "1"]}]],
+            "shown": ["0"]}}),
+    );
+    assert!(opacity_shown(&q, 2), "{}", q.classes[&2]);
+    let u = &q.report.untranslated;
+    assert_eq!(u.settled_from_computed.get("opacity"), Some(&1), "{u:?}");
+    assert_eq!(q.report.check.different, 0, "{:?}", q.report.check.samples);
+}
