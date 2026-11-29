@@ -356,7 +356,9 @@ fn scrolled(source: Option<&str>, truncated: bool) -> Value {
             "steps": 18, "truncated": truncated});
         state["trace"] = json!({"wheel": 80, "entries": [{"path": "1", "first": 160, "kind": "once",
             "flips": [[160, "down", true]], "classes": [["in", "+", 160, "down"]], "attributes": [],
-            "inline": {}, "writers": ["transition:opacity"], "owner": ["1", "class"]}]});
+            "inline": {}, "writers": ["transition:opacity"], "owner": ["1", "class"]},
+            {"path": "0", "first": null, "kind": "animated", "flips": [[0, "load", true]], "classes": [],
+            "attributes": [], "inline": {}, "writers": ["waapi"], "owner": null}]});
     }
     state
 }
@@ -399,7 +401,7 @@ fn check_evidence_validates_scrolled_states_against_their_snapshots() {
             )
         ]
     );
-    assert_eq!(report.scrolled[0].trace_entries, Some(1));
+    assert_eq!(report.scrolled[0].trace_entries, Some(2));
     // Refused: a truncated scroll, replay output in the live place (and the reverse), a viewport
     // or a name that matches no snapshot, a source without completeness, an oversized file.
     write(&live, "one.json", &scrolled(Some("live"), true));

@@ -1056,6 +1056,8 @@ pub enum TraceKind {
     Reversible,
     /// Changed on the way, back to its load value at the bottom.
     Transient,
+    /// Changed before the scroll started: driven by time, not by the scroll.
+    Animated,
 }
 #[derive(Debug, Deserialize)]
 pub struct TraceEntry {
