@@ -1,11 +1,14 @@
 //! Read-only view of a captured page snapshot (`reconstruction/pages/*.json`).
 //!
-//! Deliberately independent of `crate::evidence`: the tokens pipeline only needs the
-//! element tree, the computed-style maps and the CSSOM rule texts, and it never writes
-//! to the capture. No integrity validation is done here; the report records the SHA-256
-//! of every snapshot file it read so the input is identifiable.
+//! Deliberately independent of `crate::evidence`'s capture model: the tokens pipeline only
+//! needs the element tree, the computed-style maps and the CSSOM rule texts, and it never
+//! writes to the capture. No integrity validation of snapshots is done here; the report records
+//! the SHA-256 of every snapshot file it read so the input is identifiable. Scrolled-state files
+//! are the exception: they are read with `evidence::ScrolledState`, so this reader and
+//! `mochi check-evidence` refuse the same files.
 
 use super::selector::{Dom, Tri};
+use crate::evidence::{ScrolledAgainst, ScrolledOrigin, ScrolledState};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -133,7 +136,7 @@ pub struct Snapshot {
     pub scrolled_unmatched: usize,
     /// Where that file was measured (`source.kind`: live or replay; unknown when the file
     /// predates the field); `None` without a file.
-    pub scrolled_source: Option<String>,
+    pub scrolled_source: Option<ScrolledOrigin>,
 }
 
 /// Properties of elements that differ between load and the end of a full scroll.
@@ -177,6 +180,10 @@ impl Corpus {
         }
         let mut corpus = Corpus::default();
         let mut by_hash: BTreeMap<String, usize> = BTreeMap::new();
+        // Scrolled-state files name the clone manifest they were measured for.
+        let manifest_sha256 = std::fs::read(capture_dir.join("manifest.json"))
+            .ok()
+            .map(|bytes| hex(&Sha256::digest(&bytes)));
         for file in files {
             let bytes = std::fs::read(&file).with_context(|| format!("read {}", file.display()))?;
             let sha256 = hex(&Sha256::digest(&bytes));
@@ -189,16 +196,26 @@ impl Corpus {
             // The live measurement, else the replay one (`mochi serve`), never both.
             let scrolled = capture_dir.join("reconstruction").join("scrolled");
             let name = file.file_name().unwrap_or_default();
-            let scrolled_file = Some(scrolled.join(name))
-                .filter(|f| f.is_file())
-                .unwrap_or_else(|| scrolled.join("replay").join(name));
+            let live = scrolled.join(name);
+            let (scrolled_file, replay) = if live.is_file() {
+                (live, false)
+            } else {
+                (scrolled.join("replay").join(name), true)
+            };
             corpus.add(raw, label, file, sha256, &mut by_hash)?;
-            if let Ok(text) = std::fs::read_to_string(&scrolled_file)
+            if let Ok(bytes) = std::fs::read(&scrolled_file)
                 && let Some(snapshot) = corpus.snapshots.last_mut()
             {
-                snapshot
-                    .attach_scrolled(&text)
-                    .with_context(|| format!("parse {}", scrolled_file.display()))?;
+                let against = ScrolledAgainst {
+                    replay,
+                    url: &snapshot.url,
+                    viewport: (snapshot.width, snapshot.height),
+                    snapshot_sha256: &snapshot.sha256,
+                    manifest_sha256: manifest_sha256.as_deref(),
+                };
+                let state = ScrolledState::read(&bytes, &against)
+                    .with_context(|| format!("read {}", scrolled_file.display()))?;
+                snapshot.attach_scrolled(&state);
             }
         }
         Ok(corpus)
@@ -392,51 +409,23 @@ impl Snapshot {
             .filter_map(|(i, n)| n.as_ref().map(|_| i))
     }
 
-    /// Read a scrolled-state file (format version 3, see
-    /// `scripts/tokens/collect-scrolled-state.js`; a truncated scroll is refused) and match its `changed` elements to this
+    /// Match the `changed` elements of a scrolled-state file (read and checked by
+    /// `ScrolledState::read`, see `scripts/tokens/collect-scrolled-state.js`) to this
     /// snapshot's by their child path below `<body>` (verifying the tag and first class); entries
     /// that do not match are counted. Only elements the file lists as `shown` (visible at the end
     /// of the scroll and in the page's flow) are kept: one that is hidden again, under a faded-out
     /// ancestor or in a pinned layer does not start in its end state.
-    pub fn attach_scrolled(&mut self, json: &str) -> Result<()> {
-        let value: serde_json::Value = serde_json::from_str(json)?;
-        if value["version"].as_u64() != Some(3) {
-            bail!(
-                "scrolled-state format version {} (this build reads 3: measure the page again with scripts/tokens/collect-scrolled-state.mjs)",
-                value["version"]
-            );
-        }
-        if value["completeness"]["truncated"].as_bool() == Some(true) {
-            bail!(
-                "the scroll of this scrolled-state file did not reach the end; measure the page again"
-            );
-        }
-        self.scrolled_source = Some(
-            value["source"]["kind"]
-                .as_str()
-                .unwrap_or("unknown")
-                .to_string(),
-        );
-        let shown: std::collections::HashSet<&str> = value["shown"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|p| p.as_str())
-            .collect();
+    pub fn attach_scrolled(&mut self, state: &ScrolledState) {
+        self.scrolled_source = Some(state.origin());
+        let shown: std::collections::HashSet<&str> =
+            state.shown.iter().map(String::as_str).collect();
         let body = self
             .elements()
             .find(|&n| self.element(n).is_some_and(|e| e.tag == "body"));
-        let (Some(body), Some(changed)) = (body, value["changed"].as_array()) else {
-            return Ok(());
+        let Some(body) = body else {
+            return;
         };
-        for entry in changed {
-            let (Some(path), Some(tag), Some(diff)) =
-                (entry[0].as_str(), entry[1].as_str(), entry[3].as_object())
-            else {
-                self.scrolled_unmatched += 1;
-                continue;
-            };
-            let class = entry[2].as_str().unwrap_or("");
+        for (path, tag, class, diff) in &state.changed {
             let mut node = Some(body);
             for step in path.split('.') {
                 node = step
@@ -449,28 +438,21 @@ impl Snapshot {
                     && (class.is_empty()
                         || self
                             .attr(n, "class")
-                            .is_some_and(|c| c.split_whitespace().next() == Some(class)))
+                            .is_some_and(|c| c.split_whitespace().next() == Some(class.as_str())))
             });
             let Some(n) = matched else {
                 self.scrolled_unmatched += 1;
                 continue;
             };
-            if !shown.contains(path) {
+            if !shown.contains(path.as_str()) {
                 continue;
             }
             let props: Vec<(String, String, String)> = diff
                 .iter()
-                .filter_map(|(p, v)| {
-                    Some((
-                        p.clone(),
-                        v[0].as_str()?.to_string(),
-                        v[1].as_str()?.to_string(),
-                    ))
-                })
+                .map(|(p, (load, end))| (p.clone(), load.clone(), end.clone()))
                 .collect();
             self.scrolled.insert(n, props);
         }
-        Ok(())
     }
 
     /// Does the element have non-whitespace text of its own?
