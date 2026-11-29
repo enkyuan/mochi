@@ -46,9 +46,12 @@
 // One entry per element whose traced properties ever differed from their load value:
 //   first       scrollY of the first step (on the way down) at which they differed, or null
 //   kind        "once" (still changed when back at the top), "reversible" (changed at the bottom,
-//               back to the load value at the top) or "transient" (changed on the way, not at the end)
+//               back to the load value at the top), "transient" (changed on the way, not at the
+//               end) or "animated" (changed before the scroll started: time-driven, not scroll-driven)
 //   flips       [[scrollY, leg, on], ...]: every step at which "differs from load" switched (leg is
-//               down, end (the wait at the bottom), up or top), at most MAX_FLIPS
+//               load (a second sample before the ramp), down, end (the wait at the bottom), up or
+//               top), at most MAX_FLIPS. Values are compared as rendered: identity transforms
+//               count as none.
 //   classes     [[token, "+" | "-", scrollY, leg], ...]: the first time each class token was
 //               added or removed on the element itself
 //   attributes  [[name, scrollY, leg], ...]: the same for other attributes (not class or style)
@@ -187,6 +190,12 @@ function summarize({ viewport, scrollHeight, properties, all, atLoad, atEnd, sho
 }
 
 const MAX_FLIPS = 16;
+// The trace compares values as rendered: an identity transform is no transform (a script that
+// writes `scale(1)` or `translate3d(0, 0, 0)` once has not changed what is shown).
+const IDENTITY = new Set(['matrix(1, 0, 0, 1, 0, 0)', 'matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)', '0px', '0px 0px', '0px 0px 0px', '1', '1 1', '1 1 1', '0deg']);
+function restValue(property, value) {
+  return ['transform', 'translate', 'scale', 'rotate'].includes(property) && IDENTITY.has(value) ? 'none' : value;
+}
 const MAX_TOKENS = 32;
 const MAX_VALUE = 256;
 
@@ -197,7 +206,7 @@ function traceRecorder(all, paths, properties) {
   const index = new Map(all.map((el, i) => [el, i]));
   const sig = (el) => {
     const cs = getComputedStyle(el);
-    return properties.map((p) => cs.getPropertyValue(p)).join('\u0001');
+    return properties.map((p) => restValue(p, cs.getPropertyValue(p))).join('\u0001');
   };
   const inlineMap = (el) => {
     const out = {};
@@ -324,7 +333,7 @@ function traceEntries(r) {
     const entry = {
       path: r.paths[i],
       first: firstOn ? firstOn[0] : null,
-      kind: atEnd ? (differs(r.top, i) ? 'once' : 'reversible') : 'transient',
+      kind: r.flips[i].some(([, leg]) => leg === 'load') ? 'animated' : atEnd ? (differs(r.top, i) ? 'once' : 'reversible') : 'transient',
       flips: r.flips[i],
       classes: r.classes[i],
       attributes: r.attributes[i],
@@ -339,4 +348,4 @@ function traceEntries(r) {
   return { entries, owners };
 }
 
-if (typeof module !== 'undefined') module.exports = { summarize, elementPaths, visibleAtEnd, collectScrolledState, traceRecorder, traceEntries };
+if (typeof module !== 'undefined') module.exports = { summarize, elementPaths, visibleAtEnd, collectScrolledState, traceRecorder, traceEntries, restValue };

@@ -126,6 +126,9 @@ async function collectOne(browser, { target, width, height, colorScheme, allowed
     await page.evaluate(COLLECTOR);
     const count = await page.evaluate(install, properties);
     const atLoad = await page.evaluate(() => window.__scrolledState.read());
+    // A second sample before any scroll: what changes now is animated by time, not by the scroll.
+    await page.waitForTimeout(1000);
+    await page.evaluate(() => window.__scrolledState.trace.step('load'));
     await page.mouse.move(width / 2, height / 2);
     const down = await ramp(page, 1, 'down');
     await page.evaluate(() => window.__scrolledState.trace.leg('end'));
@@ -221,7 +224,7 @@ try {
       const e = r.result.trace.entries;
       console.log(
         `${name} (${kind}): ${r.count} elements, ${r.result.changed.length} changed at the bottom, ${r.result.shown.length} shown, ` +
-          `trace ${e.length} (${['once', 'reversible', 'transient'].map((k) => `${e.filter((x) => x.kind === k).length} ${k}`).join(', ')}), ` +
+          `trace ${e.length} (${['once', 'reversible', 'transient', 'animated'].map((k) => `${e.filter((x) => x.kind === k).length} ${k}`).join(', ')}), ` +
           `${r.result.completeness.steps} steps -> ${out}`,
       );
     }

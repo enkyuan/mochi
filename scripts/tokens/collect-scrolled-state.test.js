@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { elementPaths, summarize, traceEntries, visibleAtEnd } from './collect-scrolled-state.js';
+import { elementPaths, restValue, summarize, traceEntries, visibleAtEnd } from './collect-scrolled-state.js';
 import { classifyHiddenText } from './measure-text-visibility.mjs';
 
 // The parts of a DOM element `elementPaths` reads, spelled as a browser spells them: an HTML
@@ -128,6 +128,15 @@ describe('trace entries', () => {
       }),
     );
     expect(entries.map((e) => [e.path, e.kind])).toEqual([['0', 'once'], ['0.0', 'reversible'], ['1', 'transient']]);
+  });
+  test('an element that changed before the scroll started is animated, whatever the scroll did', () => {
+    const { entries } = traceEntries(raw({ end: ['b', 'a', 'a'], top: ['b', 'a', 'a'], flips: [[[0, 'load', true], [10, 'down', false], [20, 'down', true]], [], []] }));
+    expect(entries.map((e) => [e.path, e.kind, e.first])).toEqual([['0', 'animated', 20]]);
+  });
+  test('identity transforms are compared as no transform, other values as they are', () => {
+    for (const [p, v] of [['transform', 'matrix(1, 0, 0, 1, 0, 0)'], ['transform', 'matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)'], ['translate', '0px'], ['scale', '1'], ['rotate', '0deg']]) expect(restValue(p, v)).toBe('none');
+    expect(restValue('transform', 'matrix(1, 0, 0, 1, 0, 1)')).toBe('matrix(1, 0, 0, 1, 0, 1)');
+    expect(restValue('opacity', '1')).toBe('1');
   });
   test('an element that left the document is not called once-only from an empty reading', () => {
     const { entries } = traceEntries(raw({ end: ['b', 'a', 'a'], top: [null, 'a', 'a'], flips: [[[10, 'down', true]], [], []] }));
