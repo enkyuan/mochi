@@ -502,6 +502,18 @@ fn check_evidence_validates_scrolled_states_against_their_snapshots() {
         "element limit",
     );
     edit(&|v| v["elements"] = json!(1), "element limit");
+    // More changed or shown entries than elements, with the trace within the bound.
+    for list in ["changed", "shown"] {
+        edit(
+            &|v| {
+                v.as_object_mut().unwrap().remove("trace");
+                let first = v[list][0].clone();
+                v[list] = json!([first.clone(), first]);
+                v["elements"] = json!(1);
+            },
+            "element limit",
+        );
+    }
     edit(
         &|v| {
             v.as_object_mut().unwrap().remove("completeness");
@@ -624,6 +636,17 @@ fn style_translation_reads_the_live_scrolled_state_before_the_replay_one() {
     refused("did not reach the end");
     write(live.join("one.json"), &state("replay", "1"));
     refused("stored as live");
+    // A file of an older format is named by its version, not by the first field it lacks.
+    write(
+        live.join("one.json"),
+        &json!({"version": 2, "elements": 1, "changed": []}),
+    );
+    refused("format version 2");
+    // The element bounds are check-evidence's: the reader matches what it can and counts the rest.
+    let mut over = state("live", "1");
+    over["elements"] = json!(0);
+    write(live.join("one.json"), &over);
+    Corpus::load(root.path()).unwrap();
     write(live.join("one.json"), &state("live", "1"));
     clone_manifest(root.path(), r#","recaptured":true"#);
     refused("another capture manifest");

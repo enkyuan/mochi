@@ -1093,37 +1093,32 @@ impl ScrolledState {
     }
 
     /// Parse a scrolled-state file and check it against the snapshot it is stored for. Both
-    /// `mochi check-evidence` and the style reader (`Corpus::load`) use this, so they refuse the
-    /// same files: another format version or viewport, over the element bounds, stored in the
-    /// place of the other origin, a truncated scroll, and, for a file that records its source,
-    /// one measured for another capture manifest or snapshot, at an origin that is not the
-    /// snapshot's (live) or not loopback (replay), or whose completeness misses its bottom.
+    /// `mochi check-evidence` and the style reader (`Corpus::load`) use this, so both refuse
+    /// another format version (named before anything else of the file is read) or
+    /// viewport, stored in the place of the other origin, a truncated scroll, and, for a file
+    /// that records its source, one measured for another capture manifest or snapshot, at an
+    /// origin that is not the snapshot's (live) or not loopback (replay), or whose completeness
+    /// misses its bottom. The byte and element bounds are check-evidence's (`scrolled_inventory`).
     pub fn read(bytes: &[u8], against: &ScrolledAgainst) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct Version {
+            version: u32,
+        }
+        let Version { version } = serde_json::from_slice(bytes).context("parse")?;
+        ensure!(
+            version == 3,
+            "scrolled-state format version {version} (this build reads 3: measure the page again with scripts/tokens/collect-scrolled-state.mjs)"
+        );
         let state: Self = serde_json::from_slice(bytes).context("parse")?;
         state.check(against)?;
         Ok(state)
     }
 
     fn check(&self, against: &ScrolledAgainst) -> Result<()> {
-        ensure!(
-            self.version == 3,
-            "scrolled-state format version {} (this build reads 3: measure the page again with scripts/tokens/collect-scrolled-state.mjs)",
-            self.version
-        );
         let (width, height) = against.viewport;
         ensure!(
             self.viewport == format!("{width}x{height}"),
             "scrolled state viewport disagrees with its snapshot"
-        );
-        ensure!(
-            self.elements <= MAX_NODES
-                && self.changed.len() <= self.elements
-                && self.shown.len() <= self.elements
-                && self
-                    .trace
-                    .as_ref()
-                    .is_none_or(|t| t.entries.len() <= self.elements),
-            "scrolled-state element limit exceeded"
         );
         let origin = self.origin();
         ensure!(
@@ -1249,6 +1244,16 @@ fn scrolled_inventory(
             };
             let state = ScrolledState::read(&bytes, &against)
                 .map_err(|e| anyhow::anyhow!("{file}: {e:#}"))?;
+            ensure!(
+                state.elements <= MAX_NODES
+                    && state.changed.len() <= state.elements
+                    && state.shown.len() <= state.elements
+                    && state
+                        .trace
+                        .as_ref()
+                        .is_none_or(|t| t.entries.len() <= state.elements),
+                "{file}: scrolled-state element limit exceeded"
+            );
             out.push(ScrolledSummary {
                 file,
                 source: state.origin(),

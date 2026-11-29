@@ -4,8 +4,8 @@
 //! needs the element tree, the computed-style maps and the CSSOM rule texts, and it never
 //! writes to the capture. No integrity validation of snapshots is done here; the report records
 //! the SHA-256 of every snapshot file it read so the input is identifiable. Scrolled-state files
-//! are the exception: they are read with `evidence::ScrolledState`, so this reader and
-//! `mochi check-evidence` refuse the same files.
+//! are the exception: they are read with `evidence::ScrolledState::read`, so this reader and
+//! `mochi check-evidence` apply the same format, origin, truncation and provenance rules.
 
 use super::selector::{Dom, Tri};
 use crate::evidence::{ScrolledAgainst, ScrolledOrigin, ScrolledState};
