@@ -2295,3 +2295,43 @@ fn page_placements_are_the_calls_that_take_page_props() {
         assert_eq!(page.hooks.len(), intrinsics, "{case}: {:?}", page.hooks);
     }
 }
+
+/// `interactive` is true for exactly the compositions whose emitted source calls a hook or sets
+/// an event handler, found by scanning the source with comments left out. Runs on every golden
+/// case, the controlled tab set and, when present, the first page of each saved capture.
+#[test]
+fn interactive_marks_exactly_the_compositions_with_a_hook_or_a_handler() {
+    let hook = regex::Regex::new(r"\buse[A-Z]\w*\s*[(<]").unwrap();
+    let handler = regex::Regex::new(r"\son[A-Z]\w*=\{").unwrap();
+    let mut cases = golden_cases();
+    cases.push(("install-tabs", install_tabs_analysis()));
+    for dir in [
+        "20261108-normalized/natural/capture",
+        "20261108-normalized/infinitegarden/capture",
+        "20261108-microsoft-ai/capture-modules",
+    ] {
+        if let Some(a) = capture(dir) {
+            cases.push(("capture", a));
+        }
+    }
+    let (mut interactive, mut total) = (0, 0);
+    for (case, a) in cases {
+        let (e, _) = golden_emit(&a, &emit::OriginalClasses);
+        for c in &e.components {
+            let code: String = e.files[&c.file]
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let scanned = hook.is_match(&code) || handler.is_match(&code);
+            assert_eq!(c.interactive, scanned, "{case}: {}\n{code}", c.name);
+            interactive += usize::from(scanned);
+            total += 1;
+        }
+    }
+    eprintln!("interactive compositions: {interactive} of {total}");
+    assert!(
+        interactive > 0 && interactive < total,
+        "the scan must see both kinds"
+    );
+}

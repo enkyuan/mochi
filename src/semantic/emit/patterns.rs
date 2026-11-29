@@ -37,6 +37,8 @@ struct Comp {
     gaps: Vec<String>,
     /// Props the component requires from its caller (name, TypeScript type).
     props: Vec<(String, String)>,
+    /// The emitter wrote state, an effect or an event handler into `source`.
+    interactive: bool,
 }
 
 struct Cx<'a> {
@@ -772,6 +774,8 @@ fn disclosure(
         data: None,
         ui: [p].into(),
         gaps,
+        // The links that close the enclosing dialog call `onNavigate`.
+        interactive: navigate,
         ..Default::default()
     })
 }
@@ -1390,6 +1394,8 @@ fn dialog(
             ui: [Primitive::Dialog].into(),
             gaps,
             props: props.clone(),
+            // `states_code` always holds the open state.
+            interactive: true,
         },
         accordion_types,
     ))
@@ -2081,6 +2087,7 @@ pub fn emit(a: &PageAnalysis, opts: &EmitOptions<'_>) -> Emitted {
                     data_file,
                     also_matches: also.remove(&m.id).unwrap_or_default(),
                     gaps: c.gaps,
+                    interactive: c.interactive,
                 });
             }
             Err(reason) => out.skipped.push(Skipped {
