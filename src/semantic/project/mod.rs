@@ -123,6 +123,7 @@ pub struct StylesReport {
 #[derive(Debug, Serialize)]
 pub struct ProjectReport {
     pub schema_version: u32,
+    pub framework: Framework,
     pub capture: String,
     pub viewport_policy: String,
     pub routes: Vec<RouteReport>,
@@ -134,6 +135,12 @@ pub struct ProjectReport {
     pub files: usize,
     /// Commands that check the project, in order.
     pub verify: Vec<&'static str>,
+    /// The command that serves the built project.
+    pub start: &'static str,
+    /// Where the HTML the built project renders for a route comes from: a prerendered file, or
+    /// (TanStack Start) the server module whose `fetch` handler renders it, which
+    /// `scripts/semantic/ssr-check.mjs` imports.
+    pub rendered_html: &'static str,
     pub gaps: Vec<String>,
 }
 
@@ -533,7 +540,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
     }
 
     // The framework's files and facts. `supported` refused every other framework before any work.
-    let (static_dir, verify, readme): (_, _, fn(&ProjectReport) -> _) = match opts.framework {
+    let (static_dir, verify, start, rendered_html, readme) = match opts.framework {
         Framework::TanstackStart => {
             for (plan, s) in plans.iter().zip(&sources) {
                 let head = routes::RouteHead {
@@ -596,6 +603,8 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
                     "bun run check",
                     "bun run build",
                 ],
+                "bun run start",
+                ".output/server/_ssr/ssr.mjs",
                 readme,
             )
         }
@@ -654,7 +663,8 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         "text: copy is inline in the page and component sources; no content or translation layer".into(),
     ]);
     let report = ProjectReport {
-        schema_version: 1,
+        schema_version: 2,
+        framework: opts.framework,
         capture: capture_dir.display().to_string(),
         viewport_policy: opts
             .viewport
@@ -673,6 +683,8 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         ui_primitives: ui.into_iter().collect(),
         files: files.len(),
         verify,
+        start,
+        rendered_html,
         gaps,
     };
     put(
@@ -803,6 +815,11 @@ fn markdown(r: &ProjectReport) -> String {
         r.routes.len(),
         r.skipped_routes.len(),
         r.files
+    );
+    let _ = writeln!(
+        o,
+        "- framework: {}; start: `{}`; rendered HTML: `{}`",
+        r.framework, r.start, r.rendered_html
     );
     let _ = writeln!(
         o,
