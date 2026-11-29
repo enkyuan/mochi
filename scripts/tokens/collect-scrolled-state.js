@@ -370,4 +370,13 @@ function traceEntries(r, near = 160) {
   return { entries, owners };
 }
 
-if (typeof module !== 'undefined') module.exports = { summarize, elementPaths, visibleAtEnd, collectScrolledState, traceRecorder, traceEntries, restValue };
+// Pure: the budget of one leg of the ramp over `distance` px (collect-scrolled-state.mjs): twice
+// the wheel steps the distance needs, plus 60, and a time cap of 4 s per budgeted step unless
+// `legMs` is given (only a guard against a page that stops answering, not a pace). Derived from
+// the distance, not fixed, so a long page is not cut short.
+function legBudget(distance, wheel, legMs = null) {
+  const steps = Math.ceil(distance / wheel) * 2 + 60;
+  return { steps, ms: legMs ?? steps * 4000 };
+}
+
+if (typeof module !== 'undefined') module.exports = { summarize, elementPaths, visibleAtEnd, collectScrolledState, traceRecorder, traceEntries, restValue, legBudget };

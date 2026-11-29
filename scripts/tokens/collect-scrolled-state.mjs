@@ -25,9 +25,10 @@
 // than twice the wheel steps the distance needs (plus 60), it stops moving for 60 steps (a smooth
 // scroller that ignores the wheel), it runs past its time cap (--leg-ms, else 4 s per step of
 // that step budget: only a guard against a page that stops answering, not a pace; a large page
-// took 1.5 to 3 s per step on a loaded machine), or the page grew while it settled at the bottom;
-// or when the file would be over 8 MiB. The script then exits 1 and names what was refused; the
-// budget is re-derived from scrollHeight at each step, so a page that grows on the way gets more.
+// took 1.5 to 3 s per step on a loaded machine; `legBudget` in collect-scrolled-state.js), or the
+// page grew while it settled at the bottom; or when the file would be over 8 MiB. The script
+// then exits 1 and names what was refused; the budget is re-derived from scrollHeight at each
+// step, so a page that grows on the way gets more.
 //
 // The page is scrolled with real wheel events in small steps (smooth scrollers and scroll-driven
 // reveal scripts ignore programmatic `scrollTo` jumps, and a background or hidden browser tab
@@ -44,7 +45,7 @@ import { environment, guardOrigins, launch, loadPlaywright, scrollTo } from '../
 
 const here = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
-const { summarize, traceEntries } = require('./collect-scrolled-state.js');
+const { legBudget, summarize, traceEntries } = require('./collect-scrolled-state.js');
 const COLLECTOR = readFileSync(join(here, 'collect-scrolled-state.js'), 'utf8');
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
@@ -69,6 +70,15 @@ const budget = {
   maxLegPx: Number(argValue('--max-leg-px', '250000')),
   legMs: argValue('--leg-ms', '') ? Number(argValue('--leg-ms', '')) : null,
 };
+// A NaN, zero or negative wheel step, frame, distance cap or time cap would turn the step budget
+// or the time cap off (or scroll the wrong way); the load and settle waits may be 0.
+for (const [key, flag, zero] of [['wheel', '--wheel'], ['frameMs', '--frame-ms'], ['loadMs', '--load-ms', true], ['settleMs', '--settle-ms', true], ['maxLegPx', '--max-leg-px'], ['legMs', '--leg-ms']]) {
+  const v = budget[key];
+  if (v !== null && !(Number.isFinite(v) && (v > 0 || (zero && v === 0)))) {
+    console.error(`collect-scrolled-state: ${flag} must be a ${zero ? 'non-negative' : 'positive'} number, not ${argValue(flag, '')}`);
+    process.exit(2);
+  }
+}
 
 const properties = ['opacity', 'visibility', 'display', 'transform', 'translate', 'scale', 'rotate', 'clip-path'];
 
@@ -100,9 +110,8 @@ async function ramp(page, dir, leg) {
     const distance = Math.max(0, h - vh);
     if (distance > budget.maxLegPx) return { leg, steps, ms: Date.now() - started, maxY, reached: false, reason: `scroll distance ${distance}px is over the ${budget.maxLegPx}px cap` };
     if (dir > 0 ? y + vh >= h - 2 : y <= 1) return { leg, steps, ms: Date.now() - started, maxY, reached: true };
-    const stepBudget = Math.ceil(distance / budget.wheel) * 2 + 60;
-    const capMs = budget.legMs ?? stepBudget * 4000;
-    if (steps >= stepBudget) return { leg, steps, ms: Date.now() - started, maxY, reached: false, reason: `${steps} wheel steps did not reach the ${dir > 0 ? 'bottom' : 'top'} (budget ${stepBudget} for ${distance}px)` };
+    const { steps: stepBudget, ms: capMs } = legBudget(distance, budget.wheel, budget.legMs);
+    if (steps >= stepBudget) return { leg, steps, ms: Date.now() - started, maxY, reached: false, reason: `${steps} wheel steps did not reach the ${dir > 0 ? 'bottom' : 'top'} (budget ${stepBudget} steps and ${capMs} ms for ${distance}px)` };
     if (Date.now() - started > capMs) return { leg, steps, ms: Date.now() - started, maxY, reached: false, reason: `the ${leg} leg ran past its ${capMs} ms cap at scrollY ${y}` };
     await page.mouse.wheel(0, dir * budget.wheel);
     await page.waitForTimeout(budget.frameMs);

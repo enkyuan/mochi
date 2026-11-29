@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { elementPaths, restValue, summarize, traceEntries, visibleAtEnd } from './collect-scrolled-state.js';
+import { elementPaths, legBudget, restValue, summarize, traceEntries, visibleAtEnd } from './collect-scrolled-state.js';
 import { classifyHiddenText } from './measure-text-visibility.mjs';
 
 // The parts of a DOM element `elementPaths` reads, spelled as a browser spells them: an HTML
@@ -185,6 +185,12 @@ describe('trace entries', () => {
   });
 });
 
+test('a leg\'s budget is derived from its distance: twice the wheel steps it needs plus 60, and 4 s per budgeted step unless --leg-ms', () => {
+  expect(legBudget(400, 80)).toEqual({ steps: 70, ms: 280000 });
+  expect(legBudget(10000, 80)).toEqual({ steps: 310, ms: 1240000 });
+  expect(legBudget(401, 80, 1)).toEqual({ steps: 72, ms: 1 });
+});
+
 // A capture snapshot (compact styles) whose body holds one hidden text element per class, and a
 // second viewport of the same page where only `duplicate` is visible.
 const snapshot = (visible = []) => {
@@ -236,6 +242,11 @@ test('capture mode refuses a missing or non-loopback replay origin before it sta
     // mochi serve speaks plain http; check-evidence refuses any other scheme for a replay file.
     const tls = run('--origin', 'https://127.0.0.1:47000');
     expect([tls.exitCode, tls.stderr.toString()]).toEqual([2, 'collect-scrolled-state: a replay origin must be loopback (mochi serve), not https://127.0.0.1:47000\n']);
+    // A NaN or non-positive step or cap would turn the step budget or the time cap off.
+    for (const [flag, value, what] of [['--wheel', 'x', 'positive'], ['--wheel', '-80', 'positive'], ['--frame-ms', '0', 'positive'], ['--leg-ms', 'NaN', 'positive'], ['--max-leg-px', 'Infinity', 'positive'], ['--settle-ms', '-1', 'non-negative']]) {
+      const bad = run('--origin', 'live', flag, value);
+      expect([bad.exitCode, bad.stderr.toString()]).toEqual([2, `collect-scrolled-state: ${flag} must be a ${what} number, not ${value}\n`]);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -406,7 +417,7 @@ describe('collector on the scroll fixture pages', () => {
     for (const run of [runs.live, runs.replay]) {
       expect(run.code).toBe(1);
       expect(run.stderr).toContain('page-stall.json: refused, nothing written (down: the page stopped scrolling at scrollY 0 for 60 wheel steps');
-      expect(run.stderr).toMatch(/page-creep\.json: refused, nothing written \(down: 70 wheel steps did not reach the bottom \(budget 70 for 400px\)/);
+      expect(run.stderr).toMatch(/page-creep\.json: refused, nothing written \(down: 70 wheel steps did not reach the bottom \(budget 70 steps and 280000 ms for 400px\)/);
     }
     for (const name of ['page-stall.json', 'page-creep.json']) for (const replay of [false, true]) expect(existsSync(scrolledFile(name, replay))).toBe(false);
   });
