@@ -11,7 +11,7 @@ import type { Descriptor, Gap, Inventory, StateSpec, Step } from './state';
 
 interface Node { parent: number; kind: string; tag?: string; value?: string; attributes?: { name: string; value: string }[]; bounds?: { x: number; y: number; width: number; height: number }; style?: number }
 /** styles: the capture's resolved computed styles, maps of [property, value] indices into strings. */
-interface PageEvidence { viewport: { width: number; height: number }; nodes: Node[]; styles?: { strings: string[]; maps: [number, number][][] } }
+interface PageEvidence { viewport: { width: number; height: number }; nodes: Node[]; styles?: { strings: string[]; maps: [number, number][][] }; surfaces?: Record<string, { kind: string; mode: string; children: number[] }> }
 /** Action timeout of a pointer step whose target the capture shows hidden below the first viewport (revealed by scrolling). */
 export const REVEAL_TIMEOUT_MS = 20000;
 
@@ -22,29 +22,41 @@ const routeSlug = (r: string) => (r === '/' ? 'home' : slug(r));
 
 const IMPLICIT = IMPLICIT_ROLE; // the collector's table, so descriptors resolve to the same role at run time
 
-function descriptors(page: PageEvidence) {
+export function descriptors(page: PageEvidence) {
+  // The capture writes shadow-root and frame content inline after the host's light children (src/source_capture.js), with
+  // the host as parent; `surfaces[host].children` lists those first nodes. The runtime find() searches the document and open
+  // shadow roots only, and an element's text and label ids stay inside its own tree, so each node's tree is tracked.
+  const entry = new Map<number, string>(); // first node of a scoped tree -> 'open' (open shadow root) or 'hidden' (closed root, frame)
+  for (const [host, s] of Object.entries(page.surfaces ?? {})) if (s.kind === 'shadow' || s.kind === 'frame') for (const c of s.children) entry.set(c, s.kind === 'shadow' && s.mode === 'open' ? 'open' : 'hidden');
+  const tree: string[] = [], unlocatable: boolean[] = []; // nodes precede their descendants in the capture
+  page.nodes.forEach((n, i) => {
+    const p = typeof n.parent === 'number' && n.parent >= 0 ? n.parent : -1;
+    tree[i] = entry.has(i) ? `${p}` : p >= 0 ? tree[p] : 'doc';
+    unlocatable[i] = entry.get(i) === 'hidden' || (p >= 0 && unlocatable[p]);
+  });
   const kids = new Map<number, number[]>();
-  page.nodes.forEach((n, i) => { if (n.parent >= 0) (kids.get(n.parent) ?? kids.set(n.parent, []).get(n.parent)!).push(i); });
+  page.nodes.forEach((n, i) => { if (n.parent >= 0 && !entry.has(i)) (kids.get(n.parent) ?? kids.set(n.parent, []).get(n.parent)!).push(i); });
   const textOf = (i: number): string => {
     const n = page.nodes[i];
     if (n.kind === 'text') return n.value ?? '';
     return (kids.get(i) ?? []).map(textOf).join(''); // textContent semantics: no separator is invented
   };
   const byId = new Map<string, number>();
-  page.nodes.forEach((n, i) => { const id = attr(n, 'id'); if (id && !byId.has(id)) byId.set(id, i); });
+  page.nodes.forEach((n, i) => { const id = attr(n, 'id'); if (id && !byId.has(`${tree[i]}|${id}`)) byId.set(`${tree[i]}|${id}`, i); });
   const nameOf = (n: Node, i: number): string => {
     const al = attr(n, 'aria-label'); if (al) return norm(al);
     const lb = attr(n, 'aria-labelledby');
-    if (lb) { const t = lb.split(/\s+/).map(id => byId.get(id)).filter((x): x is number => x !== undefined).map(x => norm(textOf(x))).join(' '); if (t) return t; }
+    if (lb) { const t = lb.split(/\s+/).map(id => byId.get(`${tree[i]}|${id}`)).filter((x): x is number => x !== undefined).map(x => norm(textOf(x))).join(' '); if (t) return t; }
     const alt = attr(n, 'alt'); if (alt) return norm(alt);
     const title = attr(n, 'title'); if (title) return norm(title);
     return norm(textOf(i)).slice(0, 120);
   };
-  // nth counts every element of the same tag, role and name in document order, exactly as the runtime find() does
+  // nth counts every element of the same tag, role and name in capture order among the nodes find() can see, exactly as the
+  // runtime find() does (collect.js walks the document and open shadow roots in that order)
   const seen = new Map<string, number>();
   const nthOf = new Map<number, number>();
   page.nodes.forEach((n, i) => {
-    if (n.kind !== 'element' || !n.tag) return;
+    if (n.kind !== 'element' || !n.tag || unlocatable[i]) return;
     const key = `${n.tag}|${attr(n, 'role') || IMPLICIT[n.tag] || ''}|${nameOf(n, i)}`;
     const k = seen.get(key) ?? 0; seen.set(key, k + 1); nthOf.set(i, k);
   });
@@ -56,6 +68,7 @@ function descriptors(page: PageEvidence) {
   const css = (n: Node, p: string) => { const k = props.get(p); const v = n.style === undefined || k === undefined ? undefined : S!.maps[n.style]?.find(([a]) => a === k)?.[1]; return v === undefined ? undefined : S!.strings[v]; };
   const reach = (i: number): { blocked?: string; revealed?: boolean } => {
     const self = page.nodes[i], b = self.bounds;
+    if (unlocatable[i]) return { blocked: 'not locatable' }; // in a closed shadow root or a frame: find() cannot name it
     const chain: Node[] = [];
     for (let j: number | null = i; typeof j === 'number' && j >= 0 && chain.length < 512; j = page.nodes[j].parent) chain.push(page.nodes[j]); // the root's parent is -1 or null
     if (chain.some(n => attr(n, 'inert') !== undefined)) return { blocked: 'inert' };
@@ -72,7 +85,7 @@ function descriptors(page: PageEvidence) {
     if (!interactive) return;
     const full = norm(textOf(i));
     const name = nameOf(n, i);
-    const nth = nthOf.get(i) ?? 0;
+    const nth = nthOf.get(i) ?? -1; // -1: not locatable, so find() returns null
     const kind = n.tag === 'summary' ? 'disclosure' : role === 'tab' ? 'tab' : attr(n, 'aria-haspopup') && attr(n, 'aria-haspopup') !== 'false' ? 'popup-trigger' : attr(n, 'aria-expanded') !== undefined ? 'disclosure' : n.tag === 'a' ? 'link' : role === 'dialog' || role === 'tablist' ? role : n.tag;
     out.push({ kind, descriptor: { tag: n.tag, role, name, text: full.slice(0, 80), nth }, expanded: attr(n, 'aria-expanded'), haspopup: attr(n, 'aria-haspopup'), controls: attr(n, 'aria-controls'), bounds: n.bounds, idx: i, ...reach(i) });
   });
@@ -227,7 +240,7 @@ export function buildInventory(captureDir: string, opts: InventoryOptions = {}):
         const label = slug(c.descriptor.name || c.descriptor.text || c.kind) + (c.descriptor.nth ? '-' + c.descriptor.nth : '');
         const scheduled = c.kind === 'tab' || c.kind === 'disclosure' || c.kind === 'popup-trigger';
         const hoverable = vpName === 'desktop' && (c.kind === 'link' || c.kind === 'button') && c.bounds && c.bounds.width > 0 && c.bounds.y < 4000;
-        // a control that only another step can make actionable is not a one-step state: listed as a gap, not scheduled to fail
+        // a control no single pointer step can act on is not a one-step state: listed as a gap, not scheduled to fail
         if (c.blocked && (scheduled || hoverable)) (blocked.get(c.blocked) ?? blocked.set(c.blocked, []).get(c.blocked)!).push((scheduled ? '' : 'hover ') + label);
         else if (c.kind === 'tab') add({ name: `${base}.tab.${label}`, route, viewport: size, reducedMotion: false, phase: 'interaction', steps: [click(c)], tags: ['tab', 'interaction', vpName] });
         else if (c.kind === 'disclosure' || c.kind === 'popup-trigger') {
@@ -243,7 +256,7 @@ export function buildInventory(captureDir: string, opts: InventoryOptions = {}):
         }
         if (c.kind === 'dialog' || c.descriptor.tag === 'dialog') gaps.push({ id: `dialog:${route}:${vpName}`, area: 'dialog', detail: `${route}: role=dialog present in captured DOM at ${vp} (${c.descriptor.name || 'unnamed'}); its opening trigger is not statically derivable, so modal/inert/scroll-lock is only checked when a popup-trigger state opens it` });
       }
-      if (blocked.size) gaps.push({ id: `needs-prior-step:${route}:${vpName}`, area: 'interaction', detail: `${route}: controls the capture at ${vp} shows unreachable by one pointer step get no state (another step must open or reveal them first): ${[...blocked].map(([why, ls]) => `${why}×${ls.length} (${ls.slice(0, 6).join(', ')}${ls.length > 6 ? ', …' : ''})`).join('; ')}` });
+      if (blocked.size) gaps.push({ id: `one-step-unreachable:${route}:${vpName}`, area: 'interaction', detail: `${route}: controls no single pointer step can act on in the capture at ${vp} get no state. Inert, no box or off page: a prior step may open or reveal them, or nothing renders them in the closed-world copy (a capture gap); the capture does not tell which. Not locatable: inside a closed shadow root or a frame, which find() does not search. ${[...blocked].map(([why, ls]) => `${why}×${ls.length} (${ls.slice(0, 6).join(', ')}${ls.length > 6 ? ', …' : ''})`).join('; ')}` });
       const unscripted = new Map<string, number>();
       for (const c of d) if (c.kind !== 'disclosure' && c.kind !== 'popup-trigger' && c.descriptor.role && !['link', 'button', 'dialog', 'tab', 'tablist'].includes(c.descriptor.role)) unscripted.set(c.descriptor.role, (unscripted.get(c.descriptor.role) ?? 0) + 1);
       if (unscripted.size) gaps.push({ id: `unscripted-roles:${route}:${vpName}`, area: 'interaction', detail: `${route}: controls with roles ${[...unscripted].map(([r, n]) => `${r}×${n}`).join(', ')} at ${vp} are listed but no state activates them` });

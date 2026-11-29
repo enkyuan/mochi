@@ -70,10 +70,14 @@
   const DATA_RE = /^data-(base-ui|slot|state|open|closed|popup|checked|unchecked|selected|active|inactive|orientation|disabled|starting|ending|side|align|anchor|pressed|highlighted|expanded|panel|trigger|index|value|mochi|type|variant|size)/;
   // One predicate and one candidate list for describe() and find(): same tag, same role, same accessible name.
   // The nth match is returned only if it exists; a descriptor never resolves to a different element.
-  // Candidates are the document's elements in tree order, then those of open shadow roots (hosts in that order, nested
-  // ones after): light-DOM nth values do not depend on shadow content.
+  // Candidates are in the capture's node order (src/source_capture.js), so the nth the inventory counts over a capture is the
+  // nth find() resolves: an element, then its light children depth first, then its open shadow root's children depth first.
   const sameKind = (n, d) => n.tagName.toLowerCase() === d.tag && roleOf(n) === d.role && nameOf(n) === d.name;
-  const kindOf = d => { const all = [...document.querySelectorAll('*')]; for (let i = 0; i < all.length; i++) if (all[i].shadowRoot) all.push(...all[i].shadowRoot.querySelectorAll('*')); return all.filter(n => sameKind(n, d)); };
+  const kindOf = d => {
+    const out = [], stack = document.documentElement ? [document.documentElement] : [];
+    while (stack.length) { const n = stack.pop(); if (sameKind(n, d)) out.push(n); const k = n.shadowRoot ? [...n.children, ...n.shadowRoot.children] : n.children; for (let i = k.length - 1; i >= 0; i--) stack.push(k[i]); }
+    return out;
+  };
   const describe = e => {
     if (!e || e.nodeType !== 1) return null;
     const d = { tag: e.tagName.toLowerCase(), role: roleOf(e), name: nameOf(e), text: norm(textOfNode(e)).slice(0, 80), path: pathOf(e) };

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { canonStyle, diffCollections, type Collection, type El } from '../src/parity/diff';
 import { gateDifferences, gateStates } from '../src/parity/facts';
 import { withActionability } from '../src/parity/driver';
-import { buildInventory, REVEAL_TIMEOUT_MS } from '../src/parity/inventory';
+import { buildInventory, descriptors, REVEAL_TIMEOUT_MS } from '../src/parity/inventory';
 import { MUTATIONS } from '../src/parity/mutations';
 import { diffRuns, statusOf } from '../src/parity/pair';
 import { selectStates } from '../src/parity/run';
@@ -279,16 +279,23 @@ describe('gate facts differ exactly when the TS report has a major item', () => 
 });
 
 describe('step errors name the actionability check that failed', () => {
-  // call-log shapes copied from the corpus diagnosis (playwright-core 1.65.1, ANSI dim codes included)
+  // call-log shapes of playwright-core 1.65.1 (ANSI dim codes included), with synthetic element descriptions
   const log = (...lines: string[]) => ['click: Timeout 5000ms exceeded.', 'Call log:', '\x1b[2m  - attempting click action\x1b[22m', ...lines.map(l => `\x1b[2m      - ${l}\x1b[22m`)].join('\n');
   test('inert, not visible, outside the viewport, intercepted, and a plain error', () => {
     expect(withActionability(log('element is visible, enabled and stable', 'element is inert'))).toBe('click: Timeout 5000ms exceeded. [element is inert]');
     expect(withActionability(log('element is not visible'))).toBe('click: Timeout 5000ms exceeded. [element is not visible]');
     expect(withActionability(log('scrolling into view if needed', 'done scrolling', 'element is outside of the viewport'))).toBe('click: Timeout 5000ms exceeded. [element is outside of the viewport]');
-    expect(withActionability(log('<scroll-object class="relative w-full in-view">…</scroll-object> from <main id="main-content">…</main> subtree intercepts pointer events'))).toBe('click: Timeout 5000ms exceeded. [<scroll-object> from <main> subtree intercepts pointer events]');
+    expect(withActionability(log('<x-obj class="a b">…</x-obj> from <main id="m">…</main> subtree intercepts pointer events'))).toBe('click: Timeout 5000ms exceeded. [<x-obj> from <main> subtree intercepts pointer events]');
     expect(withActionability(log('<div style="position:fixed"></div> intercepts pointer events'))).toBe('click: Timeout 5000ms exceeded. [<div> intercepts pointer events]');
-    expect(withActionability(log('<div class="h-screen absolute">↵    </div> from <main id="m">…</main> subtree intercepts pointer events'))).toBe('click: Timeout 5000ms exceeded. [<div> from <main> subtree intercepts pointer events]');
+    expect(withActionability(log('<div class="a b">↵    </div> from <main id="m">…</main> subtree intercepts pointer events'))).toBe('click: Timeout 5000ms exceeded. [<div> from <main> subtree intercepts pointer events]');
     expect(withActionability('ref: target not found: button "Menu" #0')).toBe('ref: target not found: button "Menu" #0');
+  });
+  test('an action that stalls with no failed check names the call-log line it stalled at', () => {
+    const hover = (...lines: string[]) => log(...lines).replace('click: Timeout 5000ms', 'hover: Timeout 5000ms').replace('attempting click', 'attempting hover');
+    expect(withActionability(hover('waiting for element to be visible and stable'))).toBe('hover: Timeout 5000ms exceeded. [stalled: waiting for element to be visible and stable]');
+    expect(withActionability(hover('waiting for element to be visible and stable', 'element is visible and stable', 'scrolling into view if needed', 'done scrolling', 'performing hover action'))).toBe('hover: Timeout 5000ms exceeded. [stalled: performing hover action]');
+    // a failed check still wins over later progress lines
+    expect(withActionability(log('element is not stable', 'retrying click action', 'waiting 20ms'))).toBe('click: Timeout 5000ms exceeded. [element is not stable]');
   });
 });
 
@@ -326,13 +333,17 @@ describe('collector locating helpers (happy-dom)', () => {
   // Property tests over generated DOMs: duplicate tags, roles and names, aria-label / aria-labelledby / title / alt names,
   // nested and sibling open shadow roots (with ids and labels of their own), script and style text inside controls.
   type Api = { find(d: object): Element | null; describe(e: Element): { tag: string; role: string; name: string; nth: number } | null };
-  const generated = (seed: number, src = collector) => {
+  // closed: half of the shadow roots are closed, registered where the capture's attachShadow hook would put them
+  const generated = (seed: number, src = collector, closed = false) => {
     let s = seed >>> 0;
     const rnd = () => { s = (s + 0x6d2b79f5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
     const pick = <T,>(xs: T[]) => xs[Math.floor(rnd() * xs.length)];
     const w = new Window({ url: 'http://x.test/' });
     const doc = w.document as unknown as Document;
-    Object.assign(doc, { fonts: Object.assign([], { ready: Promise.resolve() }), getAnimations: () => [], images: [] });
+    Object.assign(doc, { fonts: Object.assign([], { ready: Promise.resolve(), status: 'loaded' }), getAnimations: () => [], images: [] });
+    const closedRoots = new Map<Element, ShadowRoot>();
+    Object.assign(w, { __mochiShadowRoots: closedRoots });
+    const attach = (e: Element) => { const mode = closed && rnd() < 0.5 ? 'closed' : 'open'; const r = e.attachShadow({ mode }); if (mode === 'closed') closedRoots.set(e, r); return r; };
     let ids = 0;
     const grow = (parent: Element | ShadowRoot, depth: number) => {
       const n = 1 + Math.floor(rnd() * 4);
@@ -348,14 +359,14 @@ describe('collector locating helpers (happy-dom)', () => {
         if (rnd() < 0.1) { const sc = doc.createElement(pick(['script', 'style'])); sc.textContent = 'x'; e.append(sc); }
         parent.appendChild(e);
         if (depth < 3 && rnd() < 0.5) grow(e, depth + 1);
-        if (depth < 3 && rnd() < 0.15 && ['div', 'span', 'section', 'nav'].includes(e.tagName.toLowerCase())) grow(e.attachShadow({ mode: 'open' }), depth + 1);
+        if (depth < 3 && rnd() < 0.15 && ['div', 'span', 'section', 'nav'].includes(e.tagName.toLowerCase())) grow(attach(e), depth + 1);
       }
     };
     grow(doc.body, 0);
     const api = (w as unknown as { eval(s: string): Api }).eval(src);
     const all: Element[] = [...doc.querySelectorAll('*')];
     for (let i = 0; i < all.length; i++) if (all[i].shadowRoot) all.push(...all[i].shadowRoot!.querySelectorAll('*'));
-    return { api, all, rnd };
+    return { api, all, rnd, w };
   };
   const roundTripFailures = (seeds: number, src = collector) => {
     const bad: string[] = [];
@@ -395,6 +406,46 @@ describe('collector locating helpers (happy-dom)', () => {
     expect(falsePositives(60, fallback).length).toBeGreaterThan(0);
     expect(roundTripFailures(60, lightOnly).length).toBeGreaterThan(0);
   }, 60000);
+
+  // The inventory names a control by a descriptor computed over the capture (src/source_capture.js), whose node order is the
+  // element, its light children, then its shadow roots' children (closed ones too). The real capture script runs here; happy-dom
+  // lacks iterable computed styles and requestAnimationFrame, so those two are stubbed (the traversal order does not read them).
+  const sourceCapture = readFileSync(join(import.meta.dir, '../../src/source_capture.js'), 'utf8').trim().replace(/;\s*$/, '');
+  const captureOf = async (w: Window) => {
+    const g = w as unknown as Record<string, unknown> & { eval(s: string): (l: object) => Promise<string> };
+    const gcs = g.getComputedStyle, raf = g.requestAnimationFrame;
+    Object.assign(g, { getComputedStyle: () => Object.assign([], { getPropertyValue: () => '', content: 'none' }), requestAnimationFrame: (f: () => void) => setTimeout(f, 0) });
+    try { return { page: JSON.parse(await g.eval(sourceCapture)({ bytes: 64_000_000, value_bytes: 1_000_000, nodes: 200_000, depth: 1024, styles: 10_000, rules: 100_000 })), nodes: g.__mochiCapturedNodes as Element[] }; }
+    finally { Object.assign(g, { getComputedStyle: gcs, requestAnimationFrame: raf }); }
+  };
+  const inventoryMisses = async (seeds: number, src = collector) => {
+    const bad: string[] = []; let checked = 0, hidden = 0;
+    for (let seed = 1; seed <= seeds; seed++) {
+      const { api, w } = generated(seed, src, true);
+      const { page, nodes } = await captureOf(w);
+      for (const c of descriptors(page)) {
+        const r = api.find(c.descriptor);
+        if (c.blocked === 'not locatable') hidden++; else checked++;
+        const want = c.blocked === 'not locatable' ? null : nodes[c.idx]; // find() cannot see closed roots: it must say so, not pick another element
+        if (r !== want) bad.push(`seed ${seed}: ${JSON.stringify(c.descriptor)} -> ${r ? JSON.stringify(api.describe(r)) : 'null'}`);
+      }
+    }
+    return { bad, checked, hidden };
+  };
+  test('property: find(inventory descriptor) is the element the capture recorded, over 150 generated DOMs with open and closed shadow roots', async () => {
+    const { bad, checked, hidden } = await inventoryMisses(150);
+    expect(bad).toEqual([]);
+    expect(checked).toBeGreaterThan(500);
+    expect(hidden).toBeGreaterThan(10);
+  }, 60000);
+  test('the capture-order property catches a find() that orders light DOM before shadow content, and the light-DOM-only find()', async () => {
+    const lightFirst = collector.replace("const k = n.shadowRoot ? [...n.children, ...n.shadowRoot.children] : n.children;", 'const k = n.children;').replace('    return out;\n  };', "    const all = [...document.querySelectorAll('*')]; for (let i = 0; i < all.length; i++) if (all[i].shadowRoot) all.push(...all[i].shadowRoot.querySelectorAll('*')); return all.filter(n => sameKind(n, d));\n  };");
+    const lightOnly = collector.replace('return kindOf(d)[d.nth] || null;', "return [...document.querySelectorAll(d.tag)].filter(n => sameKind(n, d))[d.nth] || null;");
+    expect(lightFirst).not.toBe(collector);
+    expect(lightOnly).not.toBe(collector);
+    expect((await inventoryMisses(150, lightFirst)).bad.length).toBeGreaterThan(0);
+    expect((await inventoryMisses(150, lightOnly)).bad.length).toBeGreaterThan(0);
+  }, 60000);
   test('regression: a control inside an open shadow root is described and found; its aria-labelledby resolves in that root', () => {
     const w = new Window({ url: 'http://x.test/' }), doc = w.document as unknown as Document;
     doc.body.innerHTML = '<button>Menu</button><div id="host"></div>';
@@ -405,9 +456,31 @@ describe('collector locating helpers (happy-dom)', () => {
     const d = api.describe(inner)!;
     expect(d).toMatchObject({ tag: 'button', role: 'button', name: 'Open navigation', nth: 0 });
     expect(api.find(d)).toBe(inner);
-    // light-DOM nth values are unchanged by shadow content: the light button stays #0, the shadow "Menu" button is #1
+    // capture order: the light button comes before the host, so it is #0 and the shadow "Menu" button #1
     expect(api.describe(doc.querySelector('button')!)!.nth).toBe(0);
     expect(api.describe(root.querySelectorAll('button')[1])!.nth).toBe(1);
+  });
+  test('regression: a shadow host before a light control of the same kind (capture order), and a closed root, resolve to the elements the inventory names', async () => {
+    const w = new Window({ url: 'http://x.test/' }), doc = w.document as unknown as Document;
+    Object.assign(doc, { fonts: Object.assign([], { ready: Promise.resolve(), status: 'loaded' }), getAnimations: () => [], images: [] });
+    doc.body.innerHTML = '<div id="closed"></div><div id="open"></div><button id="light" aria-expanded="false">Menu</button>';
+    const closedRoot = doc.getElementById('closed')!.attachShadow({ mode: 'closed' });
+    closedRoot.innerHTML = '<button aria-expanded="false">Menu</button>';
+    Object.assign(w, { __mochiShadowRoots: new Map([[doc.getElementById('closed')!, closedRoot]]) });
+    doc.getElementById('open')!.attachShadow({ mode: 'open' }).innerHTML = '<button id="shadow" aria-expanded="false">Menu</button>';
+    const api = (w as unknown as { eval(s: string): Api }).eval(collector);
+    const { page } = await captureOf(w);
+    for (const [i, n] of (page.nodes as { kind: string; bounds?: object }[]).entries()) if (n.kind === 'element') n.bounds = { x: 10, y: 10 + 30 * i, width: 80, height: 20 }; // happy-dom has no layout
+    const dir = mkdtempSync(join(tmpdir(), 'parity-shadow-'));
+    mkdirSync(join(dir, 'site'), { recursive: true }); mkdirSync(join(dir, 'reconstruction/pages'), { recursive: true });
+    for (const v of ['1440x900', '375x812']) writeFileSync(join(dir, `reconstruction/pages/page-00000-${v}.json`), JSON.stringify({ ...page, viewport: { width: +v.split('x')[0], height: +v.split('x')[1] } }));
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ external_hosts: [], pages: [{ final_url: 'https://site.test/', title: 'T', source_evidence: ['reconstruction/pages/page-00000-1440x900.json', 'reconstruction/pages/page-00000-375x812.json'] }] }));
+    const inv = buildInventory(dir);
+    const target = (name: string) => (inv.states.find(s => s.name === name)?.steps[0] as { target: object } | undefined)?.target;
+    expect(api.find(target('home.desktop1440.menu.menu.open')!)?.id).toBe('shadow');
+    expect(api.find(target('home.desktop1440.menu.menu-1.open')!)?.id).toBe('light');
+    expect(inv.states.filter(s => s.name.startsWith('home.desktop1440.menu.')).length).toBe(6); // the closed-root control gets no state
+    expect(inv.gaps.find(g => g.id === 'one-step-unreachable:/:desktop')?.detail).toContain('not locatable×1');
   });
 });
 
@@ -443,7 +516,7 @@ describe('inventory: review regressions', () => {
     expect(ids).toContain('unscripted-roles:/');
     expect(inv.gaps.map(g => g.id)).toContain('mobile-emulation');
   });
-  test('regression: controls the capture shows inert, boxless or off-page get a needs-prior-step gap, not a state that must fail', () => {
+  test('regression: controls the capture shows inert, boxless or off-page get a one-step-unreachable gap, not a state that must fail', () => {
     // style maps index into strings: 0 visible defaults, 1 display:none, 2 visibility:hidden + pointer-events:none, 3 pointer-events:none
     const styles = { strings: ['display', 'block', 'none', 'visibility', 'visible', 'hidden', 'opacity', '1', 'pointer-events', 'auto'], maps: [[[0, 1], [3, 4], [6, 7], [8, 9]], [[0, 2], [3, 4], [6, 7], [8, 9]], [[0, 1], [3, 5], [6, 7], [8, 2]], [[0, 1], [3, 4], [6, 7], [8, 2]]] };
     const box = (x: number, y: number, w = 80, h = 20) => ({ x, y, width: w, height: h });
@@ -452,12 +525,20 @@ describe('inventory: review regressions', () => {
       { parent: 1, kind: 'element', tag: 'div', attributes: [{ name: 'inert', value: '' }], style: 0 }, ...ctl(2, 'Drawer', box(1500, 100)), // 2, 3
       { parent: 1, kind: 'element', tag: 'div', attributes: [], style: 1, bounds: box(0, 0, 0, 0) }, ...ctl(4, 'Boxless', box(0, 0, 0, 0)), // 4, 5
       { parent: 1, kind: 'element', tag: 'a', attributes: [{ name: 'href', value: '#main' }, { name: 'aria-label', value: 'Skip' }], bounds: box(-999, 0, 1, 1), style: 0 }, // 6
-      ...ctl(1, 'Revealed', box(100, 5000), 2), ...ctl(1, 'Visible', box(100, 10)), ...ctl(1, 'Unclickable', box(100, 40), 3)]; // 7, 8, 9
+      ...ctl(1, 'Revealed', box(100, 5000), 2), ...ctl(1, 'Visible', box(100, 10)), ...ctl(1, 'Unclickable', box(100, 40), 3), // 7, 8, 9
+      ...ctl(1, 'Thin', box(100, 60, 0, 0)), // 10: a zero-size box with no display:none (clipped or collapsed): one click may still reach it
+      ...ctl(1, 'Later', box(100, 2000), 2, [{ name: 'href', value: '/l' }]).map(n => ({ ...n, tag: 'a' })), // 11: a link hidden below the fold
+      ...ctl(1, 'Plain', box(100, 80), 0, [{ name: 'href', value: '/p' }]).map(n => ({ ...n, tag: 'a' }))]; // 12
     const inv = buildInventory(capture(nodes, '', styles));
     const names = inv.states.map(s => s.name).join(' ');
     for (const gone of ['drawer', 'boxless', 'hover.skip']) expect(names).not.toContain(gone);
-    const gap = inv.gaps.find(g => g.id === 'needs-prior-step:/:desktop')?.detail ?? '';
+    const gap = inv.gaps.find(g => g.id === 'one-step-unreachable:/:desktop')?.detail ?? '';
     for (const why of ['inert×1 (drawer)', 'no box×1 (boxless)', 'off page×1 (hover skip)']) expect(gap).toContain(why);
+    expect(gap).not.toMatch(/\bthin\b/);
+    expect(inv.states.filter(s => s.name.includes('.menu.thin.')).length).toBe(6); // open, escape, toggle-twice; both viewports
+    const hoverTimeout = (label: string) => inv.states.filter(s => s.name.endsWith(`.hover.${label}`)).map(s => (s.steps[0] as { timeoutMs?: number }).timeoutMs);
+    expect(hoverTimeout('later')).toEqual([REVEAL_TIMEOUT_MS]); // desktop only
+    expect(hoverTimeout('plain')).toEqual([undefined]);
     const timeouts = (label: string) => inv.states.filter(s => s.name.includes(`.menu.${label}.`)).flatMap(s => s.steps.filter(x => x.op === 'click').map(x => (x as { timeoutMs?: number }).timeoutMs));
     expect(timeouts('revealed')).toEqual(Array(4).fill(REVEAL_TIMEOUT_MS).concat(Array(4).fill(REVEAL_TIMEOUT_MS))); // open, escape, toggle-twice x2; both viewports
     expect(timeouts('visible')).toEqual(Array(8).fill(undefined));
