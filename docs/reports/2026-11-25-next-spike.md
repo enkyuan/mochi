@@ -4,7 +4,9 @@ A measurement record, not a design. Every answer below is a command and what it 
 machine; nothing is answered from memory. "Does not work" is recorded as an answer. No repo code
 changed; the hand-ports and probes live outside the repo and are deleted after the run.
 
-Planned for 2026-11-25; every command in this note was run on 2026-11-26.
+Planned for 2026-11-25. Sections (a) and (c) were run on 2026-11-26; the run was cut off there, and
+every other section, the two hand-ports and the re-checks marked as such were run on 2026-11-28 from
+a fresh scratch directory (the 2026-11-26 scratch files were gone).
 
 ## Environment
 
@@ -13,8 +15,8 @@ Planned for 2026-11-25; every command in this note was run on 2026-11-26.
 | mochi | `mochi 0.3.0`, debug build of `origin/feat/tanstack-exporter` (3fa794e) | `cargo build --locked --offline --bin mochi`, `mochi --version` |
 | Node | v24.20.0 | `node --version` |
 | Bun | 1.4.4 | `bun --version` |
-| OS | macOS 27.0.1, arm64 | `sw_vers`, `uname -m` |
-| Browser | Playwright's Chromium headless shell (version in the hand-port section) | launched by the error-collection script |
+| OS | macOS 27.0.1 (2026-11-26), 27.2.1 (2026-11-28), arm64 | `sw_vers -productVersion`, `uname -m` |
+| Browser | Chromium 158.0.8127.18, headless, driven by `playwright-core` 1.65.0 (an existing local install, not added to any project) | `browser.version()` in the error-collection script |
 
 The machine was shared with other agents during the run, so **every wall time below is noisy** and is
 given only to show order of magnitude.
@@ -59,6 +61,14 @@ The lock resolved on 2026-11-26 is byte-identical to the one an earlier attempt 
 succeeds and every build in this note compiles Tailwind through `postcss.config.mjs`
 (`export default { plugins: { '@tailwindcss/postcss': {} } }`). Inside the sandbox `bun install` only
 works with `BUN_INSTALL_CACHE_DIR` pointed at a writable directory.
+
+Re-check on 2026-11-28 with the hand-ports' `package.json` (the pins above plus the two runtime
+dependencies the assembled projects list besides TanStack, `style-to-object` 2.0.2 and `motion`
+14.10.1): the registry still reports the same latest versions except `postcss` 8.5.34. `bun install`
+exit 0, `64 packages installed`, 308-line `bun.lock` (sha256 prefix `f978b0566c450a15`, identical for
+both hand-ports); `rm -rf node_modules && bun install --frozen-lockfile` exit 0 for both. The two
+`postcss` copies are now 8.5.34 (hoisted) and 8.5.23 (under `next`). Still no explicit `postcss`
+needed.
 
 ## (c) Root files that `next typegen`, `next build` and `next dev` write
 
@@ -112,3 +122,122 @@ cannot be a stable generated artifact unless it is produced by one fixed command
 **Input to W4.** Files a generated Next project must expect to be written at its root: `next-env.d.ts`
 (typegen, build, dev), `tsconfig.tsbuildinfo` (tsc or build, with `incremental: true`), `AGENTS.md`
 (dev only), and `tsconfig.json` only if it is not already in the shape above.
+
+## Inputs: two assembled projects
+
+Both inputs were assembled on 2026-11-28 by the debug build above (`cargo build --config <vendor
+config> --locked --offline --bin mochi`, 26 s, from the seeded target directory).
+
+| Input | Command | Observed |
+|---|---|---|
+| Garden | `mochi semantic .mochi/try/garden --out in/garden --assemble` (translated styles, not `--captured-css`) | `Assembled 5 route(s), 58 files, 4 assets (21 not copied), 25 gap entries`, 54 s wall |
+| Fixture | `node gen-fixture.mjs fixture-capture tests/fixtures/fixture-font.woff2 tests/fixtures/source-reference.png`, then `mochi semantic fixture-capture --out in/fixture --assemble` | `Assembled 3 route(s), 38 files, 2 assets (3 not copied), 11 gap entries` |
+
+The fixture capture is synthetic and written by a 60-line script in the scratch directory: the snapshot
+schema of `tests/support/source_fixture.rs` (compact `styles.strings`/`styles.maps`, which the tokens
+pipeline requires; the list form `source_fixture.rs` writes makes the translation fail with `invalid
+type: map, expected a sequence`), a 200x200 viewport (the screenshot must match it), three routes
+`/docs`, `/docs/intro` and `/pricing` with **no `/`**, a different `body` class on `/docs/intro`, the
+repo's test font served at `/_next/static/media/fixture.a1b2c3d4.woff2` from an `@font-face` rule, a
+`.stage` rule with `transform: scale(0.970492)` and `--stage-scale: 0.970492`, an `<img>` whose `src` is
+`/_next/image?url=%2Fimages%2Fbox.png&w=640&q=75` (not in the mirror, so the assembler skips it), and a
+mirrored head with an icon, a canonical link and one JSON-LD script. The assembled Garden project
+carries 3 font files under `public/_next/static/media`, different `<body>` attributes on `/` and
+`/articles`, the `/articles` plus two `/articles/<slug>` routes, and 6- and 7-decimal values.
+
+## The hand-port
+
+Scripted (`port.mjs`, scratch directory) so each run starts from the same files, applied to each
+assembled TanStack project:
+
+- `src/pages/*` moved to `src/views/*` (a `src/pages` folder is the Pages Router in Next);
+  `src/components`, `src/lib`, `src/styles`, `public` copied unchanged.
+- One route group with its own root layout per captured route, `src/app/(<ns>)/layout.tsx`, because
+  every route carries its own `<html>`/`<body>` attributes. The layout imports `@/styles/app.css` and
+  spreads the route's captured attributes. The page is `src/app/(<ns>)/<segments>/page.tsx`.
+- The TanStack route file minus `createFileRoute` becomes `src/app/(<ns>)/route-data.ts` (the
+  `captured` document and the `head` object); a 12-line `src/lib/head.tsx` renders the head entries as
+  plain `<title>`, `<meta>`, `<link>` and `<script>` elements.
+- No view needed `'use client'`: the only client code is Base UI, whose files start with
+  `'use client'` (`head -2 node_modules/@base-ui/react/accordion/root/AccordionRoot.js`), and no view
+  calls a hook (`grep -rln "use[A-Z][A-Za-z]*(" src` lists only the TanStack `__root.tsx`).
+- `tsconfig.json` is the shape from (c); `postcss.config.mjs` as in (a); `next.config.ts` from (e).
+
+## Project-level bar: both hand-ports pass
+
+The TanStack build of the same assembled project is the reference (`bun install --frozen-lockfile`,
+`bun run check`, `bun run build`, `PORT=<p> bun .output/server/index.mjs`). Each route was loaded in
+headless Chromium (`errors.mjs`: `waitUntil: 'load'`, then 1.5 s), counting console errors and
+warnings, page errors and failed or >= 400 responses. Servers ran outside the sandbox (Chromium).
+
+| Step | Fixture, TanStack | Fixture, Next | Garden, TanStack | Garden, Next |
+|---|---|---|---|---|
+| frozen install | exit 0 | exit 0 | exit 0 | exit 0 |
+| typecheck (`bun run check`) | exit 0 | exit 0 (`next typegen && tsc --noEmit`) | exit 0 | exit 0 |
+| build | exit 0 | exit 0 (`NEXT build`, Turbopack, 9.8 s) | exit 0 | exit 0 (4.3 s) |
+| HTTP status per captured route | 200 x3 | 200 x3 | 200 x5 | 200 x5 |
+| console errors on captured routes | 1 per route (404 for the unmirrored `/_next/image` URL) | **0** | 0 | 0 |
+| page errors | 0 | 0 | 0 | 0 |
+| `/nope` | 404, 1 console error (the document's own 404) | 404, same 1 error | 404, 1 error | 404, 1 error |
+
+The Next fixture has fewer errors than its TanStack reference only because the probe in (e) maps the
+`/_next/image` URL to a stand-in file; without that rewrite both would show the same 404.
+
+## (e) `public/_next`, rewrites to a relocated folder
+
+| Command | Observed |
+|---|---|
+| `NEXT build` with the assembled `public/_next` in place (Garden) | exit 1 in 1.1 s: `Error: You can not have a '_next' folder inside of your public folder. This conflicts with the internal '/_next' route. https://nextjs.org/docs/messages/public-next-folder-conflict` |
+| `curl -sL https://nextjs.org/docs/messages/public-next-folder-conflict` | "Possible Ways to Fix It: Rename the `_next` folder in your public folder to something else or remove it." |
+| `node relocate.mjs <project>`: move `public/_next` to `public/captured-next`, write one `beforeFiles` rewrite per file, `{ source: '/_next/<rel>', destination: '/captured-next/<rel>' }` | Garden 3 rewrites, fixture 1, then `NEXT build` exit 0 for both |
+| `curl` each `/_next/static/media/<font>` from `next start`, `cmp` with the relocated file | 200, `font/woff2` or `font/ttf`, **byte-identical** for all 4 fonts |
+| one more rewrite: `{ source: '/_next/image', has: [{ type: 'query', key: 'url', value: '/images/box.png' }], destination: '/captured-next/image/box.png' }` (stand-in: `tests/fixtures/source-reference.png`) | `curl '/_next/image?url=%2Fimages%2Fbox.png&w=640&q=75'` 200 `image/png` 585 bytes, `cmp` identical: a `beforeFiles` rewrite with a `has` query condition takes precedence over Next's image optimizer for that URL |
+
+## (f) Two root-layout groups under one URL prefix
+
+Garden: `(articles)/articles/page.tsx` and `(articles-<slug>)/articles/<slug>/page.tsx` twice, each
+group with its own `layout.tsx` rendering `<html>`; fixture: `(docs)/docs` and
+`(docs-intro)/docs/intro`. `NEXT build` exit 0 for both and lists every route as static (`○`); each
+route returns 200 with its own `<body>` attributes. No top-level `src/app/layout.tsx` exists.
+
+## (g) A project with no `/` route
+
+Fixture (no `/` captured): `NEXT build` exit 0, the route table is `/_not-found`, `/docs`,
+`/docs/intro`, `/pricing`; `curl /` returns 404 with the same bytes as `curl /nope` (`cmp`).
+
+## (h) An unmatched URL with no shared root layout
+
+`curl -s -w '%{http_code}' /nope` on both hand-ports: **404**, 6879 bytes, Next's built-in page:
+`<html>` with no attributes (no `lang`), `<meta name="robots" content="noindex"/>`,
+`<title>404: This page could not be found.</title>`, an inline-styled `404` heading, and **no link to
+the project's stylesheet** (`grep -o '<link[^>]*stylesheet[^>]*>'` finds none). The captured sites'
+own 404 is not reproduced.
+
+## (i) `url("/_next/static/media/x.woff2")` in CSS
+
+The fixture's `at-rules.css` holds `src: url(/_next/static/media/fixture.a1b2c3d4.woff2)
+format("woff2")`. Built CSS, `grep -o "@font-face{[^}]*}"`: Turbopack
+(`.next/static/chunks/*.css`), `NEXT build --webpack` and the Vite build all print the same
+`@font-face{font-family:Fixture;src:url(/_next/static/media/fixture.a1b2c3d4.woff2)format("woff2");font-display:swap}`:
+the root-relative URL is left as written and no file is emitted for it (`ls .next/static/media` is
+empty). The font is served only through the rewrite in (e).
+
+## (j) 6- and 7-decimal values per bundler
+
+`cssnums.mjs`: every number with 5 or more decimals in each build's CSS, leading zero normalized.
+
+| Project | Vite (TanStack) | Turbopack | webpack (`NEXT build --webpack`, 17.5 s / 13.9 s) | Numbers that differ |
+|---|---|---|---|---|
+| Fixture | 1 distinct (one 6-decimal) | same | same | 0 |
+| Garden | 45 distinct (25 with 6 decimals, 2 with 7) | same | same | 0 |
+
+For the probe values, all three print `transform:scale(.970492)` and `--stage-scale:.970492` (Garden:
+`transform:scale(.970492)translateY(0)`): the leading zero is dropped, the six decimals are kept, and
+the arbitrary-value class names keep `0\.970492`.
+
+## (o) `next build`'s TypeScript step under TypeScript 7.0.2
+
+`NEXT build` printed `Running TypeScript ...` then `Finished TypeScript in 376ms` (fixture) and
+`426ms` (Garden) with Turbopack, `342ms` and `402ms` with `--webpack`; exit 0 each time.
+`tsc --noEmit` through `bun run check` exit 0 for both (0.55 s and 0.59 s wall including `next
+typegen`).
