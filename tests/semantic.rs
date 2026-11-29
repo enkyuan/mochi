@@ -2400,7 +2400,7 @@ fn interactive_marks_exactly_the_compositions_with_a_hook_or_a_handler() {
             cases.push(("capture", a));
         }
     }
-    let (mut interactive, mut total) = (0, 0);
+    let (mut interactive, mut total, mut disclosures) = (0, 0, 0);
     for (case, a) in cases {
         let (e, _) = golden_emit(&a, &emit::OriginalClasses);
         for c in &e.components {
@@ -2411,15 +2411,21 @@ fn interactive_marks_exactly_the_compositions_with_a_hook_or_a_handler() {
                 .join("\n");
             let scanned = hook.is_match(&code) || handler.is_match(&code);
             assert_eq!(c.interactive, scanned, "{case}: {}\n{code}", c.name);
-            // The fixture must keep reaching the disclosure's handler branch.
             if case == "nav-groups" && c.primitive == Primitive::Accordion {
                 assert!(code.contains("onClick={onNavigate}"), "{code}");
+                disclosures += 1;
             }
             interactive += usize::from(scanned);
             total += 1;
         }
     }
     eprintln!("interactive compositions: {interactive} of {total}");
+    // The fixture must keep reaching the disclosure's handler branch: if nav-groups stops
+    // producing that accordion, the flag on the branch goes unchecked.
+    assert_eq!(
+        disclosures, 1,
+        "nav-groups must emit one accordion whose links call onNavigate"
+    );
     assert!(
         interactive > 0 && interactive < total,
         "the scan must see both kinds"
