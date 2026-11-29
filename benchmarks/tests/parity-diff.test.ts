@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonStyle, diffCollections, type Collection, type El } from '../src/parity/diff';
 import { gateDifferences, gateStates } from '../src/parity/facts';
-import { buildInventory } from '../src/parity/inventory';
+import { buildInventory, REVEAL_TIMEOUT_MS } from '../src/parity/inventory';
 import { MUTATIONS } from '../src/parity/mutations';
 import { diffRuns, statusOf } from '../src/parity/pair';
 import { selectStates } from '../src/parity/run';
@@ -397,11 +397,11 @@ describe('collector locating helpers (happy-dom)', () => {
 });
 
 describe('inventory: review regressions', () => {
-  const capture = (nodes: object[], css: string) => {
+  const capture = (nodes: object[], css: string, styles?: object) => {
     const dir = mkdtempSync(join(tmpdir(), 'parity-inv2-'));
     mkdirSync(join(dir, 'site'), { recursive: true }); mkdirSync(join(dir, 'reconstruction/pages'), { recursive: true });
     writeFileSync(join(dir, 'site/a.css'), css);
-    for (const v of ['1440x900', '375x812']) writeFileSync(join(dir, `reconstruction/pages/page-00000-${v}.json`), JSON.stringify({ viewport: { width: +v.split('x')[0], height: +v.split('x')[1] }, nodes }));
+    for (const v of ['1440x900', '375x812']) writeFileSync(join(dir, `reconstruction/pages/page-00000-${v}.json`), JSON.stringify({ viewport: { width: +v.split('x')[0], height: +v.split('x')[1] }, nodes, styles }));
     writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ external_hosts: [], pages: [{ final_url: 'https://site.test/', title: 'T', source_evidence: ['reconstruction/pages/page-00000-1440x900.json', 'reconstruction/pages/page-00000-375x812.json'] }] }));
     return dir;
   };
@@ -427,6 +427,26 @@ describe('inventory: review regressions', () => {
     expect(ids).toContain('dialog:/');
     expect(ids).toContain('unscripted-roles:/');
     expect(inv.gaps.map(g => g.id)).toContain('mobile-emulation');
+  });
+  test('regression: controls the capture shows inert, boxless or off-page get a needs-prior-step gap, not a state that must fail', () => {
+    // style maps index into strings: 0 visible defaults, 1 display:none, 2 visibility:hidden + pointer-events:none, 3 pointer-events:none
+    const styles = { strings: ['display', 'block', 'none', 'visibility', 'visible', 'hidden', 'opacity', '1', 'pointer-events', 'auto'], maps: [[[0, 1], [3, 4], [6, 7], [8, 9]], [[0, 2], [3, 4], [6, 7], [8, 9]], [[0, 1], [3, 5], [6, 7], [8, 2]], [[0, 1], [3, 4], [6, 7], [8, 2]]] };
+    const box = (x: number, y: number, w = 80, h = 20) => ({ x, y, width: w, height: h });
+    const ctl = (parent: number, label: string, bounds: object, style = 0, extra: object[] = [{ name: 'aria-expanded', value: 'false' }]) => [{ parent, kind: 'element', tag: 'button', attributes: [{ name: 'aria-label', value: label }, ...extra], bounds, style }];
+    const nodes = [{ ...base[0], style: 0 }, { ...base[1], style: 0 },
+      { parent: 1, kind: 'element', tag: 'div', attributes: [{ name: 'inert', value: '' }], style: 0 }, ...ctl(2, 'Drawer', box(1500, 100)), // 2, 3
+      { parent: 1, kind: 'element', tag: 'div', attributes: [], style: 1, bounds: box(0, 0, 0, 0) }, ...ctl(4, 'Boxless', box(0, 0, 0, 0)), // 4, 5
+      { parent: 1, kind: 'element', tag: 'a', attributes: [{ name: 'href', value: '#main' }, { name: 'aria-label', value: 'Skip' }], bounds: box(-999, 0, 1, 1), style: 0 }, // 6
+      ...ctl(1, 'Revealed', box(100, 5000), 2), ...ctl(1, 'Visible', box(100, 10)), ...ctl(1, 'Unclickable', box(100, 40), 3)]; // 7, 8, 9
+    const inv = buildInventory(capture(nodes, '', styles));
+    const names = inv.states.map(s => s.name).join(' ');
+    for (const gone of ['drawer', 'boxless', 'hover.skip']) expect(names).not.toContain(gone);
+    const gap = inv.gaps.find(g => g.id === 'needs-prior-step:/:desktop')?.detail ?? '';
+    for (const why of ['inert×1 (drawer)', 'no box×1 (boxless)', 'off page×1 (hover skip)']) expect(gap).toContain(why);
+    const timeouts = (label: string) => inv.states.filter(s => s.name.includes(`.menu.${label}.`)).flatMap(s => s.steps.filter(x => x.op === 'click').map(x => (x as { timeoutMs?: number }).timeoutMs));
+    expect(timeouts('revealed')).toEqual(Array(4).fill(REVEAL_TIMEOUT_MS).concat(Array(4).fill(REVEAL_TIMEOUT_MS))); // open, escape, toggle-twice x2; both viewports
+    expect(timeouts('visible')).toEqual(Array(8).fill(undefined));
+    expect(timeouts('unclickable')).toEqual(Array(8).fill(undefined)); // hidden in the first viewport: no scroll reveals it, so no longer wait either
   });
 });
 
