@@ -1680,7 +1680,7 @@ fn render_page(
         if !needs_props {
             continue;
         }
-        // Components that need page state are placed once; later usages stay plain markup.
+        // Components that take page props are placed once; later usages stay plain markup.
         let target = &cx.a.recognition.matches[ids[0]];
         let mut c = Placement {
             match_id: *mid,

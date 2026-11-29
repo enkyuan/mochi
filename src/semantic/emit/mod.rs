@@ -31,8 +31,10 @@ pub struct EmittedComponent {
     /// Other matches rendered by the same component (identical repeated usage).
     pub also_matches: Vec<usize>,
     pub gaps: Vec<String>,
-    /// The component's own source holds state, an effect or an event handler, so it runs on
-    /// the client; false when it only renders `ui` wrappers with captured defaults.
+    /// The component's own emitted source calls a hook or sets an event handler. This says
+    /// nothing about hydration: a composition that only renders `ui` wrappers is false here,
+    /// yet its Base UI parts (tab switching, disclosure toggles) still need client code, so
+    /// false does not mean it can ship without JavaScript.
     #[serde(skip)]
     pub interactive: bool,
 }
