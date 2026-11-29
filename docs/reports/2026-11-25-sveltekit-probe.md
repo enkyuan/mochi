@@ -8,6 +8,11 @@ Everything below was run on this date; nothing is carried from memory. The machi
 shared with other builds while these ran, so no timings are reported. After review, on
 2026-11-28 (Darwin 27.2.0 arm64, same Bun), negative run c, the Tailwind scan and the
 probe were run again; where those runs changed a statement, the text below says so.
+After a second review, on 2026-11-29, a raw `data-x:y` attribute was added to the home
+page and `attribute_illegal_colon` to the warning filter. The positive run, negative
+runs a, a2, b and c, the static build, the adapter-bun and `mochi serve` columns of the
+adapter table, the Tailwind size at a plain path and the probe were repeated on the
+changed scaffold.
 
 ## What exists
 
@@ -69,8 +74,10 @@ then `sveltekit({ adapter, prerender: { crawl: false, entries }, compilerOptions
 
 The routes carry the hazards a capture has: a parent and child pair (`/docs`,
 `/docs/intro`), a link to a path that was never captured (`/uncaptured`), a `#missing`
-fragment link, an `<img>` without `alt`, an `xml:lang` attribute written as a spread, and
-a trailing-slash route (`/about/`).
+fragment link, an `<img>` without `alt`, an `xml:lang` attribute written as a spread, a
+raw colon attribute (`<p data-x:y="1">`), and a trailing-slash route (`/about/`). The
+warning filter lists `a11y_missing_attribute` and `attribute_illegal_colon`, the two
+codes these routes raise.
 
 Both adapters are installed so that both can be measured from one lockfile.
 `MOCHI_ADAPTER=static` selects adapter-static; the default is adapter-bun. Once D10 is
@@ -89,47 +96,64 @@ In a clean copy of the package (no `node_modules`, `.svelte-kit` or `build`):
 Prerendered HTML, adapter-bun: `build/prerendered/index.html`,
 `build/prerendered/docs.html`, `build/prerendered/docs/intro.html`,
 `build/prerendered/about/index.html`. The parent's file contains the parent's text once
-and the child's text zero times, and the reverse holds for the child.
+and the child's text zero times, and the reverse holds for the child. On 2026-11-29 the
+three commands gave the same rows, and `index.html` contains both `<p xml:lang="en">`
+and `<p data-x:y="1">`.
 
 With `MOCHI_ADAPTER=static` the same four files are written directly under `build/`
 (`build/docs.html`, `build/about/index.html`, and so on), 22 files, 180K, and no server
-code. That build also exits 0 under Node v24.20.0
-(`node node_modules/vite/bin/vite.js build`).
+code (the same on 2026-11-29). On 2026-11-25 that build also exited 0 under Node
+v24.20.0 (`node node_modules/vite/bin/vite.js build`); that run was not repeated.
 
 ### Negative runs
 
-Each starts from a clean copy with a frozen install.
+Each starts from a clean copy with a frozen install (on 2026-11-29, a fresh copy of one
+package installed with `bun install --frozen-lockfile`).
 
 | Run | Change | Result |
 | --- | --- | --- |
 | a | The `prerender: { crawl: false, ... }` line removed | `bun run build` exits 1: `prerender_http_error`, `/uncaptured` was linked from `/`, `404 GET /uncaptured`. No HTML is written. |
 | a2 | As a, and the `/uncaptured` link removed too | `bun run build` exits 1: `prerender_missing_id`, links to `/#missing` but no element with `id="missing"` on `/`. |
-| b | `typescript` set to 7.0.2 | `bun install --frozen-lockfile` exits 1 (lockfile is frozen). A plain `bun install` exits 0 and prints no peer warning. `bun run check` and `bun run build` then both exit 1 with `typescript_compiler_api_missing`: "TypeScript 7.0.2 does not provide the JavaScript compiler API required by SvelteKit. Install `typescript@^6.0.0`." |
-| c1 | The `compilerOptions: { warningFilter }` line removed | `bun run check` exits 1: one warning, `a11y_missing_attribute` on the `<img>`, and no other diagnostic. `bun run build` still exits 0 and only prints the warning. |
-| cx | As c1, and the spread replaced by a raw `<p xml:lang="en">` | `bun run check` exits 1: the same `a11y_missing_attribute` warning and one type error (`'"xml:lang"' does not exist in type 'HTMLProps<"p", ...>'`). No `attribute_illegal_colon`. |
-| c2 | As cx, plus `x-on:click="go()"` on the same `<p>` | `bun run check` exits 1: `a11y_missing_attribute`, `attribute_illegal_colon` at column 18 (the `x-on:click`), and the same type error. |
-| c3 | As c2 with the filter restored | `bun run check` exits 1: `attribute_illegal_colon` and the same type error. |
+| b | `typescript` set to 7.0.2 | `bun install --frozen-lockfile` exits 1 (lockfile is frozen). A plain `bun install` exits 0 and prints no peer warning. `bun run check` and `bun run build` then both exit 1 with `typescript_compiler_api_missing`: "TypeScript 7.0.2 does not provide the JavaScript compiler API required by SvelteKit. Install `typescript@^6.0.0`." (followed by a hint to install TypeScript 7 separately as `@typescript/native`) |
+| c1 | The `compilerOptions: { warningFilter }` line removed | `bun run check` exits 1 with two warnings and no error: `a11y_missing_attribute` on the `<img>` (14:1) and `attribute_illegal_colon` on the `data-x:y` (16:4). `bun run build` still exits 0 and prints both. |
+| c4 | The filter kept, `attribute_illegal_colon` taken out of it | `bun run check` exits 1: one warning, `attribute_illegal_colon` at 16:4. |
+| cx | As c1, and the spread replaced by a raw `<p xml:lang="en">` | `bun run check` exits 1: the same two warnings and one type error at 15:4 (`'"xml:lang"' does not exist in type 'HTMLProps<"p", ...>'`). `xml:lang` itself raises no colon warning. |
 
-Runs c1, cx, c2 and c3 were repeated on 2026-11-28 with the results above.
+Runs a, a2, b, c1, c4 and cx above are from 2026-11-29, on the scaffold with
+`data-x:y`; a, a2 and b gave the same result on 2026-11-25. The three negative runs fail
+as predicted.
 
-Runs a and b fail as predicted. Run c fails (check exits 1), but only half of its
-prediction holds. The task predicted "a11y and colon-attribute warnings"; the committed
-scaffold raises only the a11y one. Its colon hazard is a spread, which never warns, and
-even written raw, `xml:lang` raises no warning: Svelte 5.59.1 warns
-`attribute_illegal_colon` only for names that contain `:` and do not start with
-`xmlns:`, `xlink:` or `xml:` (`validate_attribute_name` in
-`svelte/src/compiler/phases/2-analyze/visitors/shared/attribute.js`). The colon warning
-in c2 and c3 comes only from the added `x-on:click`. The scaffold cannot carry a raw
-non-namespace colon name and still pass the positive check, because svelte-check also
-reports such a name as TS2353, and no warning filter removes a type error. So the colon
-half of prediction c is recorded as not met; it is not a scaffold defect.
+Before 2026-11-29 the scaffold's only colon name was `xml:lang`, and c1 raised the a11y
+warning alone. Svelte 5.59.1 warns `attribute_illegal_colon` only for names that contain
+`:` and do not start with `xmlns:`, `xlink:` or `xml:` (`validate_attribute_name` in
+`svelte/src/compiler/phases/2-analyze/visitors/shared/attribute.js`), and a spread never
+warns. The previous version of this note said the scaffold could not carry another raw
+colon name and still pass the positive check, because `svelte-check` reports TS2353 for
+it. That was wrong. These runs, each the committed scaffold with one line appended to the
+home page and the committed filter, show which names are type errors:
+
+| Appended element | `bun run check` |
+| --- | --- |
+| nothing (the positive run; the page already has `<p data-x:y="1">`) | exit 0, 0 errors |
+| `<p x-on:click="go()">` | exit 1, one error at the element: `"x-on:click"` does not exist |
+| `<p foo="1" bar="2">` | exit 1, one error, for `foo` only |
+| `<p xml:lang="en" x-on:click="go()">` | exit 1, one error, for `xml:lang` only |
+| `<p x-on:click="go()" xml:lang="en">` | exit 1, one error, for `x-on:click` only |
+| `<my-widget x-on:click="go()" foo="1">` | exit 0, 0 errors |
+
+So the TS2353 ("Object literal may only specify known properties") applies to unknown
+names, colon or not, on known HTML elements, and it is reported once per element, for
+the first unknown name. `data-*` names, colon included, and any name on a custom element
+are not type errors. In the earlier runs c2 and c3 (before 2026-11-29, `x-on:click` added
+to the raw `<p xml:lang="en">`), the single type error was `xml:lang`'s; it hid the one
+`x-on:click` would raise on its own.
 
 Two things the predictions did not say:
 
 - With `crawl: false` neither the uncaptured link nor the missing fragment is checked;
   the positive build passes with both present.
 - A warning never fails `vite build`. Only `svelte-check --fail-on-warnings` does, and
-  the type error in c2 is an error that no warning filter can remove.
+  the type error in cx is an error that no warning filter can remove.
 
 ### Other scaffold measurements
 
@@ -149,7 +173,7 @@ Two things the predictions did not say:
 
   | Location | `@source` in `app.css` | Built CSS | Utilities found |
   | --- | --- | --- | --- |
-  | `$TMPDIR/.../plain/pkg`, no ignore file above | `"./"` (committed) | 1,621 bytes | all five |
+  | `$TMPDIR/.../plain/pkg`, no ignore file above | `"./"` (committed) | 1,621 bytes, also on 2026-11-29 with `data-x:y` | all five |
   | `$TMPDIR/.../ignored/pkg`, parent `.gitignore` is `*`, no git repo | `"./"` | 106 bytes | none, not even `.underline` |
   | same | `"./**/*.{svelte,html}"` | 141 bytes | `.contents` only (`src/app.html`, not `src/routes/+page.svelte`) |
   | same | `"./routes/*.svelte"` | 156 bytes | `.underline` |
@@ -172,7 +196,10 @@ Two things the predictions did not say:
 
 Each server was bound to 127.0.0.1 on a high port, probed with `curl` (no redirects
 followed) and stopped. A cell is status, then the redirect target or which page's text
-came back.
+came back. On 2026-11-29 the adapter-bun and `mochi serve` columns were measured again on
+the changed scaffold (ports 47311 and 47312, both stopped afterwards) and every cell was
+the same, including the 1794-byte 404 page; the `vite preview` column and the
+`fallback` build were not repeated.
 
 | Path | adapter-bun, `bun ./build` | adapter-static, `mochi serve build` | static build, `vite preview` |
 | --- | --- | --- | --- |
@@ -427,7 +454,8 @@ Attribute names
 - A name with `:` compiles with the warning `attribute_illegal_colon`, except
   `xml:lang`, `xml:space`, `xmlns:xlink` and `xlink:href`, which do not warn
   (`attribute-name-colon`, `attribute-name-xml-namespace`). `svelte-check` still
-  reports TS2353 for `xml:lang`.
+  reports TS2353 for `xml:lang`. `data-x:y` warns and is not a type error (scaffold run
+  c1).
 - Svelte directive prefixes with a string value (`on:`, `bind:`, `class:`, `use:`,
   `transition:`, `animate:`, `let:`) are the compile error `directive_invalid_value`.
   `style:color="red"` compiles and renders `style="color: red;"`.
@@ -435,8 +463,11 @@ Attribute names
   `attribute_invalid_name`. `onclick="..."` is `attribute_invalid_event_handler`. A
   repeated name is `attribute_duplicate`.
 - Unknown names (`foo`, `x-data`, `v-cloak`, `_ngcontent-*`, `ng-reflect-*`, `nonce`,
-  `aria-foo`) compile, and `svelte-check` reports TS2353 for each. `data-*`,
-  `itemprop`, `popover` and `inert` are accepted (`attribute-name-unknown`).
+  `aria-foo`) compile, and `svelte-check` reports TS2353 for each; the hazard has one
+  name per element, and TS2353 is reported only for the first unknown name of an
+  element (scaffold runs above). `data-*`, `itemprop`, `popover` and `inert` are
+  accepted (`attribute-name-unknown`). Names on a custom element are not type-checked
+  (`element-custom`, and the `<my-widget>` run above).
 - A spread of an object literal, `{...{ 'xml:lang': 'en', '@click': '...' }}`, renders
   every name unchanged with no warning and no type error (`attribute-name-spread`). The
   exceptions are `on:click` and `onclick` keys: both are dropped from the server HTML
@@ -537,18 +568,22 @@ static markup in this probe. The last was not raised by `aria-errormessage=""`.
 What the measurements say about the three options:
 
 - An ignore list works through `compilerOptions.warningFilter` in `vite.config.ts`, and
-  `svelte-check` honours it: the scaffold lists `a11y_missing_attribute` only, and runs
-  c1 and c3 show the check failing as soon as the filter is dropped or another code
-  appears. A list covering static captured markup would need at least the 40 codes
+  `svelte-check` honours it: the scaffold lists `a11y_missing_attribute` and
+  `attribute_illegal_colon`, and runs c1 and c4 show the check failing as soon as the
+  filter is dropped or a raised code is missing from it. A list covering static captured
+  markup would need at least the 40 codes
   above. 40 is what this hazard set raised, a measured lower bound, not a maximum.
 - The plan's carried D22 evidence, "a warning on any attribute containing a colon", is
   too broad. Names starting with `xml:`, `xlink:` or `xmlns:` are exempt and raise no
   warning (`attribute-name-xml-namespace`, run cx). Only other colon names warn
-  (`attribute-name-colon`, `attribute-name-colon-leading`, run c2).
-- Warnings are not the only thing `svelte-check` reports. Unknown and colon attribute
-  names and string-valued boolean attributes are TypeScript errors (TS2353, TS2322),
-  which no warning filter touches. Those need the spread form, or a different check
-  policy, whichever option is chosen for warnings.
+  (`attribute-name-colon`, `attribute-name-colon-leading`, run c1).
+- Warnings are not the only thing `svelte-check` reports. Unknown attribute names on a
+  known HTML element, colon names among them, and string-valued boolean attributes are
+  TypeScript errors (TS2353, TS2322), which no warning filter touches. TS2353 is
+  reported once per element, so one error can stand for several names. `data-*` names,
+  colon included, and names on custom elements are not type errors. Only the names that
+  are need the spread form, or a different check policy, whichever option is chosen for
+  warnings.
 - `vite build` never fails on a warning, so "do not fail on warnings; count them" is
   what the build already does.
 
