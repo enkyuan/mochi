@@ -6,7 +6,9 @@ use super::jsx::Jsx;
 use super::naming::component_name;
 use super::ts::{ex_ts, ident, kebab, ts_string, type_name};
 use super::ui::{self, wrapper_name};
-use super::{EmitOptions, Emitted, EmittedComponent, PageBody, Skipped};
+use super::{
+    EmitOptions, Emitted, EmittedComponent, Intrinsic, PageBody, Placement, PropValue, Skipped,
+};
 use crate::semantic::PageAnalysis;
 use crate::semantic::ir::{Doc, NodeId};
 use crate::semantic::js::{EffectFact, Ex, JsFacts, Lit, StateEffect, StateId};
@@ -1612,9 +1614,38 @@ export function {n}({{ {names} }}: {n}Props) {{
     }
 }
 
+/// The TanStack page's binding of an intrinsic: the hook statement, the import it needs and the
+/// name the call passes.
+fn tanstack_intrinsic(i: Intrinsic) -> (&'static str, &'static str, &'static str) {
+    match i {
+        Intrinsic::RoutePathname => (
+            "const pathname = useRouterState({ select: (state) => state.location.pathname })",
+            "import { useRouterState } from '@tanstack/react-router'",
+            "pathname",
+        ),
+    }
+}
+
+/// The call a TanStack page writes for a placement.
+fn tanstack_call(p: &Placement) -> String {
+    let args: String = p
+        .props
+        .iter()
+        .map(|(name, value)| {
+            let expr = match value {
+                PropValue::Literal(expr) => expr.as_str(),
+                PropValue::Intrinsic(i) => tanstack_intrinsic(*i).2,
+            };
+            format!(" {name}={{{expr}}}")
+        })
+        .collect();
+    format!("<{}{args} />", p.component)
+}
+
 /// Render the page body: seeded compositions and repeated components are already overrides;
-/// compositions that need props from the page (controlled tabs, the dialog, hover navigation)
-/// get their calls and hooks here. What cannot be placed is listed with the reason.
+/// compositions that need props from the page (the dialog, hover navigation) become placements
+/// here, and the TanStack page spells their calls and hooks. What cannot be placed is listed
+/// with the reason.
 fn render_page(
     cx: &Cx<'_>,
     infos: &[PlaceInfo],
@@ -1632,17 +1663,8 @@ fn render_page(
     cx.stats.borrow_mut().elements_dropped.clear();
     // Decide every placement first, then commit shallow before deep, so a component is never
     // half placed (its popup removed while its trigger stays) and order cannot change the result.
-    struct Candidate {
-        mid: usize,
-        name: String,
-        node: NodeId,
-        call: String,
-        hooks: Vec<String>,
-        imports: Vec<String>,
-        removes: Vec<NodeId>,
-        duplicates: Vec<usize>,
-    }
-    let mut cands: Vec<Candidate> = Vec::new();
+    // Each candidate carries the later usages of its component, which stay plain markup.
+    let mut cands: Vec<(Placement, Vec<usize>)> = Vec::new();
     for (mid, name, props) in infos {
         let m = &cx.a.recognition.matches[*mid];
         let ids: Vec<usize> = std::iter::once(*mid)
@@ -1654,29 +1676,23 @@ fn render_page(
         }
         // Components that need page state are placed once; later usages stay plain markup.
         let target = &cx.a.recognition.matches[ids[0]];
-        let mut c = Candidate {
-            mid: *mid,
-            name: name.clone(),
+        let mut c = Placement {
+            match_id: *mid,
+            component: name.clone(),
             node: 0,
-            call: String::new(),
-            hooks: Vec::new(),
-            imports: Vec::new(),
+            props: Vec::new(),
             removes: Vec::new(),
-            duplicates: ids[1..].to_vec(),
         };
         match m.primitive {
             Primitive::Dialog => {
                 let Some(trigger) = parts(target, "Trigger").first().map(|p| p.node) else {
                     continue;
                 };
-                let mut args = String::new();
                 let mut unsupported = false;
                 for (prop, _) in props {
                     if prop == "pathname" {
-                        c.hooks.push("const pathname = useRouterState({ select: (state) => state.location.pathname })".into());
-                        c.imports
-                            .push("import { useRouterState } from '@tanstack/react-router'".into());
-                        args.push_str(" pathname={pathname}");
+                        c.props
+                            .push((prop.clone(), PropValue::Intrinsic(Intrinsic::RoutePathname)));
                     } else {
                         page.unplaced.push((
                             *mid,
@@ -1693,7 +1709,6 @@ fn render_page(
                 // The popup lives elsewhere in the captured DOM (a portal): the component renders it.
                 c.removes.push(parts(target, "Popup")[0].node);
                 c.node = trigger;
-                c.call = format!("<{name}{args} />");
             }
             Primitive::NavigationMenu => {
                 let Some(root) = parts(target, "Root").first().map(|p| p.node) else {
@@ -1717,26 +1732,29 @@ fn render_page(
                     .collect::<Vec<_>>()
                     .join(", ");
                 c.node = root;
-                c.call = format!("<{name} dropdowns={{{{ {map} }}}} />");
+                c.props.push((
+                    "dropdowns".into(),
+                    PropValue::Literal(format!("{{ {map} }}")),
+                ));
             }
             _ => continue,
         }
-        cands.push(c);
+        cands.push((c, ids[1..].to_vec()));
     }
     let depth = |n: NodeId| doc.ancestors(n).count();
-    cands.sort_by_key(|c| (depth(c.node), c.mid));
+    cands.sort_by_key(|(c, _)| (depth(c.node), c.match_id));
     let mut placed_nodes: Vec<NodeId> = Vec::new();
-    for c in cands {
+    for (c, duplicates) in cands {
         let covered = |n: NodeId| {
             doc.ancestors(n)
                 .any(|a| jsx.overrides.contains_key(&a) || placed_nodes.contains(&a))
         };
         if covered(c.node) || c.removes.iter().any(|r| covered(*r)) {
             page.unplaced.push((
-                c.mid,
+                c.match_id,
                 format!(
                     "`{}` sits inside another component's content, which renders it",
-                    c.name
+                    c.component
                 ),
             ));
             continue;
@@ -1745,23 +1763,32 @@ fn render_page(
         for r in &c.removes {
             jsx.overrides.insert(*r, String::new());
         }
-        for h in &c.hooks {
-            if !hooks.contains(h) {
-                hooks.push(h.clone());
-            }
-        }
-        imports.extend(c.imports.iter().cloned());
-        jsx.overrides.insert(c.node, c.call.clone());
-        jsx.override_component.insert(c.node, c.name.clone());
-        for other in &c.duplicates {
+        jsx.overrides.insert(c.node, tanstack_call(&c));
+        jsx.override_component.insert(c.node, c.component.clone());
+        for other in &duplicates {
             page.unplaced.push((
                 *other,
                 format!(
                     "`{}` is used again at node {}; only the first usage is placed (it needs page state)",
-                    c.name,
+                    c.component,
                     cx.a.recognition.matches[*other].root
                 ),
             ));
+        }
+        page.placements.push(c);
+    }
+    // The TanStack page binds each intrinsic the placements pass once, in placement order.
+    for value in page
+        .placements
+        .iter()
+        .flat_map(|p| p.props.iter().map(|(_, v)| v))
+    {
+        if let PropValue::Intrinsic(i) = value {
+            let (hook, import, _) = tanstack_intrinsic(*i);
+            if !hooks.iter().any(|h| h == hook) {
+                hooks.push(hook.to_owned());
+            }
+            imports.insert(import.to_owned());
         }
     }
     let Some(body) = doc.nodes.iter().find(|n| n.tag == "body").map(|n| n.id) else {

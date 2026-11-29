@@ -2214,3 +2214,84 @@ fn a_controlled_tab_set_owns_its_state_and_starts_at_the_captured_tab() {
         ["import { InstallTabs } from '@/components/install-tabs'"]
     );
 }
+
+/// The page's placements are the calls that take arguments, and only those: the dialog (with
+/// the route pathname as an intrinsic when it closes on a route change) and hover navigation
+/// (a literal). A seeded composition, the controlled tab set included (D12), and a static page
+/// have none. The goldens hold the TanStack spelling derived from these records byte for byte.
+#[test]
+fn page_placements_are_the_calls_that_take_page_props() {
+    use emit::{Intrinsic, Placement, PropValue};
+    let mut cases = golden_cases();
+    cases.push(("install-tabs", install_tabs_analysis()));
+    cases.push((
+        "static",
+        PageAnalysis::from_parts(
+            "static",
+            Doc::from_html("<body><main><h1>Plain</h1><p>Text</p></main></body>"),
+            Vec::new(),
+        ),
+    ));
+    for (case, a) in cases {
+        let (e, _) = golden_emit(&a, &emit::OriginalClasses);
+        let page = e.page.as_ref().unwrap();
+        let part = |primitive: Primitive, name: &str| -> Vec<usize> {
+            a.recognition
+                .matches
+                .iter()
+                .filter(|m| m.primitive == primitive)
+                .flat_map(|m| m.parts.iter().filter(|p| p.part == name).map(|p| p.node))
+                .collect()
+        };
+        let dialog = |props: Vec<(String, PropValue)>| Placement {
+            match_id: e
+                .components
+                .iter()
+                .find(|c| c.primitive == Primitive::Dialog)
+                .unwrap()
+                .match_id,
+            component: "NavSheet".into(),
+            node: part(Primitive::Dialog, "Trigger")[0],
+            props,
+            removes: part(Primitive::Dialog, "Popup"),
+        };
+        let want: Vec<Placement> = match case {
+            "dialog-route" => vec![dialog(vec![(
+                "pathname".into(),
+                PropValue::Intrinsic(Intrinsic::RoutePathname),
+            )])],
+            "dialog" => vec![dialog(Vec::new())],
+            "nav-hover" => {
+                let m = e
+                    .components
+                    .iter()
+                    .find(|c| c.primitive == Primitive::NavigationMenu)
+                    .unwrap();
+                vec![Placement {
+                    match_id: m.match_id,
+                    component: m.name.clone(),
+                    node: part(Primitive::NavigationMenu, "Root")[0],
+                    props: vec![(
+                        "dropdowns".into(),
+                        PropValue::Literal("{ products: null, features: null }".into()),
+                    )],
+                    removes: Vec::new(),
+                }]
+            }
+            _ => Vec::new(),
+        };
+        assert_eq!(page.placements, want, "{case}");
+        // Every placed call is in the body, and a page hook exists exactly for an intrinsic.
+        for p in &page.placements {
+            assert!(page.placed.contains(&p.component), "{case}: {p:?}");
+            assert!(page.jsx.contains(&format!("<{}", p.component)), "{case}");
+        }
+        let intrinsics = page
+            .placements
+            .iter()
+            .flat_map(|p| &p.props)
+            .filter(|(_, v)| matches!(v, PropValue::Intrinsic(_)))
+            .count();
+        assert_eq!(page.hooks.len(), intrinsics, "{case}: {:?}", page.hooks);
+    }
+}

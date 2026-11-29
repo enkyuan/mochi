@@ -33,6 +33,38 @@ pub struct EmittedComponent {
     pub gaps: Vec<String>,
 }
 
+/// A composition the page calls with arguments: where the call goes, what it passes and which
+/// captured nodes the page leaves out because the component renders them. Each writer spells
+/// the call; `PageBody.{jsx,hooks,imports}` are the TanStack page's spelling of the same list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placement {
+    pub match_id: usize,
+    /// The component's name, as in [`EmittedComponent::name`].
+    pub component: String,
+    /// The captured node the call replaces.
+    pub node: crate::semantic::ir::NodeId,
+    /// Arguments in call order.
+    pub props: Vec<(String, PropValue)>,
+    /// Captured nodes the page drops (a dialog's popup, which the component portals).
+    pub removes: Vec<crate::semantic::ir::NodeId>,
+}
+
+/// An argument of a [`Placement`]. Neither kind is a function: no page state cell is passed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PropValue {
+    /// A TypeScript expression built from the capture (`{ products: null }`).
+    Literal(String),
+    /// A value the framework supplies at run time; each writer spells it.
+    Intrinsic(Intrinsic),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Intrinsic {
+    /// The current route's path. TanStack reads it from the router; under document loads
+    /// (decision D05) another writer may pass the captured route path as a literal.
+    RoutePathname,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct GroupComponent {
     pub name: String,
@@ -47,12 +79,17 @@ pub struct GroupComponent {
 pub struct PageBody {
     /// Children of `<body>` as TSX (indented for a fragment inside `return ( .. )`).
     pub jsx: String,
-    /// Hook statements the page component needs (`useState`, `useRouterState`).
+    /// Hook statements the page component needs: TanStack's binding of each intrinsic the
+    /// placements pass (`useRouterState` for the route pathname).
     pub hooks: Vec<String>,
     /// Import lines the body and hooks need (components, hooks, types).
     pub imports: Vec<String>,
     /// Components rendered in place, by name.
     pub placed: Vec<String>,
+    /// Compositions the page calls with arguments, in the order they were committed. Seeded
+    /// compositions and repeated-structure components take none and are not listed.
+    #[serde(skip)]
+    pub placements: Vec<Placement>,
     /// Patterns whose component exists but could not be put in the page, with the reason.
     pub unplaced: Vec<(usize, String)>,
     /// Elements of the body.
