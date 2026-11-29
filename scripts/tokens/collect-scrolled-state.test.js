@@ -233,6 +233,9 @@ test('capture mode refuses a missing or non-loopback replay origin before it sta
     expect([missing.exitCode, missing.stderr.toString()]).toEqual([2, 'collect-scrolled-state: --capture needs --origin live or --origin <mochi serve url>\n']);
     const remote = run('--origin', 'https://example.test');
     expect([remote.exitCode, remote.stderr.toString()]).toEqual([2, 'collect-scrolled-state: a replay origin must be loopback (mochi serve), not https://example.test\n']);
+    // mochi serve speaks plain http; check-evidence refuses any other scheme for a replay file.
+    const tls = run('--origin', 'https://127.0.0.1:47000');
+    expect([tls.exitCode, tls.stderr.toString()]).toEqual([2, 'collect-scrolled-state: a replay origin must be loopback (mochi serve), not https://127.0.0.1:47000\n']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

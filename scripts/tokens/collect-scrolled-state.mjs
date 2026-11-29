@@ -178,7 +178,8 @@ function writeResult(file, result) {
 }
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
-const loopback = (u) => ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname);
+// `mochi serve` on this machine: the rule `mochi check-evidence` applies to a replay file's origin.
+const loopback = (u) => u.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname);
 
 // Capture mode: everything that can be refused is checked before a browser starts.
 function capturePlan() {
