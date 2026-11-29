@@ -335,7 +335,9 @@ fn is_style_object(e: &Expression<'_>) -> bool {
     matches!(strip(e), Expression::StaticMemberExpression(m) if m.property.name == "style")
 }
 
-/// A string literal or a template literal without substitutions.
+/// A string literal or a template literal without substitutions, borrowed from the AST while
+/// it is visited (an `import()` source, the left side of `in`). [`Lower::lit`] gives an owned
+/// [`Lit`] and has no template case.
 fn static_string<'b>(e: &'b Expression<'_>) -> Option<&'b str> {
     match strip(e) {
         Expression::StringLiteral(s) => s.value.as_str(),
@@ -813,7 +815,11 @@ impl Analysis {
         candidates.retain(|x| !matches!(x, X::Index(_, k) if matches!(**k, X::Lit(Lit::Num(_)))));
         (candidates.len() == 1).then(|| candidates[0])
     }
-    /// The string a value is, following single definitions (`const Z = "webgl2"`).
+    /// The string a value is, following single definitions (`const Z = "webgl2"`). Not
+    /// [`Self::summarize`]: that one substitutes call arguments, loop items and component state
+    /// into an [`Ex`] tree, and a version, element name or context kind must be a string the
+    /// source itself fixes. `summarize` also has no template case, and adding one would change
+    /// the state-effect output.
     fn literal_str(&self, x: &X, depth: usize) -> Option<String> {
         match x {
             X::Lit(Lit::Str(s)) => Some(s.clone()),
