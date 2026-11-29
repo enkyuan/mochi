@@ -119,9 +119,18 @@ those two imports to `./.next/dev/types/...` and the next `next build` rewrites 
 cannot be a stable generated artifact unless it is produced by one fixed command. `next dev` logged
 `Generated AGENTS.md for AI agents. Set agentRules: false in next.config to disable.`
 
+Re-check on 2026-11-28 on the fixture hand-port (this tsconfig, after removing `.next`,
+`next-env.d.ts` and `tsconfig.tsbuildinfo`; `hashroot.sh` before and after): `NEXT build` exit 0 and
+added **only** `next-env.d.ts` at the root; its own incremental file went to `.next/cache/.tsbuildinfo`;
+a second build changed nothing. The root `tsconfig.tsbuildinfo` appears only after `tsc --noEmit`
+(`bun run check`). This does not match the parenthetical in step 4 above (2026-11-26, base probe); the
+base probe no longer exists, so the difference is recorded, not explained. `tsconfig.json` was
+byte-identical after every build of both hand-ports.
+
 **Input to W4.** Files a generated Next project must expect to be written at its root: `next-env.d.ts`
-(typegen, build, dev), `tsconfig.tsbuildinfo` (tsc or build, with `incremental: true`), `AGENTS.md`
-(dev only), and `tsconfig.json` only if it is not already in the shape above.
+(typegen, build, dev), `tsconfig.tsbuildinfo` (`tsc --noEmit` with `incremental: true`; measured from
+`next build` itself only on 2026-11-26), `AGENTS.md` (dev only), and `tsconfig.json` only if it is not
+already in the shape above.
 
 ## Inputs: two assembled projects
 
@@ -260,7 +269,7 @@ Fresh copies of both hand-ports, each with one line added to `next.config.ts` th
 So the Node build is deterministic up to the build id, and the Bun build differs in the HTML in two
 ways (`diff` of `docs.html` split at `>`): Next's own `<meta name="viewport">` comes **after** the
 page's viewport meta instead of before it, and the RSC payload is split into more
-`self.__next_f.push` scripts (Garden `/` after hydration: 77 `<body>` children under Bun against 11
+`self.__next_f.push` scripts (Garden `/` after hydration: 78 `<body>` children under Bun against 11
 under Node). Wall times are single runs on a shared machine.
 
 ## (d) `next.config.ts` against `next.config.mjs` under `"type": "module"` and Bun
@@ -277,7 +286,7 @@ All four work with `"type": "module"`; the `.mjs` file loads 4 to 8 times faster
 ## (k) Head mechanisms; (l) the viewport
 
 Fixture route `/docs`, the same head entries three ways, read in Chromium with JavaScript off (server
-HTML) and after hydration (`headbody.mjs`); the two reads were identical for every variant.
+HTML) and after hydration (`headbody.mjs`); the two `<head>` reads were identical for every variant.
 
 | Variant | `<head>` order (stylesheet and script links collapsed) | Duplicates | JSON-LD |
 |---|---|---|---|
