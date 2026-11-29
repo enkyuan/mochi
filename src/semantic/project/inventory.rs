@@ -74,7 +74,8 @@ pub struct RouteInventory {
 pub struct Surface {
     pub node: usize,
     pub tag: String,
-    /// The loaded chunk that creates or draws it; `None` when no rule finds one (`found_by` says why).
+    /// The loaded chunk that creates or draws it; `None` when no rule finds one (`found_by` says
+    /// why). A `found_by` starting `presumed:` names no rule that ties the element to the chunk.
     pub creator: Option<String>,
     pub found_by: String,
     /// The library the element itself names (`three r183` from `data-engine`).
@@ -197,7 +198,9 @@ const TECHNIQUES: &[&str] = &["custom-element", "canvas-context", "glsl-es3"];
 fn motion_and_graphics(inv: &mut RouteInventory, doc: &Doc, in_body: &[usize], js: &[JsFacts]) {
     for &d in in_body {
         let n = doc.node(d);
-        if n.style("animation-name").is_some_and(|v| v != "none") {
+        if n.style("animation-name")
+            .is_some_and(|v| v.split(',').any(|a| a.trim() != "none"))
+        {
             inv.css_animated_elements += 1;
         }
         if n.style("transition-duration").is_some_and(|v| {
@@ -361,7 +364,8 @@ fn motion_and_graphics(inv: &mut RouteInventory, doc: &Doc, in_body: &[usize], j
                 format!("jsx(\"canvas\") call site with the element's classes, line {line}");
             s.creator = Some(file);
         } else if let [only] = context_chunks.as_slice() {
-            s.found_by = "the only loaded chunk that requests a canvas context".into();
+            // A presumption, not an attribution: scripts from other hosts are not in `js`.
+            s.found_by = "presumed: no rule names this element; the only loaded same-host chunk that requests a canvas context".into();
             s.creator = Some((*only).to_owned());
         } else {
             s.found_by = format!(
@@ -583,11 +587,20 @@ mod tests {
             <video src="/clip.webm"></video>
             <x-chart data-src="/charts/globe.js"><div><canvas></canvas></div></x-chart>
             <canvas></canvas>
+            <div data-paper-shader></div>
         </body></html>"#;
+        // Load order matters to two rules: a call site loaded before the chunk that bundles
+        // the library still leaves the library at the higher level, and three's canvas is the
+        // chunk that bundles three, not the first chunk loaded.
         let inv = survey(
             html,
             "https://site.test/",
             &[
+                ("uhf.js", "(function ($) { $('.menu'); })(jQuery);"),
+                (
+                    "jq.js",
+                    "var v = '3.7.1'; jQuery.fn = jQuery.prototype = { jquery: v, constructor: jQuery };",
+                ),
                 (
                     "scene.js",
                     "window.__THREE__ = '183'; function a(o) { return o.__r3f; } function d(c) { c.getContext('webgl2'); }",
@@ -597,17 +610,12 @@ mod tests {
                     "function L() { window.lenisVersion = '1.3.11'; }",
                 ),
                 (
-                    "jq.js",
-                    "var v = '3.7.1'; jQuery.fn = jQuery.prototype = { jquery: v, constructor: jQuery };",
-                ),
-                ("uhf.js", "(function ($) { $('.menu'); })(jQuery);"),
-                (
                     "entry.js",
                     "const id = 'framerAppearId'; function C(M) { return jsx(M.div, { whileInView: {} }); }",
                 ),
                 (
                     "charts/globe.js",
-                    "export function render(c) { return c.getContext('2d'); }",
+                    "export function render(c) { return c.getContext('2d'); } function G(M) { return jsx(M.div, { whileHover: {} }); }",
                 ),
             ],
         );
@@ -622,6 +630,7 @@ mod tests {
                 ("jquery", Level::CallSite, Some("3.7.1")),
                 ("lenis", Level::Rendered, Some("1.3.11")),
                 ("motion", Level::CallSite, None),
+                ("paper-shaders", Level::Rendered, None),
                 ("r3f", Level::Rendered, None),
                 ("three", Level::Rendered, Some("183")),
             ]
@@ -651,22 +660,30 @@ mod tests {
                 .starts_with("not found: 2 loaded chunk(s)")
         );
         assert_eq!(inv.surfaces[0].creator_libraries, ["r3f", "three"]);
+        // The chart chunk holds a Motion call site but bundles no library.
+        assert!(
+            inv.surfaces[2].creator_libraries.is_empty(),
+            "{:?}",
+            inv.surfaces[2].creator_libraries
+        );
     }
 
-    /// Computed `animation-name` other than `none` is a CSS animation; a transition counts when
-    /// one of its comma-separated durations is not zero.
+    /// An element is CSS-animated when one of its comma-separated computed `animation-name`
+    /// entries is not `none`; a transition counts when one of its durations is not zero.
     #[test]
     fn css_animated_and_transition_elements_read_the_captured_computed_style() {
         let mut doc = page(
             r#"<html><body>
-            <p id="a1">a</p><p id="d1">b</p>
+            <p id="a1">a</p><p id="a2">a</p><p id="d1">b</p><p id="d5">b</p>
             <p id="t1">c</p><p id="t2">d</p><p id="d2">e</p><p id="d3">f</p><p id="d4">g</p>
         </body></html>"#,
             "https://site.test/",
         );
         for (id, key, value) in [
             ("a1", "animation-name", "fade-in"),
+            ("a2", "animation-name", "none, fade-in"),
             ("d1", "animation-name", "none"),
+            ("d5", "animation-name", "none, none"),
             ("t1", "transition-duration", "0s, 300ms"),
             ("t2", "transition-duration", "150ms"),
             ("d2", "transition-duration", "0s"),
@@ -680,7 +697,7 @@ mod tests {
             doc.nodes[n].style.insert(key.to_owned(), value.to_owned());
         }
         let inv = survey_doc(doc, &[]);
-        assert_eq!(inv.css_animated_elements, 1);
+        assert_eq!(inv.css_animated_elements, 2);
         assert_eq!(inv.css_transition_elements, 2);
     }
 
@@ -693,12 +710,21 @@ mod tests {
         // The class prop's own extraction is the js module's test; here the site carries
         // the tokens it would give.
         hero.sites[0].class_tokens = vec!["hero-gl".into(), "wide".into()];
+        // A div site with the same classes, loaded first: only a canvas site names a canvas.
+        let mut panel = extract("panel.js", "function P() { return jsx('div', {}); }");
+        panel.sites[0].class_tokens = hero.sites[0].class_tokens.clone();
         let js = vec![
+            // The element's chunk imports the chunk that requests its context.
             extract(
-                "gl.js",
-                "function g() { customElements.define('x-gl', class extends HTMLElement {}); }",
+                "blocks/gl.js",
+                "import './draw.js'; function g() { customElements.define('x-gl', class extends HTMLElement {}); }",
+            ),
+            extract(
+                "blocks/draw.js",
+                "export function d(c) { return c.getContext('webgl2'); }",
             ),
             extract("plain.js", canvas_site),
+            panel,
             hero,
             extract("a.js", "function a(c) { return c.getContext('2d'); }"),
             extract("b.js", "function b(c) { return c.getContext('webgl'); }"),
@@ -717,13 +743,14 @@ mod tests {
         );
         let found = surfaces(&inv);
         assert_eq!(found.len(), 3, "{found:?}");
-        assert_eq!(found[0].1, Some("gl.js"));
+        assert_eq!(found[0].1, Some("blocks/gl.js"));
         assert!(found[0].2.starts_with("inside <x-gl>"), "{}", found[0].2);
+        assert_eq!(inv.surfaces[0].creator_contexts, ["webgl2"]);
         assert_eq!(found[1].1, Some("hero.js"));
         assert!(found[1].2.starts_with("jsx(\"canvas\")"), "{}", found[1].2);
         assert_eq!(found[2].1, None);
         assert!(
-            found[2].2.starts_with("not found: 2 loaded chunk(s)"),
+            found[2].2.starts_with("not found: 3 loaded chunk(s)"),
             "{}",
             found[2].2
         );
@@ -731,20 +758,23 @@ mod tests {
     }
 
     /// A video plays its own source: it is never attributed to a drawing chunk, not even the
-    /// only one.
+    /// only one. A canvas that no rule names is only presumed to be that chunk's, and says so:
+    /// a script from another host is not among the loaded chunks.
     #[test]
     fn a_video_is_not_a_canvas_even_when_one_chunk_draws() {
         let inv = survey(
-            r#"<html><body><video src="/clip.webm"></video></body></html>"#,
+            r#"<html><body><video src="/clip.webm"></video><canvas></canvas></body></html>"#,
             "https://site.test/",
             &[("a.js", "function a(c) { return c.getContext('2d'); }")],
         );
         let found = surfaces(&inv);
-        assert_eq!(found.len(), 1);
+        assert_eq!(found.len(), 2);
         assert_eq!(found[0].0, "video");
         assert_eq!(found[0].1, None);
         assert!(found[0].2.starts_with("video element"), "{}", found[0].2);
         assert!(inv.surfaces[0].creator_contexts.is_empty());
+        assert_eq!(found[1].1, Some("a.js"));
+        assert!(found[1].2.starts_with("presumed: "), "{}", found[1].2);
     }
 
     /// Decision D24 decoys: r3f is rendered only when the chunk that draws three's canvas also
