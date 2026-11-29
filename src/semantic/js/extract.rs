@@ -53,6 +53,16 @@ struct AssignL {
     value: X,
     line: usize,
     chain: Vec<FnId>,
+    /// The target is a property of an element's inline style (`x.style.p`, `x.style[k]`).
+    style_write: bool,
+}
+/// A signature-bearing node seen in stage 1; `value` is resolved to a literal detail in stage 2.
+struct SigRaw {
+    name: &'static str,
+    matched: &'static str,
+    offset: u32,
+    line: usize,
+    value: Option<X>,
 }
 #[derive(Default)]
 struct Fun {
@@ -77,6 +87,10 @@ struct Raw {
     assign_records: Vec<AssignL>,
     state_decls: Vec<StateRaw>,
     line_starts: Vec<usize>,
+    /// `new` expressions, recorded like calls.
+    news: Vec<CallL>,
+    sigs: Vec<SigRaw>,
+    imports: Vec<String>,
 }
 
 struct StateRaw {
@@ -279,6 +293,59 @@ impl<'s> Lower<'s> {
     fn line(&self, span: Span) -> usize {
         line_of(&self.raw.line_starts, span.start)
     }
+    fn sig(&mut self, name: &'static str, matched: &'static str, span: Span, value: Option<X>) {
+        let line = self.line(span);
+        self.raw.sigs.push(SigRaw {
+            name,
+            matched,
+            offset: span.start,
+            line,
+            value,
+        });
+    }
+    /// Signatures carried by a whole string value (a string literal or a template without
+    /// substitutions): each is an exact value or a prefix of the value, never a substring.
+    fn string_sig(&mut self, value: &str, span: Span) {
+        let hit: Option<(&'static str, &'static str)> = if value == "framerAppearId" {
+            // motion-dom's optimized-appear data id (motion-dom 14.14.0, dist/es/.../data-id.mjs).
+            Some(("motion", "\"framerAppearId\""))
+        } else if value == "data-paper-shader" {
+            // @paper-design/shaders 0.0.82 dist/shader-mount.js:82 sets it on the mount's parent.
+            Some(("paper-shaders", "\"data-paper-shader\""))
+        } else if value.starts_with("WARNING: OrbitControls.js") {
+            Some(("orbit-controls", "\"WARNING: OrbitControls.js ..\""))
+        } else if value.starts_with("PCSShadows:") {
+            Some(("pcss-soft-shadows", "\"PCSShadows: ..\""))
+        } else {
+            None
+        };
+        if let Some((name, matched)) = hit {
+            self.sig(name, matched, span, None);
+        }
+    }
+    fn glsl_sig(&mut self, value: &str, span: Span) {
+        if value.trim_start().starts_with("#version 300 es") {
+            self.sig("glsl-es3", "\"#version 300 es ..\"", span, None);
+        }
+    }
+}
+
+/// `x.style` (the object of an inline-style property write).
+fn is_style_object(e: &Expression<'_>) -> bool {
+    matches!(strip(e), Expression::StaticMemberExpression(m) if m.property.name == "style")
+}
+
+/// A string literal or a template literal without substitutions.
+fn static_string<'b>(e: &'b Expression<'_>) -> Option<&'b str> {
+    match strip(e) {
+        Expression::StringLiteral(s) => s.value.as_str(),
+        Expression::TemplateLiteral(t) if t.expressions.is_empty() => t
+            .quasis
+            .first()
+            .and_then(|q| q.value.cooked.as_ref())
+            .and_then(|c| c.as_str()),
+        _ => None,
+    }
 }
 
 impl<'a, 's> Visit<'a> for Lower<'s> {
@@ -367,14 +434,121 @@ impl<'a, 's> Visit<'a> for Lower<'s> {
         if let Some(sym) = target {
             self.raw.assigns.entry(sym).or_default().push(value.clone());
         }
+        let style_write = match &it.left {
+            AssignmentTarget::StaticMemberExpression(m) => is_style_object(&m.object),
+            AssignmentTarget::ComputedMemberExpression(m) => is_style_object(&m.object),
+            _ => false,
+        };
+        match path.as_deref() {
+            // three.js registers its revision on `window` (seen in the corpus scene chunk).
+            Some("window.__THREE__") => self.sig(
+                "three",
+                "window.__THREE__ = ..",
+                it.span,
+                Some(value.clone()),
+            ),
+            // lenis 1.3.29 dist/lenis.mjs:446 `window.lenisVersion = version`.
+            Some("window.lenisVersion") => self.sig(
+                "lenis",
+                "window.lenisVersion = ..",
+                it.span,
+                Some(value.clone()),
+            ),
+            _ => {}
+        }
         self.raw.assign_records.push(AssignL {
             path,
             target,
             value,
             line: self.line(it.span),
             chain: self.stack.clone(),
+            style_write,
         });
         walk::walk_assignment_expression(self, it);
+    }
+    fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
+        let call = CallL {
+            span: it.span,
+            conditional: self.cond_depth > 0,
+            callee: self.lower(&it.callee, 0),
+            args: it
+                .arguments
+                .iter()
+                .map(|a| match a.as_expression() {
+                    Some(e) => self.lower(e, 0),
+                    None => X::Other("spread".into()),
+                })
+                .collect(),
+            line: self.line(it.span),
+            chain: self.stack.clone(),
+        };
+        self.raw.news.push(call);
+        walk::walk_new_expression(self, it);
+    }
+    fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
+        if let Some(v) = it.value.as_str() {
+            self.string_sig(v, it.span);
+            self.glsl_sig(v, it.span);
+        }
+    }
+    fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
+        let first = it
+            .quasis
+            .first()
+            .and_then(|q| q.value.cooked.as_ref())
+            .and_then(|c| c.as_str());
+        if let Some(v) = first {
+            if it.expressions.is_empty() {
+                self.string_sig(v, it.span);
+            }
+            self.glsl_sig(v, it.span);
+        }
+        walk::walk_template_literal(self, it);
+    }
+    fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+        match it.property.name.as_str() {
+            // react-three-fiber keeps its instance state on `object.__r3f`.
+            "__r3f" => self.sig("r3f", "..__r3f", it.span, None),
+            // gsap 3.15.1 gsap-core.js:1330 `_win.gsapVersions`.
+            "gsapVersions" => self.sig("gsap", "..gsapVersions", it.span, None),
+            _ => {}
+        }
+        walk::walk_static_member_expression(self, it);
+    }
+    fn visit_object_expression(&mut self, it: &ObjectExpression<'a>) {
+        // jQuery's prototype: `jQuery.fn = jQuery.prototype = { jquery: version, constructor: jQuery, .. }`.
+        let mut version = None;
+        let mut constructor = false;
+        for p in &it.properties {
+            if let ObjectPropertyKind::ObjectProperty(p) = p {
+                match key_name(&p.key).as_deref() {
+                    Some("jquery") => version = Some(self.lower(&p.value, 0)),
+                    Some("constructor") => constructor = true,
+                    _ => {}
+                }
+            }
+        }
+        if let (Some(v), true) = (version, constructor) {
+            self.sig(
+                "jquery",
+                "{ jquery: .., constructor: .. }",
+                it.span,
+                Some(v),
+            );
+        }
+        walk::walk_object_expression(self, it);
+    }
+    fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
+        if let Some(s) = it.source.value.as_str() {
+            self.raw.imports.push(s.to_owned());
+        }
+        walk::walk_import_declaration(self, it);
+    }
+    fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
+        if let Some(s) = static_string(&it.source) {
+            self.raw.imports.push(s.to_owned());
+        }
+        walk::walk_import_expression(self, it);
     }
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         let call = CallL {
@@ -451,6 +625,10 @@ impl<'a, 's> Visit<'a> for Lower<'s> {
             {
                 self.raw.funs[f].escape = true;
             }
+        }
+        // d3-selection keeps bound data on nodes and tests for it with `"__data__" in node`.
+        if it.operator == BinaryOperator::In && static_string(&it.left) == Some("__data__") {
+            self.sig("d3", "\"__data__\" in ..", it.span, None);
         }
         walk::walk_binary_expression(self, it);
     }
@@ -634,6 +812,47 @@ impl Analysis {
         }
         candidates.retain(|x| !matches!(x, X::Index(_, k) if matches!(**k, X::Lit(Lit::Num(_)))));
         (candidates.len() == 1).then(|| candidates[0])
+    }
+    /// The string a value is, following single definitions (`const Z = "webgl2"`).
+    fn literal_str(&self, x: &X, depth: usize) -> Option<String> {
+        match x {
+            X::Lit(Lit::Str(s)) => Some(s.clone()),
+            X::Lit(Lit::Num(n)) => Some(n.to_string()),
+            X::Template(quasis, exprs) if exprs.is_empty() => Some(quasis.concat()),
+            X::Sym(s, _) if depth < 4 => self.literal_str(self.definition(*s)?, depth + 1),
+            _ => None,
+        }
+    }
+    /// The context kinds a `getContext(arg)` call can request: `arg` itself when it is a
+    /// literal, else, when `arg` is a parameter of the enclosing function, the literal that
+    /// each call of that function passes there (three.js wraps `getContext` that way).
+    fn context_kinds(&self, call: &CallL, calls: &[&CallL]) -> Vec<String> {
+        let Some(arg) = call.args.first() else {
+            return Vec::new();
+        };
+        if let Some(kind) = self.literal_str(arg, 0) {
+            return vec![kind];
+        }
+        let (X::Sym(sym, _), Some(&owner)) = (arg, call.chain.last()) else {
+            return Vec::new();
+        };
+        let Some(ix) = self.raw.funs[owner]
+            .params
+            .iter()
+            .position(|p| *p == Some(*sym))
+        else {
+            return Vec::new();
+        };
+        let mut kinds: Vec<String> = calls
+            .iter()
+            .filter(|c| {
+                matches!(c.callee, X::Sym(..)) && self.resolve_fn(&c.callee, 0) == Some(owner)
+            })
+            .filter_map(|c| self.literal_str(c.args.get(ix)?, 0))
+            .collect();
+        kinds.sort();
+        kinds.dedup();
+        kinds
     }
     fn resolve_fn(&self, x: &X, depth: usize) -> Option<FnId> {
         match x {
@@ -1162,15 +1381,180 @@ pub fn extract(file: &str, source: &str) -> JsFacts {
     let calls: Vec<&CallL> = an.raw.funs.iter().flat_map(|f| f.calls.iter()).collect();
     let mut site_by_span: HashMap<(u32, u32), usize> = HashMap::new();
     let mut spans_of_children: Vec<Vec<Span>> = Vec::new();
-    for call in calls {
+    let mut sigs: Vec<Signature> = Vec::new();
+    let call_sig = |name, matched, call: &CallL, detail| Signature {
+        name,
+        level: Level::CallSite,
+        matched,
+        offset: call.span.start,
+        line: call.line,
+        detail,
+    };
+    // Script motion counts only inside a function: the chain ties it to a component or a controller.
+    let in_function = |chain: &[FnId]| chain.iter().any(|f| *f != 0);
+    let motion = |line, chain: &Vec<FnId>, fact| EffectRecord {
+        line,
+        chain: chain.clone(),
+        fact,
+    };
+    for &call in &calls {
+        // A jQuery call: `jQuery(..)`/`$(..)` on the global, or an IIFE handed the global
+        // (`(function ($) { .. })(jQuery)`). A local `$` is a symbol and does not match.
+        match &call.callee {
+            X::Global(g) if g == "jQuery" || g == "$" => {
+                sigs.push(call_sig("jquery", "jQuery(..) / $(..)", call, None));
+            }
+            X::Func(_)
+                if call
+                    .args
+                    .iter()
+                    .any(|a| matches!(a, X::Global(g) if g == "jQuery")) =>
+            {
+                sigs.push(call_sig(
+                    "jquery",
+                    "(function ($) { .. })(jQuery)",
+                    call,
+                    None,
+                ));
+            }
+            _ => {}
+        }
         match callee_name(&call.callee).as_deref() {
             Some("jsx" | "jsxs" | "jsxDEV" | "createElement") => {
+                // A Motion component call: a non-intrinsic tag with a Motion gesture or
+                // viewport prop, or `initial` together with `animate`.
+                if !matches!(call.args.first(), Some(X::Lit(Lit::Str(_))))
+                    && let Some(X::Object(props, _)) = call.args.get(1)
+                {
+                    let has = |k: &str| props.iter().any(|(key, _)| key.as_deref() == Some(k));
+                    if [
+                        "whileInView",
+                        "whileHover",
+                        "whileTap",
+                        "whileFocus",
+                        "whileDrag",
+                    ]
+                    .iter()
+                    .any(|k| has(k))
+                        || (has("initial") && has("animate"))
+                    {
+                        sigs.push(call_sig(
+                            "motion",
+                            "jsx(Component, { whileInView | whileHover | .. | initial + animate })",
+                            call,
+                            None,
+                        ));
+                    }
+                }
                 let mut kids = Vec::new();
                 if let Some(site) = an.make_site(out.sites.len(), call, &mut kids) {
                     site_by_span.insert((call.span.start, call.span.end), site.id);
                     spans_of_children.push(kids);
                     out.sites.push(site);
                 }
+            }
+            Some("define")
+                if matches!(
+                    path_of(&call.callee).as_deref(),
+                    Some("customElements.define" | "window.customElements.define")
+                ) =>
+            {
+                let name = call.args.first().and_then(|a| an.literal_str(a, 0));
+                sigs.push(call_sig(
+                    "custom-element",
+                    "customElements.define(..)",
+                    call,
+                    name,
+                ));
+            }
+            // `getContext()` without an argument is some other API's getter, not a canvas.
+            Some("getContext") if matches!(call.callee, X::Member(..)) && !call.args.is_empty() => {
+                let kinds = an.context_kinds(call, &calls);
+                if kinds.is_empty() {
+                    sigs.push(call_sig("canvas-context", "x.getContext(..)", call, None));
+                }
+                for kind in kinds {
+                    sigs.push(call_sig(
+                        "canvas-context",
+                        "x.getContext(..)",
+                        call,
+                        Some(kind),
+                    ));
+                }
+            }
+            // gsap 3.15.1 ScrollTrigger.js:2029 `gsap.core.globals("ScrollTrigger", ScrollTrigger)`.
+            Some("globals")
+                if matches!(call.callee, X::Member(..))
+                    && call
+                        .args
+                        .first()
+                        .and_then(|a| an.literal_str(a, 0))
+                        .as_deref()
+                        == Some("ScrollTrigger") =>
+            {
+                sigs.push(Signature {
+                    level: Level::Bundled,
+                    ..call_sig(
+                        "gsap-scrolltrigger",
+                        "x.globals(\"ScrollTrigger\", ..)",
+                        call,
+                        None,
+                    )
+                });
+            }
+            Some("animate") if in_function(&call.chain) => {
+                let X::Member(receiver, _) = &call.callee else {
+                    continue;
+                };
+                let jquery_receiver = matches!(&**receiver, X::Call(c) if matches!(&**c, X::Global(g) if g == "jQuery" || g == "$"));
+                let keyframes = |x: &X| match x {
+                    X::Array(_) => true,
+                    // Property-indexed keyframes hold arrays; a map of scalars is jQuery's form.
+                    X::Object(props, _) => props.iter().any(|(_, v)| matches!(v, X::Array(_))),
+                    X::Lit(_) | X::Func(_) | X::Template(..) => false,
+                    _ => true,
+                };
+                let first = call.args.first().map(|a| match a {
+                    X::Sym(s, _) => an.definition(*s).unwrap_or(a),
+                    _ => a,
+                });
+                if (1..=2).contains(&call.args.len())
+                    && !jquery_receiver
+                    && first.is_some_and(keyframes)
+                {
+                    out.effects
+                        .push(motion(call.line, &call.chain, EffectFact::Animate));
+                }
+            }
+            Some("requestAnimationFrame")
+                if in_function(&call.chain)
+                    && matches!(
+                        path_of(&call.callee).as_deref(),
+                        Some("requestAnimationFrame" | "window.requestAnimationFrame")
+                    )
+                    && matches!(call.callee, X::Global(_) | X::Member(..)) =>
+            {
+                if let Some(f) = call.args.first().and_then(|a| an.resolve_fn(a, 0))
+                    && call.chain.contains(&f)
+                {
+                    out.effects
+                        .push(motion(call.line, &call.chain, EffectFact::FrameLoop));
+                }
+            }
+            Some("setProperty")
+                if in_function(&call.chain)
+                    && matches!(&call.callee, X::Member(o, _) if matches!(&**o, X::Member(_, p) if p == "style")) =>
+            {
+                out.effects
+                    .push(motion(call.line, &call.chain, EffectFact::InlineStyleWrite));
+            }
+            Some("assign")
+                if in_function(&call.chain)
+                    && path_of(&call.callee).as_deref() == Some("Object.assign")
+                    && matches!(call.args.first(), Some(X::Member(_, p)) if p == "style") =>
+            {
+                out.effects
+                    .push(motion(call.line, &call.chain, EffectFact::InlineStyleWrite));
             }
             Some("addEventListener") => {
                 let (Some(X::Lit(Lit::Str(kind))), Some(listener)) =
@@ -1271,6 +1655,19 @@ pub fn extract(file: &str, source: &str) -> JsFacts {
         }
         out.sites[id].children = ids;
     }
+    for n in &an.raw.news {
+        let observer = matches!(
+            path_of(&n.callee).as_deref(),
+            Some("IntersectionObserver" | "window.IntersectionObserver")
+        ) && matches!(n.callee, X::Global(_) | X::Member(..));
+        if observer
+            && in_function(&n.chain)
+            && n.args.first().and_then(|a| an.resolve_fn(a, 0)).is_some()
+        {
+            out.effects
+                .push(motion(n.line, &n.chain, EffectFact::InViewObserver));
+        }
+    }
     for a in &an.raw.assign_records {
         if a.path.as_deref() == Some("document.body.style.overflow")
             && let Ex::Cond { test, then, .. } = an.summarize(&a.value, &Params::new(), 0)
@@ -1283,8 +1680,30 @@ pub fn extract(file: &str, source: &str) -> JsFacts {
                 chain: a.chain.clone(),
                 fact: EffectFact::ScrollLock { state },
             });
+        } else if a.style_write && in_function(&a.chain) {
+            out.effects
+                .push(motion(a.line, &a.chain, EffectFact::InlineStyleWrite));
         }
         let _ = a.target;
     }
+    // A library's own code is reported once per file and matched shape; call sites, defined
+    // elements, contexts and shader programs each count.
+    let mut seen = std::collections::BTreeSet::new();
+    for s in &an.raw.sigs {
+        if s.name != "glsl-es3" && !seen.insert((s.name, s.matched)) {
+            continue;
+        }
+        sigs.push(Signature {
+            name: s.name,
+            level: Level::Bundled,
+            matched: s.matched,
+            offset: s.offset,
+            line: s.line,
+            detail: s.value.as_ref().and_then(|v| an.literal_str(v, 0)),
+        });
+    }
+    sigs.sort_by_key(|s| s.offset);
+    out.signatures = sigs;
+    out.imports = an.raw.imports.clone();
     out
 }
