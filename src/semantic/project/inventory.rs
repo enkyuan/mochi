@@ -4,6 +4,8 @@
 //! milestones. Counts only; nothing here is a fidelity claim.
 use crate::semantic::PageAnalysis;
 use crate::semantic::emit::Emitted;
+use crate::semantic::ir::Doc;
+use crate::semantic::js::{JsFacts, Level};
 use crate::semantic::patterns::Primitive;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -51,6 +53,51 @@ pub struct RouteInventory {
     pub repeated_groups: usize,
     pub repeated_groups_extracted: usize,
     pub near_duplicate_pairs: usize,
+    /// Each body `canvas` and `video`, with the loaded chunk that draws it where one is found.
+    pub surfaces: Vec<Surface>,
+    /// Libraries evidenced on the route, each at its highest level (decision D24).
+    pub libraries: Vec<LibraryUse>,
+    /// Script motion facts in the chunks the route loads: kind -> chunk -> count.
+    pub script_motion: BTreeMap<String, BTreeMap<String, usize>>,
+    /// Technique API uses in the loaded chunks: `canvas-context:<kind>`, `glsl-es3`, `custom-element`.
+    pub techniques: BTreeMap<String, usize>,
+    /// Custom element names a loaded chunk defines, with that chunk.
+    pub custom_elements_defined: BTreeMap<String, String>,
+    /// Body elements whose captured computed style names a CSS animation.
+    pub css_animated_elements: usize,
+    /// Body elements whose captured computed style has a non-zero transition duration.
+    pub css_transition_elements: usize,
+}
+
+/// A `canvas` or `video` in the captured body.
+#[derive(Debug, Clone, Serialize)]
+pub struct Surface {
+    pub node: usize,
+    pub tag: String,
+    /// The loaded chunk that creates or draws it; `None` when no rule finds one (`found_by` says why).
+    pub creator: Option<String>,
+    pub found_by: String,
+    /// The library the element itself names (`three r183` from `data-engine`).
+    pub library: Option<String>,
+    /// Libraries whose own code is in the creating chunk.
+    pub creator_libraries: Vec<String>,
+    /// Context kinds the creating chunk, or a chunk it imports, requests (`getContext`) with a
+    /// literal; the chunk may request more than this element uses.
+    pub creator_contexts: Vec<String>,
+}
+
+/// One library on one route, at the highest level its evidence reaches.
+#[derive(Debug, Clone, Serialize)]
+pub struct LibraryUse {
+    pub library: &'static str,
+    pub level: Level,
+    pub version: Option<String>,
+    pub bundled_in: Vec<String>,
+    /// `chunk@byte-offset` of call sites in loaded chunks. Below [`Level::Rendered`] these are
+    /// unverified call sites: reachable perhaps through an interaction the capture never ran.
+    pub call_sites: Vec<String>,
+    /// What on the captured route shows the library's output.
+    pub rendered: Vec<String>,
 }
 
 const LANDMARKS: &[&str] = &[
@@ -132,5 +179,452 @@ pub fn route(route: &str, a: &PageAnalysis, emitted: &Emitted) -> RouteInventory
         .iter()
         .filter(|s| s.primitive != Primitive::Button)
         .count();
+    motion_and_graphics(&mut inv, &a.doc, &a.js);
     inv
+}
+
+/// Signature names that are techniques, not libraries.
+const TECHNIQUES: &[&str] = &["custom-element", "canvas-context", "glsl-es3"];
+
+/// The motion and graphics part of the inventory, from the captured DOM and the script facts
+/// of the chunks the route loads. Deterministic: files in load order, nodes in document order.
+pub fn motion_and_graphics(inv: &mut RouteInventory, doc: &Doc, js: &[JsFacts]) {
+    let body = doc.nodes.iter().find(|n| n.tag == "body").map(|n| n.id);
+    let in_body: Vec<usize> = body
+        .map(|b| doc.descendants(b))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| doc.node(*d).is_element())
+        .collect();
+    for &d in &in_body {
+        let n = doc.node(d);
+        if n.style("animation-name").is_some_and(|v| v != "none") {
+            inv.css_animated_elements += 1;
+        }
+        if n.style("transition-duration").is_some_and(|v| {
+            v.split(',')
+                .any(|t| !matches!(t.trim(), "0s" | "0ms" | "0"))
+        }) {
+            inv.css_transition_elements += 1;
+        }
+    }
+    for f in js {
+        for e in &f.effects {
+            if let Some(kind) = e.fact.motion_kind() {
+                *inv.script_motion
+                    .entry(kind.to_owned())
+                    .or_default()
+                    .entry(f.file.clone())
+                    .or_default() += 1;
+            }
+        }
+        for s in &f.signatures {
+            match s.name {
+                "canvas-context" => {
+                    let kind = s.detail.as_deref().unwrap_or("(not a literal)");
+                    *inv.techniques
+                        .entry(format!("canvas-context:{kind}"))
+                        .or_default() += 1;
+                }
+                "custom-element" => {
+                    *inv.techniques.entry(s.name.to_owned()).or_default() += 1;
+                    if let Some(name) = &s.detail {
+                        inv.custom_elements_defined
+                            .entry(name.clone())
+                            .or_insert_with(|| f.file.clone());
+                    }
+                }
+                "glsl-es3" => *inv.techniques.entry(s.name.to_owned()).or_default() += 1,
+                _ => {}
+            }
+        }
+    }
+    let bundles = |file: &str, library: &str| {
+        js.iter().any(|f| {
+            f.file == file
+                && f.signatures
+                    .iter()
+                    .any(|s| s.name == library && s.level == Level::Bundled)
+        })
+    };
+
+    // Surfaces.
+    let file_of_url = |raw: &str| -> Option<String> {
+        let base = url::Url::parse(&doc.url).ok()?;
+        let path = base
+            .join(raw)
+            .ok()?
+            .path()
+            .trim_start_matches('/')
+            .to_owned();
+        js.iter().any(|f| f.file == path).then_some(path)
+    };
+    let contexts_of = |file: &str| -> Vec<String> {
+        let dir = file.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        let mut files = vec![file.to_owned()];
+        if let Some(f) = js.iter().find(|f| f.file == file) {
+            for spec in &f.imports {
+                if let Ok(base) = url::Url::parse(&format!("https://chunk.invalid/{dir}/"))
+                    && let Ok(u) = base.join(spec)
+                {
+                    files.push(u.path().trim_start_matches('/').to_owned());
+                }
+            }
+        }
+        let mut kinds: Vec<String> = js
+            .iter()
+            .filter(|f| files.contains(&f.file))
+            .flat_map(|f| f.signatures.iter())
+            .filter(|s| s.name == "canvas-context")
+            .filter_map(|s| s.detail.clone())
+            .collect();
+        kinds.sort();
+        kinds.dedup();
+        kinds
+    };
+    let context_chunks: Vec<&str> = js
+        .iter()
+        .filter(|f| f.signatures.iter().any(|s| s.name == "canvas-context"))
+        .map(|f| f.file.as_str())
+        .collect();
+    let three_chunk = js
+        .iter()
+        .find(|f| bundles(&f.file, "three"))
+        .map(|f| f.file.clone());
+    let mut three_canvases: Vec<(usize, Option<String>)> = Vec::new();
+    for &d in &in_body {
+        let n = doc.node(d);
+        if n.tag != "canvas" && n.tag != "video" {
+            continue;
+        }
+        if doc.ancestors(d).any(|x| doc.node(x).tag == "svg") {
+            continue;
+        }
+        let mut s = Surface {
+            node: d,
+            tag: n.tag.clone(),
+            creator: None,
+            found_by: String::new(),
+            library: None,
+            creator_libraries: Vec::new(),
+            creator_contexts: Vec::new(),
+        };
+        if n.tag == "video" {
+            s.found_by = "video element: plays its own source, drawn by no script".into();
+            inv.surfaces.push(s);
+            continue;
+        }
+        let engine = n
+            .attr("data-engine")
+            .and_then(|v| v.strip_prefix("three.js r"));
+        if let Some(revision) = engine {
+            s.library = Some(format!("three r{revision}"));
+            s.creator = three_chunk.clone();
+            s.found_by = match &three_chunk {
+                Some(_) => {
+                    "data-engine attribute (three.js); the loaded chunk bundling three".into()
+                }
+                None => "data-engine attribute (three.js); no loaded chunk bundles three".into(),
+            };
+            three_canvases.push((d, three_chunk.clone()));
+        } else if let Some((anc, file)) = doc.ancestors(d).find_map(|x| {
+            let node = doc.node(x);
+            node.attrs
+                .values()
+                .find_map(|v| file_of_url(v))
+                .map(|f| (x, f))
+        }) {
+            s.found_by = format!(
+                "ancestor <{}> (node {anc}) names the loaded chunk in an attribute",
+                doc.node(anc).tag
+            );
+            s.creator = Some(file);
+        } else if let Some((name, file)) = doc.ancestors(d).find_map(|x| {
+            let tag = &doc.node(x).tag;
+            inv.custom_elements_defined
+                .get(tag)
+                .map(|f| (tag.clone(), f.clone()))
+        }) {
+            s.found_by = format!("inside <{name}>, which that chunk defines");
+            s.creator = Some(file);
+        } else if let Some((file, line)) = js.iter().find_map(|f| {
+            f.sites
+                .iter()
+                .find(|site| {
+                    site.intrinsic
+                        && site.tag == "canvas"
+                        && !site.class_tokens.is_empty()
+                        && site.class_tokens.iter().all(|c| n.has_class(c))
+                })
+                .map(|site| (f.file.clone(), site.line))
+        }) {
+            s.found_by =
+                format!("jsx(\"canvas\") call site with the element's classes, line {line}");
+            s.creator = Some(file);
+        } else if let [only] = context_chunks.as_slice() {
+            s.found_by = "the only loaded chunk that requests a canvas context".into();
+            s.creator = Some((*only).to_owned());
+        } else {
+            s.found_by = format!(
+                "not found: {} loaded chunk(s) request a canvas context and none names this element",
+                context_chunks.len()
+            );
+        }
+        if let Some(file) = &s.creator {
+            s.creator_contexts = contexts_of(file);
+            let mut libs: Vec<String> = js
+                .iter()
+                .filter(|f| &f.file == file)
+                .flat_map(|f| f.signatures.iter())
+                .filter(|sig| sig.level == Level::Bundled && !TECHNIQUES.contains(&sig.name))
+                .map(|sig| sig.name.to_owned())
+                .collect();
+            libs.sort();
+            libs.dedup();
+            s.creator_libraries = libs;
+        }
+        inv.surfaces.push(s);
+    }
+
+    // Libraries, by the highest level reached.
+    let mut by_name: BTreeMap<&'static str, LibraryUse> = BTreeMap::new();
+    let new = |library: &'static str, level: Level| LibraryUse {
+        library,
+        level,
+        version: None,
+        bundled_in: Vec::new(),
+        call_sites: Vec::new(),
+        rendered: Vec::new(),
+    };
+    for f in js {
+        for s in f
+            .signatures
+            .iter()
+            .filter(|s| !TECHNIQUES.contains(&s.name))
+        {
+            let lib = by_name
+                .entry(s.name)
+                .or_insert_with(|| new(s.name, s.level));
+            lib.level = lib.level.max(s.level);
+            match s.level {
+                Level::Bundled => {
+                    if !lib.bundled_in.contains(&f.file) {
+                        lib.bundled_in.push(f.file.clone());
+                    }
+                    if lib.version.is_none() {
+                        lib.version = s.detail.clone();
+                    }
+                }
+                _ => lib.call_sites.push(format!("{}@{}", f.file, s.offset)),
+            }
+        }
+    }
+    let mut rendered = |name: &'static str, evidence: String, version: Option<String>| {
+        let lib = by_name
+            .entry(name)
+            .or_insert_with(|| new(name, Level::Rendered));
+        lib.level = Level::Rendered;
+        if lib.version.is_none() {
+            lib.version = version;
+        }
+        lib.rendered.push(evidence);
+    };
+    for (node, chunk) in &three_canvases {
+        let revision = doc
+            .node(*node)
+            .attr("data-engine")
+            .and_then(|v| v.strip_prefix("three.js r"))
+            .map(str::to_owned);
+        rendered("three", format!("canvas node {node} data-engine"), revision);
+        if let Some(chunk) = chunk
+            && bundles(chunk, "r3f")
+        {
+            rendered(
+                "r3f",
+                format!("canvas node {node}, drawn by three from the chunk that bundles r3f"),
+                None,
+            );
+        }
+    }
+    // lenis 1.3.29 dist/lenis.mjs:1162-1174 adds `lenis` to the root element's classes.
+    if let Some(html) = doc.nodes.iter().find(|n| n.tag == "html")
+        && html.has_class("lenis")
+    {
+        rendered("lenis", format!("html node {} class lenis", html.id), None);
+    }
+    for &d in &in_body {
+        if doc.node(d).has_attr("data-paper-shader") {
+            rendered("paper-shaders", format!("node {d} data-paper-shader"), None);
+        }
+    }
+    inv.libraries = by_name.into_values().collect();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::semantic::js::extract;
+
+    fn survey(html: &str, url: &str, files: &[(&str, &str)]) -> RouteInventory {
+        let mut doc = Doc::from_html(html);
+        doc.url = url.to_owned();
+        let js: Vec<JsFacts> = files.iter().map(|(f, s)| extract(f, s)).collect();
+        let mut inv = RouteInventory::default();
+        motion_and_graphics(&mut inv, &doc, &js);
+        inv
+    }
+
+    #[test]
+    fn the_fixture_motion_page_has_two_canvases_from_its_only_drawing_chunk() {
+        let inv = survey(
+            include_str!("../../../tests/fixtures/site/motion/index.html"),
+            "https://fixture.test/motion/",
+            &[(
+                "motion/motion.js",
+                include_str!("../../../tests/fixtures/site/motion/motion.js"),
+            )],
+        );
+        let creators: Vec<(&str, Option<&str>, &[String])> = inv
+            .surfaces
+            .iter()
+            .map(|s| {
+                (
+                    s.tag.as_str(),
+                    s.creator.as_deref(),
+                    s.creator_contexts.as_slice(),
+                )
+            })
+            .collect();
+        let both = ["2d".to_owned(), "webgl2".to_owned()];
+        assert_eq!(
+            creators,
+            [
+                ("canvas", Some("motion/motion.js"), &both[..]),
+                ("canvas", Some("motion/motion.js"), &both[..]),
+            ]
+        );
+        let kinds: BTreeMap<&str, usize> = inv
+            .script_motion
+            .iter()
+            .map(|(k, by_file)| (k.as_str(), by_file.values().sum()))
+            .collect();
+        assert_eq!(
+            kinds,
+            BTreeMap::from([
+                ("animate", 1),
+                ("frame_loop", 1),
+                ("in_view_observer", 1),
+                ("inline_style_write", 2),
+            ])
+        );
+        assert_eq!(
+            inv.techniques,
+            BTreeMap::from([
+                ("canvas-context:2d".to_owned(), 1),
+                ("canvas-context:webgl2".to_owned(), 1),
+                ("custom-element".to_owned(), 1),
+                ("glsl-es3".to_owned(), 1),
+            ])
+        );
+        assert_eq!(
+            inv.custom_elements_defined,
+            BTreeMap::from([("fixture-badge".to_owned(), "motion/motion.js".to_owned())])
+        );
+        assert!(inv.libraries.is_empty());
+    }
+
+    #[test]
+    fn the_fixture_decoy_page_has_no_surface_library_or_technique() {
+        let inv = survey(
+            include_str!("../../../tests/fixtures/site/decoy/index.html"),
+            "https://fixture.test/decoy/",
+            &[(
+                "decoy/decoy.js",
+                include_str!("../../../tests/fixtures/site/decoy/decoy.js"),
+            )],
+        );
+        assert!(inv.surfaces.is_empty(), "{:?}", inv.surfaces);
+        assert!(inv.libraries.is_empty(), "{:?}", inv.libraries);
+        assert!(inv.techniques.is_empty(), "{:?}", inv.techniques);
+        assert!(inv.script_motion.is_empty(), "{:?}", inv.script_motion);
+    }
+
+    /// Decision D24: three levels per library, and only what the captured route shows is
+    /// rendered. A call site the capture never ran stays an unverified call site.
+    #[test]
+    fn libraries_reach_rendered_only_through_what_the_route_shows() {
+        let html = r#"<html class="lenis"><body>
+            <div><canvas data-engine="three.js r183"></canvas></div>
+            <video src="/clip.webm"></video>
+            <x-chart data-src="/charts/globe.js"><div><canvas></canvas></div></x-chart>
+            <canvas></canvas>
+        </body></html>"#;
+        let inv = survey(
+            html,
+            "https://site.test/",
+            &[
+                (
+                    "scene.js",
+                    "window.__THREE__ = '183'; function a(o) { return o.__r3f; } function d(c) { c.getContext('webgl2'); }",
+                ),
+                (
+                    "lenis.js",
+                    "function L() { window.lenisVersion = '1.3.11'; }",
+                ),
+                (
+                    "jq.js",
+                    "var v = '3.7.1'; jQuery.fn = jQuery.prototype = { jquery: v, constructor: jQuery };",
+                ),
+                ("uhf.js", "(function ($) { $('.menu'); })(jQuery);"),
+                (
+                    "entry.js",
+                    "const id = 'framerAppearId'; function C(M) { return jsx(M.div, { whileInView: {} }); }",
+                ),
+                (
+                    "charts/globe.js",
+                    "export function render(c) { return c.getContext('2d'); }",
+                ),
+            ],
+        );
+        let levels: Vec<(&str, Level, Option<&str>)> = inv
+            .libraries
+            .iter()
+            .map(|l| (l.library, l.level, l.version.as_deref()))
+            .collect();
+        assert_eq!(
+            levels,
+            [
+                ("jquery", Level::CallSite, Some("3.7.1")),
+                ("lenis", Level::Rendered, Some("1.3.11")),
+                ("motion", Level::CallSite, None),
+                ("r3f", Level::Rendered, None),
+                ("three", Level::Rendered, Some("183")),
+            ]
+        );
+        let jquery = &inv.libraries[0];
+        assert!(jquery.rendered.is_empty());
+        assert_eq!(jquery.call_sites.len(), 1);
+        assert!(jquery.call_sites[0].starts_with("uhf.js@"));
+        let surfaces: Vec<(&str, Option<&str>, Option<&str>)> = inv
+            .surfaces
+            .iter()
+            .map(|s| (s.tag.as_str(), s.creator.as_deref(), s.library.as_deref()))
+            .collect();
+        assert_eq!(
+            surfaces,
+            [
+                ("canvas", Some("scene.js"), Some("three r183")),
+                ("video", None, None),
+                ("canvas", Some("charts/globe.js"), None),
+                // Two chunks request a context and none names this one: not found, with the reason.
+                ("canvas", None, None),
+            ]
+        );
+        assert!(
+            inv.surfaces[3]
+                .found_by
+                .starts_with("not found: 2 loaded chunk(s)")
+        );
+        assert_eq!(inv.surfaces[0].creator_libraries, ["r3f", "three"]);
+    }
 }
