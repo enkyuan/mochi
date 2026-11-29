@@ -361,13 +361,15 @@ fn offsets_at_rest(author: &str, computed: &BTreeMap<String, String>) -> bool {
 
 /// The end state measured after scrolling the whole page in a real browser
 /// (`scripts/tokens/collect-scrolled-state.js`): for every property that differs between load
-/// and the end, written over whatever the element's layers declare for it, provided the captured
+/// and the end, written over `rest`'s declaration of it (like [`settle_plan`], so a state layer
+/// that declares its own value, `:hover { opacity: .5 }`, keeps it), provided the captured
 /// computed value is the load value the collector saw (same page, same state). Only changes that
 /// show the element are taken: opacity to exactly 1, visibility hidden to visible, display none to
 /// something else, offsets and scales back to identity, clip-path to none; mid-animation values
 /// and changes that hide it again are not. Returns the plan and how many properties disagreed with
 /// the snapshot.
 pub fn scrolled_plan(
+    rest: &Layer,
     scrolled: &[(String, String, String)],
     computed: &BTreeMap<String, String>,
 ) -> (Vec<Settle>, usize) {
@@ -396,9 +398,13 @@ pub fn scrolled_plan(
             stale += 1;
             continue;
         }
+        // Nothing to write where no rule declares it (a keyframe or a timeline owns the value).
+        let Some(author) = rest.decls.get(prop) else {
+            continue;
+        };
         out.push(Settle {
             prop: prop.clone(),
-            author: "*".into(),
+            author: author.clone(),
             value: value.to_string(),
         });
     }
@@ -574,11 +580,7 @@ impl Layer {
     /// Replace the declarations a [`Settle`] names, where they still carry the author value.
     pub fn apply_settle(&mut self, plan: &[Settle]) {
         for s in plan {
-            if self
-                .decls
-                .get(&s.prop)
-                .is_some_and(|d| s.author == "*" || *d == s.author)
-            {
+            if self.decls.get(&s.prop).is_some_and(|d| *d == s.author) {
                 self.decls.insert(s.prop.clone(), s.value.clone());
                 self.settled.push(s.prop.clone());
             }
