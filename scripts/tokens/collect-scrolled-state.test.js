@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { elementPaths, legBudget, restValue, summarize, traceEntries, visibleAtEnd } from './collect-scrolled-state.js';
-import { classifyHiddenText } from './measure-text-visibility.mjs';
+import { classifyHiddenText, hiddenTextReport } from './measure-text-visibility.mjs';
 
 // The parts of a DOM element `elementPaths` reads, spelled as a browser spells them: an HTML
 // element's tagName is upper case, an SVG element's keeps its case (`style`, `linearGradient`).
@@ -229,6 +229,38 @@ test('every hidden text element of a snapshot gets exactly one class, the first 
   // Shown at the bottom but not changed by the scroll is not a reveal; without a file nothing is.
   expect(classifyHiddenText(snapshot(), { ...scrolled, trace: { entries: [] } }).classes.revealed).toBe(0);
   expect(classifyHiddenText(snapshot(), null).classes).toEqual({ revealed: 0, pinned: 1, panel: 1, duplicate: 0, never: 5 });
+});
+
+test('the hidden-text report uses a scrolled-state file only for the capture manifest and snapshot it names', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mochi-hidden-text-'));
+  try {
+    const sha = (f) => createHash('sha256').update(readFileSync(join(dir, f))).digest('hex');
+    mkdirSync(join(dir, 'reconstruction', 'pages'), { recursive: true });
+    mkdirSync(join(dir, 'reconstruction', 'scrolled'), { recursive: true });
+    writeFileSync(join(dir, 'manifest.json'), '{"pages":[]}');
+    writeFileSync(join(dir, 'reconstruction', 'pages', 'home-1440x900.json'), JSON.stringify(snapshot()));
+    const write = (state) => writeFileSync(join(dir, 'reconstruction', 'scrolled', 'home-1440x900.json'), JSON.stringify(state));
+    const state = (source) => ({ shown: ['0.0'], changed: [], trace: { entries: [{ path: '0.0', kind: 'once' }] }, ...(source && { source }) });
+    const named = () => ({ kind: 'live', captureManifestSha256: sha('manifest.json'), snapshotSha256: sha('reconstruction/pages/home-1440x900.json') });
+    const report = () => hiddenTextReport(dir).map((r) => [r.scrolled, r.classes.revealed]);
+    const stale = "does not name this capture's manifest and snapshot";
+    // A file from before sources were recorded is used as it is.
+    write(state(null));
+    expect(report()).toEqual([['unknown', 1]]);
+    write(state(named()));
+    expect(report()).toEqual([['live', 1]]);
+    // A URL-mode file (no hashes), another snapshot's, and one from before a recapture rewrote
+    // manifest.json.
+    write(state({ ...named(), captureManifestSha256: null, snapshotSha256: null }));
+    expect(() => hiddenTextReport(dir)).toThrow(stale);
+    write(state({ ...named(), snapshotSha256: '00' }));
+    expect(() => hiddenTextReport(dir)).toThrow(stale);
+    write(state(named()));
+    writeFileSync(join(dir, 'manifest.json'), '{"pages":[],"recaptured":true}');
+    expect(() => hiddenTextReport(dir)).toThrow(stale);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('capture mode refuses a missing or non-loopback replay origin before it starts a browser', () => {

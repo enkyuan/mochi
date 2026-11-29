@@ -26,6 +26,11 @@
 //                 (a transient trace entry): a step of a pinned story, shown while scrolling
 //   never         none of these: hidden in every capture and never shown by the scroll
 // The scrolled-state file is the live one, else the replay one; without either, nothing is revealed.
+// A file that records its source must name this capture's manifest.json and snapshot by sha256
+// (a file left from before a recapture, or a URL-mode one, is refused, as `mochi check-evidence`
+// refuses it; a file from before sources were recorded is used). The other rules on
+// scrolled-state files are check-evidence's, so run it on the capture first.
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { launch, loadPlaywright } from '../../benchmarks/src/parity/driver.ts';
@@ -119,6 +124,8 @@ export function hiddenTextReport(capture) {
   const pages = join(capture, 'reconstruction', 'pages');
   const files = readdirSync(pages).filter((n) => n.endsWith('.json')).sort();
   const read = (f) => JSON.parse(readFileSync(f, 'utf8'));
+  const sha256 = (f) => createHash('sha256').update(readFileSync(f)).digest('hex');
+  const manifest = sha256(join(capture, 'manifest.json'));
   return files.map((name) => {
     const page = name.replace(/-\d+x\d+\.json$/, '');
     const others = files.filter((n) => n !== name && n.replace(/-\d+x\d+\.json$/, '') === page).map((n) => read(join(pages, n)));
@@ -126,6 +133,9 @@ export function hiddenTextReport(capture) {
     const replay = join(capture, 'reconstruction', 'scrolled', 'replay', name);
     const file = existsSync(live) ? live : existsSync(replay) ? replay : null;
     const scrolled = file ? read(file) : null;
+    const source = scrolled?.source;
+    if (source && (source.captureManifestSha256 !== manifest || source.snapshotSha256 !== sha256(join(pages, name))))
+      throw new Error(`${file} does not name this capture's manifest and snapshot (recaptured since, or not collected with --capture): collect it again with collect-scrolled-state.mjs --capture`);
     const { hidden, classes } = classifyHiddenText(read(join(pages, name)), scrolled, others);
     return { name, scrolled: scrolled ? scrolled.source?.kind || 'unknown' : null, hidden, classes };
   });
