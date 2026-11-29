@@ -5,7 +5,9 @@ D22 (what happens to Svelte compiler warnings), and the rule table for the Svelt
 markup writer.
 
 Everything below was run on this date; nothing is carried from memory. The machine was
-shared with other builds while these ran, so no timings are reported.
+shared with other builds while these ran, so no timings are reported. After review, on
+2026-11-28 (Darwin 27.2.0 arm64, same Bun), negative run c, the Tailwind scan and the
+probe were run again; where those runs changed a statement, the text below says so.
 
 ## What exists
 
@@ -103,11 +105,26 @@ Each starts from a clean copy with a frozen install.
 | a | The `prerender: { crawl: false, ... }` line removed | `bun run build` exits 1: `prerender_http_error`, `/uncaptured` was linked from `/`, `404 GET /uncaptured`. No HTML is written. |
 | a2 | As a, and the `/uncaptured` link removed too | `bun run build` exits 1: `prerender_missing_id`, links to `/#missing` but no element with `id="missing"` on `/`. |
 | b | `typescript` set to 7.0.2 | `bun install --frozen-lockfile` exits 1 (lockfile is frozen). A plain `bun install` exits 0 and prints no peer warning. `bun run check` and `bun run build` then both exit 1 with `typescript_compiler_api_missing`: "TypeScript 7.0.2 does not provide the JavaScript compiler API required by SvelteKit. Install `typescript@^6.0.0`." |
-| c1 | The `compilerOptions: { warningFilter }` line removed | `bun run check` exits 1: one warning, `a11y_missing_attribute` on the `<img>`. `bun run build` still exits 0 and only prints the warning. |
-| c2 | As c1, and the spread replaced by `<p xml:lang="en" x-on:click="go()">` | `bun run check` exits 1: `a11y_missing_attribute`, `attribute_illegal_colon`, and a type error (`'"xml:lang"' does not exist in type 'HTMLProps<"p", ...>'`). |
+| c1 | The `compilerOptions: { warningFilter }` line removed | `bun run check` exits 1: one warning, `a11y_missing_attribute` on the `<img>`, and no other diagnostic. `bun run build` still exits 0 and only prints the warning. |
+| cx | As c1, and the spread replaced by a raw `<p xml:lang="en">` | `bun run check` exits 1: the same `a11y_missing_attribute` warning and one type error (`'"xml:lang"' does not exist in type 'HTMLProps<"p", ...>'`). No `attribute_illegal_colon`. |
+| c2 | As cx, plus `x-on:click="go()"` on the same `<p>` | `bun run check` exits 1: `a11y_missing_attribute`, `attribute_illegal_colon` at column 18 (the `x-on:click`), and the same type error. |
 | c3 | As c2 with the filter restored | `bun run check` exits 1: `attribute_illegal_colon` and the same type error. |
 
-All three predicted failures happen. Two things the predictions did not say:
+Runs c1, cx, c2 and c3 were repeated on 2026-11-28 with the results above.
+
+Runs a and b fail as predicted. Run c fails (check exits 1), but only half of its
+prediction holds. The task predicted "a11y and colon-attribute warnings"; the committed
+scaffold raises only the a11y one. Its colon hazard is a spread, which never warns, and
+even written raw, `xml:lang` raises no warning: Svelte 5.59.1 warns
+`attribute_illegal_colon` only for names that contain `:` and do not start with
+`xmlns:`, `xlink:` or `xml:` (`validate_attribute_name` in
+`svelte/src/compiler/phases/2-analyze/visitors/shared/attribute.js`). The colon warning
+in c2 and c3 comes only from the added `x-on:click`. The scaffold cannot carry a raw
+non-namespace colon name and still pass the positive check, because svelte-check also
+reports such a name as TS2353, and no warning filter removes a type error. So the colon
+half of prediction c is recorded as not met; it is not a scaffold defect.
+
+Two things the predictions did not say:
 
 - With `crawl: false` neither the uncaptured link nor the missing fragment is checked;
   the positive build passes with both present.
@@ -126,6 +143,28 @@ All three predicted failures happen. Two things the predictions did not say:
   `probe/markup.test.ts`. Deleting `probe/` and rebuilding leaves
   `.static .contents .underline`. The probe directory is not part of a generated project,
   but any word in any scanned file can become a utility.
+- Where the package is built changes the CSS (measured 2026-11-28, each a fresh copy of
+  the package with a frozen install and `bun run build`; utilities checked:
+  `underline static contents table filter`):
+
+  | Location | `@source` in `app.css` | Built CSS | Utilities found |
+  | --- | --- | --- | --- |
+  | `$TMPDIR/.../plain/pkg`, no ignore file above | `"./"` (committed) | 1,621 bytes | all five |
+  | `$TMPDIR/.../ignored/pkg`, parent `.gitignore` is `*`, no git repo | `"./"` | 106 bytes | none, not even `.underline` |
+  | same | `"./**/*.{svelte,html}"` | 141 bytes | `.contents` only (`src/app.html`, not `src/routes/+page.svelte`) |
+  | same | `"./routes/*.svelte"` | 156 bytes | `.underline` |
+  | same | `"./routes/+page.svelte"` | 156 bytes | `.underline` |
+  | `<worktree>/.mochi/twcheck/pkg`, inside the repo, where `/.mochi/` is ignored | `"./"` | 42,406 bytes | all five, among 532 utility selectors |
+
+  So a `.gitignore` in any parent directory decides what is scanned, even outside a git
+  repository. The Tailwind docs say explicitly registered sources are scanned although
+  ignored (https://tailwindcss.com/docs/detecting-classes-in-source-files, "Explicitly
+  registering sources"). Measured with 4.3.5, that holds for a named file and for a glob
+  over files directly in a named directory. It does not hold for a directory source or for
+  files found through `**` below the glob's base. Inside the repo's ignored `.mochi/` the
+  result goes the other way: about 25 times more CSS than at a plain path. Which extra
+  files were scanned was not established. The TanStack template uses the same header
+  form (`@source "../"`); it was not measured here.
 - `bun run dev` answers `/docs` 200, `/docs/` 308 to `/docs`, `/about` 308 to `/about/`,
   `/about/` 200, `/uncaptured` 404: the same shape as the adapter-bun server.
 
@@ -185,21 +224,34 @@ What this means for D10:
 
 ```
 bun install --cwd src/sveltekit_template --frozen-lockfile
-bun test --cwd src/sveltekit_template                        # compare, 96 tests
+bun test --cwd src/sveltekit_template                        # compare, 97 tests
 MOCHI_PROBE_RECORD=1 bun test --cwd src/sveltekit_template   # re-record after a reviewed change
 ```
 
 For each hazard the probe compiles the source with `svelte/compiler` 5.59.1 for the
 server and for the client, renders the server module with `svelte/server`, and runs one
 `svelte-check` pass (TypeScript 6.0.3) over all hazards with an empty Svelte config, so
-the scaffold's warning filter does not hide anything. The snapshot holds the error or
-warnings with line and message, the rendered `head` and `body`, the component CSS, and
-the `svelte-check` diagnostics.
+the scaffold's warning filter does not hide anything. The snapshot holds the hazard's
+source, the error or warnings with line and message, the rendered `head` and `body`, the
+component CSS, and the `svelte-check` diagnostics. A separate test fails on any `.json`
+with no matching `.svelte` (the nesting matrix aside); record mode deletes such files.
 
-Observed: 96 pass from a clean state; re-recording changes no file; editing one snapshot
-and deleting another makes exactly those two tests fail. Server and client compile
-outcomes are identical for all 95 hazards, and `svelte-check` reports no Svelte
-diagnostic that the compiler did not.
+Observed on 2026-11-25: 96 pass from a clean state; re-recording changes no file;
+editing one snapshot and deleting another makes exactly those two tests fail. Server and
+client compile outcomes are identical for all 95 hazards, and `svelte-check` reports no
+Svelte diagnostic that the compiler did not.
+
+Observed on 2026-11-28, after the source was added to the snapshots: re-recording added
+only the `source` field. With it removed, every snapshot is identical to the earlier
+one; `source` equals the `.svelte` file for all 95; `nesting-matrix.json` is byte for
+byte unchanged. Compare then gives 97 pass, and a second compare gives 97 pass again.
+Two mutations the earlier probe missed are now caught:
+
+- Replacing `whitespace-inline-leading.svelte` with `<p>foo<span>- bar</span></p>`,
+  whose output is the same, fails exactly that test: 96 pass, 1 fail. Against the
+  earlier probe, the review measured 96 pass for the same edit.
+- A copied `orphan-hazard.json` with no `.svelte` fails `no snapshot without a hazard`:
+  96 pass, 1 fail. `MOCHI_PROBE_RECORD=1` then deletes the file and passes 97.
 
 ### The two cases from the docs
 
@@ -487,7 +539,12 @@ What the measurements say about the three options:
 - An ignore list works through `compilerOptions.warningFilter` in `vite.config.ts`, and
   `svelte-check` honours it: the scaffold lists `a11y_missing_attribute` only, and runs
   c1 and c3 show the check failing as soon as the filter is dropped or another code
-  appears. A list covering static captured markup would need up to the 40 codes above.
+  appears. A list covering static captured markup would need at least the 40 codes
+  above. 40 is what this hazard set raised, a measured lower bound, not a maximum.
+- The plan's carried D22 evidence, "a warning on any attribute containing a colon", is
+  too broad. Names starting with `xml:`, `xlink:` or `xmlns:` are exempt and raise no
+  warning (`attribute-name-xml-namespace`, run cx). Only other colon names warn
+  (`attribute-name-colon`, `attribute-name-colon-leading`, run c2).
 - Warnings are not the only thing `svelte-check` reports. Unknown and colon attribute
   names and string-valued boolean attributes are TypeScript errors (TS2353, TS2322),
   which no warning filter touches. Those need the spread form, or a different check
@@ -500,7 +557,8 @@ What the measurements say about the three options:
 - The probe is not wired into CI: `.github/workflows/ci.yml` is outside this
   increment's files. It needs `bun install --cwd src/sveltekit_template
   --frozen-lockfile` before `bun test --cwd src/sveltekit_template`.
-- `src/sveltekit_template/**` and the hazard fixtures (about 130 KB) are inside the
-  crate's package set until `Cargo.toml`'s `exclude` says otherwise.
+- `src/sveltekit_template/**` and the hazard fixtures (144,226 bytes since the source
+  was added to each snapshot) are inside the crate's package set until `Cargo.toml`'s
+  `exclude` says otherwise. No Rust code reads them.
 - No browser was involved. Server HTML is what `svelte/server` returns; how a browser
   parses that HTML, and hydration, were not measured.
