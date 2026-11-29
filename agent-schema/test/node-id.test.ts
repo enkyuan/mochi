@@ -10,6 +10,7 @@
 // Every element there carries `data-fixture=<key>`, which no candidate reads, so a node can be
 // paired across variants and "which ids changed" is a set of keys.
 import { afterAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -101,6 +102,8 @@ describe.each([...NODE_ID_CANDIDATES])("candidate %s", (c) => {
     });
 
     test("(3) inserting a subtree inside a landmark changes zero existing ids and reuses none", () => {
+        // The inserted section shares no role+name with anything after it in main. A same-name
+        // insertion does move later ordinals under A; that cost is pinned in the candidate tests.
         const after = derive("insert-subtree", c);
         expect(after.ids.size).toBeGreaterThan(base.ids.size);
         expect(changed(base.ids, after.ids)).toEqual([]);
@@ -121,6 +124,27 @@ describe.each([...NODE_ID_CANDIDATES])("candidate %s", (c) => {
         // landmark takes the moved one's place, so its unnamed nodes take the moved ids.
         const reused = [...after.ids].filter(([k, id]) => !base.ids.has(k) && keyOfId.has(id)).map(([, id]) => keyOfId.get(id));
         expect(reused.sort()).toEqual(["nav", "nav-li-pricing", "nav-li-shop", "nav-list"]);
+    });
+
+    test("(4) a landmark of another role inserted first moves nothing: ordinals count same-role landmarks only", () => {
+        const chainOf = (r: NodeIdReport, node: number) => r.nodes.find((n) => n.node === node)!.chain;
+        expect(chainOf(base.report, 21)).toEqual([["main", 0], ["region", 0]]);
+        expect(chainOf(base.report, 40)).toEqual([["main", 0], ["form", 0]]);
+        const m = insertAfter(base.model, "main", (main) => [
+            { ...element, id: 1000, parent: main, tag: "aside", attrs: { "data-fixture": "offers" }, role: "complementary", role_source: "implicit" },
+            { ...element, id: 1001, parent: 1000, tag: "h2", attrs: { "data-fixture": "offers-title" }, role: "heading", role_source: "implicit", name: "Offers", name_source: "content" },
+            { kind: "text", id: 1002, parent: 1001, text: "Offers" },
+        ]);
+        const after = deriveNodeIds(m, ROUTE, c);
+        expect(chainOf(after, 1000)).toEqual([["main", 0], ["complementary", 0]]);
+        expect(chainOf(after, 21)).toEqual([["main", 0], ["region", 0]]);
+        expect(chainOf(after, 40)).toEqual([["main", 0], ["form", 0]]);
+        expect([...landmarkInsertMoves(base.report, [["main", 0]], "complementary", 0)]).toEqual([]);
+        expect(changed(base.ids, idsByKey(m, after))).toEqual([]);
+        // The prediction is per role: a region inserted first would move the featured subtree only.
+        const keyOfId = new Map([...base.ids].map(([k, id]) => [id, k]));
+        const regionMoves = [...landmarkInsertMoves(base.report, [["main", 0]], "region", 0)].map((id) => keyOfId.get(id)!).sort();
+        expect(regionMoves).toEqual([...base.ids.keys()].filter((k) => k === "featured" || k.startsWith("card-")).sort());
     });
 
     test("(5) no two nodes share an id on any fixture", () => {
@@ -178,6 +202,8 @@ describe.each([...NODE_ID_CANDIDATES])("candidate %s", (c) => {
         // The three nav listitems have different names (Shop, Pricing, About), though the name
         // input of their ids, the text they own, is empty for all three.
         expect(base.report.roleNameCollided).toBe(6);
+        // A landmark is compared in its own chain, so two unnamed navs in the banner do not collide.
+        expect(derive("insert-landmark", c).report.roleNameCollided).toBe(6);
     });
 
     test("nested content names: a rename moves exactly the nodes whose accessible name changed", () => {
@@ -194,6 +220,15 @@ describe.each([...NODE_ID_CANDIDATES])("candidate %s", (c) => {
         expect(changed(names.ids, after.ids)).toEqual([]);
         const old = new Set(names.ids.values());
         expect([...after.ids].filter(([k, id]) => !names.ids.has(k) && old.has(id))).toEqual([]);
+    });
+
+    test("a listitem named by aria-label keeps that name as its input, not the text it owns", () => {
+        const labelled = (label: string) => {
+            const m = withAttrs(base.model, { "nav-li-shop": { "aria-label": label } });
+            for (const n of m.nodes) if (n.kind === "element" && n.attrs["data-fixture"] === "nav-li-shop") Object.assign(n, { name: label, name_source: "aria_label" });
+            return idsByKey(m, deriveNodeIds(m, ROUTE, c));
+        };
+        expect(changed(labelled("Shop section"), labelled("Store section"))).toEqual(["nav-li-shop"]);
     });
 
     test("a named node keeps its id when the text it owns changes", () => {
@@ -271,6 +306,9 @@ describe("candidates differ only in how they separate same-role same-name nodes"
         const named = (name: string) => withAttrs(load("base"), { newsletter: { name } });
         const ids = (m: Model) => idsByKey(m, deriveNodeIds(m, ROUTE, "B"));
         expect(ids(named("letters"))).toEqual(ids(named("news")));
+        // href anchors links only: on an article it is not an input.
+        const linked = (href: string) => withAttrs(load("base"), { "card-apron": { href } });
+        expect(ids(linked("/p/apron"))).toEqual(ids(linked("/p/linen")));
     });
     test("the frozen candidate is A, the one that preserved the most ids on the local corpus", () => {
         expect(NODE_ID_CANDIDATE).toBe("A");
@@ -279,6 +317,56 @@ describe("candidates differ only in how they separate same-role same-name nodes"
     test("a node's ordinal is its position among the nodes it collided with", () => {
         const r = deriveNodeIds(load("base"), ROUTE, "A");
         expect(r.nodes.filter((n) => n.role === "link" && n.ordinal === 1).length).toBe(1);
+    });
+});
+
+describe("wire format", () => {
+    // The published ids of the base page, as [A, B, C]. These are a contract: an agent may hold
+    // any of them. A diff here changes published ids, so it needs a new id version
+    // (`mochi.node-id/2`), not an update of this table.
+    const GOLDEN: Record<string, [string, string, string]> = {
+        "header": ["n_c5ea0d5df39ae78b", "n_3fc1aecbe1c6e89d", "n_5f20c97163b59b04"],
+        "home": ["n_81cf69114cc1c4cf", "n_eb1722ab001d6915", "n_84092aebaf984f43"],
+        "nav": ["n_02276fc66c5d8b57", "n_d772a64aaa0483e3", "n_99b8e1c56fc10577"],
+        "nav-list": ["n_df2dba5ee7d448f2", "n_3991407853ddb529", "n_030a04202943c3a4"],
+        "nav-li-shop": ["n_17ec9b58a35bae9b", "n_da3d77c425160b5a", "n_ca027af853217294"],
+        "nav-shop": ["n_680c4b02d931db58", "n_a9df40510962ba5c", "n_40e0df7bd780e20f"],
+        "nav-li-pricing": ["n_482f6248698c288b", "n_7905daca5bdeaab3", "n_8f93d7e8e27a69dc"],
+        "nav-pricing": ["n_c7a392dda42b6fcd", "n_07e6ab455c24844a", "n_bb7b34c61b22fadc"],
+        "nav-li-about": ["n_f0ce0e277ef0f211", "n_f15f3acf4c152e26", "n_87b6ec07b4939757"],
+        "nav-about": ["n_6ec17b750206f7a4", "n_5771ccc1640b1486", "n_3f0ecf5bc6fc1c80"],
+        "main": ["n_8b7007bcf4c818db", "n_c358d47e4c1609e1", "n_8752a44e9de9b2f8"],
+        "title": ["n_719c75e8f60f3cde", "n_c7eb9ebd212b6106", "n_0a01772a6912116a"],
+        "featured": ["n_0c52518b41e7c77a", "n_e3575b7c747225ad", "n_5f4227bd9fe1983d"],
+        "card-apron": ["n_cb5a9585624a8cff", "n_b7138955ef25b0cd", "n_d4eabe980dfe8dd7"],
+        "card-apron-title": ["n_534697723ea01700", "n_6b6b491b8c2e663b", "n_d6c825ddd6cf9c52"],
+        "card-apron-more": ["n_e89b3b17091b6a87", "n_a67702b4e0608181", "n_5659c8be9ae137ee"],
+        "card-apron-add": ["n_1ba8d5a2e3293804", "n_0a11e3d1c51bcf08", "n_6c4479821ed73224"],
+        "card-tray": ["n_c8c004b82427faa6", "n_eb5d70e92886c938", "n_b17aefae5781d468"],
+        "card-tray-title": ["n_07bae7b1981edadb", "n_39693cfd1cc57d85", "n_e5ac2f280a2f155f"],
+        "card-tray-more": ["n_f4b179aa208c0fbc", "n_4f0387971048d4f6", "n_1b9f445e8ca551db"],
+        "card-tray-add": ["n_6dc994613d14fc9d", "n_3c6264e36ddd0442", "n_e7d833f1e2af77f4"],
+        "newsletter": ["n_d5efccda420ce7c7", "n_768c236366a72d5b", "n_abd9402e03b610ec"],
+        "email": ["n_dbb15be12a945bb6", "n_65acb8938750f8ff", "n_09a40a158278728a"],
+        "subscribe": ["n_9e8896ecab9db6e7", "n_ebfe9cb40e237cd5", "n_7b13661f3984b096"],
+        "footer": ["n_e7ed348bb3685abd", "n_8210dab2110e8b70", "n_889b880e72f5d187"],
+        "footer-nav": ["n_f46f64c4e17d1569", "n_06bb71b3c07aca8e", "n_fcfa166739e08206"],
+        "terms": ["n_66d322cc08050d39", "n_6adcc7f1f736becf", "n_08f591166f06dd0e"],
+        "privacy": ["n_ee1b124e7f0fc3d9", "n_fda47bb1ec517068", "n_988cd89d24c0afbd"],
+    };
+
+    test.each([...NODE_ID_CANDIDATES])("candidate %s gives exactly the published ids on base", (c) => {
+        const model = load("base");
+        const at = NODE_ID_CANDIDATES.indexOf(c);
+        expect(Object.fromEntries(idsByKey(model, deriveNodeIds(model, ROUTE, c)))).toEqual(Object.fromEntries(Object.entries(GOLDEN).map(([k, ids]) => [k, ids[at]!])));
+    });
+
+    test("an id is n_ + the first 16 hex digits of SHA-256 over the canonical JSON of [version, route, chain, role, name, B and C inputs, ordinal]", () => {
+        // Spelled out without hash.ts, so the formula itself is pinned.
+        const id = (json: string) => `n_${createHash("sha256").update(json, "utf8").digest("hex").slice(0, 16)}`;
+        expect(id('["mochi.node-id/1","https://shop.example.test/",[["main",0]],"main","",0]')).toBe(GOLDEN.main![0]);
+        expect(id('["mochi.node-id/1","https://shop.example.test/",[["main",0],["region",0]],"link","learn more",1]')).toBe(GOLDEN["card-tray-more"]![0]);
+        expect(id('["mochi.node-id/1","https://shop.example.test/",[["main",0],["region",0]],"link","learn more","href:/p/tray",0]')).toBe(GOLDEN["card-tray-more"]![1]);
     });
 });
 
@@ -301,6 +389,7 @@ describe("inputs", () => {
         ["section-2", true],
         ["el_1a2b3c4d", true],
         ["product-10234", true],
+        ["x123y", true],
         ["email", false],
         ["main-content", false],
         ["pricing", false],
