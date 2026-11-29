@@ -1,4 +1,5 @@
 {
+  "source": "<p>foo<span>{' '}- bar{' '}</span></p>\n",
   "server": {
     "error": null,
     "warnings": []

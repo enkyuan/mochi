@@ -1,4 +1,5 @@
 {
+  "source": "<div foo=\"bar\"></div>\n<div data-x=\"1\"></div>\n<div aria-foo=\"x\"></div>\n<div x-data=\"dropdown\"></div>\n<div v-cloak></div>\n<div _ngcontent-ng-c123=\"\"></div>\n<div ng-reflect-router-link=\"/x\"></div>\n<div itemprop=\"name\"></div>\n<div nonce=\"abc\"></div>\n<div popover=\"auto\"></div>\n<div inert></div>\n",
   "server": {
     "error": null,
     "warnings": [

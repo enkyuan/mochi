@@ -1,4 +1,5 @@
 {
+  "source": "<div transition:fade=\"x\"></div>\n",
   "server": {
     "error": {
       "line": 1,

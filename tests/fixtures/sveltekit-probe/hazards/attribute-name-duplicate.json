@@ -1,4 +1,5 @@
 {
+  "source": "<div class=\"a\" class=\"b\"></div>\n",
   "server": {
     "error": {
       "line": 1,

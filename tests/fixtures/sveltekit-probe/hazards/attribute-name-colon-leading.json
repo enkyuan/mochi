@@ -1,4 +1,5 @@
 {
+  "source": "<div :class=\"cls\" :key=\"id\"></div>\n",
   "server": {
     "error": null,
     "warnings": [

@@ -1,6 +1,6 @@
 // Records what the pinned Svelte compiler and svelte-check do to markup a capture can
 // contain. Each `<id>.svelte` under the hazards directory has an `<id>.json` holding the
-// observed outcome; a Svelte upgrade that changes a rule fails the comparison.
+// input and its observed outcome; a Svelte upgrade that changes a rule fails the comparison.
 //
 //   bun test --cwd src/sveltekit_template                       compare
 //   MOCHI_PROBE_RECORD=1 bun test --cwd src/sveltekit_template  re-record after a reviewed change
@@ -93,12 +93,22 @@ test.each(ids)('%s', async (id) => {
   const source = readFileSync(join(hazards, `${id}.svelte`), 'utf8')
   const server = compiled(source, `${id}.svelte`)
   matches(`${id}.json`, {
+    // The input is part of the snapshot, so an edited hazard fails until it is re-recorded.
+    source,
     server: server.outcome,
     client: compiled(source, `${id}.svelte`, 'client').outcome,
     render: await rendered(id, server.js),
     css: server.css,
     check: checks.get(id) ?? [],
   })
+})
+
+// A snapshot whose hazard was deleted or renamed is otherwise never compared again.
+test('no snapshot without a hazard', () => {
+  const expected = new Set([...ids, 'nesting-matrix'].map((id) => `${id}.json`))
+  const stale = readdirSync(hazards).filter((name) => name.endsWith('.json') && !expected.has(name))
+  if (record) for (const name of stale) rmSync(join(hazards, name))
+  else expect(stale).toEqual([])
 })
 
 // Every tag Svelte's HTML tree validation names, plus neutral controls, as parent and as

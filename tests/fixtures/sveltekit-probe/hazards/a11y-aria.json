@@ -1,4 +1,5 @@
 {
+  "source": "<meta aria-hidden=\"true\" />\n<figure><img src=\"/a.png\" alt=\"\" /><figcaption>middle caption</figcaption><p>after</p></figure>\n<div aria-valuenow=\"abc\">number</div>\n<div aria-level=\"x\">integer</div>\n<div aria-errormessage=\"\">id</div>\n<div aria-labelledby=\"\">id list</div>\n<div aria-sort=\"sideways\">token</div>\n<div aria-relevant=\"bogus\">token list</div>\n<div aria-checked=\"maybe\">tristate</div>\n<div role=\"widget\">abstract role</div>\n<div role=\"link\" tabindex=\"0\" aria-checked=\"true\">unsupported on an explicit role</div>\n<a href=\"/x\" aria-checked=\"true\">unsupported on an implicit role</a>\n",
   "server": {
     "error": null,
     "warnings": [

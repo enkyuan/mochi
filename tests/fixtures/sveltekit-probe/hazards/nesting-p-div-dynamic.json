@@ -1,4 +1,5 @@
 {
+  "source": "<p><svelte:element this={'div'}>x</svelte:element></p>\n",
   "server": {
     "error": null,
     "warnings": []

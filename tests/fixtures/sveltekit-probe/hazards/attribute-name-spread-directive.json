@@ -1,4 +1,5 @@
 {
+  "source": "<div {...{ 'on:click': 'save()' }}>a</div>\n<div {...{ onclick: 'alert(1)' }}>b</div>\n<div {...{ 'bind:value': 'name' }}>c</div>\n<div {...{ 'class:active': 'true' }}>d</div>\n<div {...{ 'style:color': 'red' }}>e</div>\n",
   "server": {
     "error": null,
     "warnings": []

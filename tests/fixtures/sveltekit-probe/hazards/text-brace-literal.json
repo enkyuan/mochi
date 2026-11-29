@@ -1,4 +1,5 @@
 {
+  "source": "<p>a {'{'} b {'}'} c</p>\n",
   "server": {
     "error": null,
     "warnings": []

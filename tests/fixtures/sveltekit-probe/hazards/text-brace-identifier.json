@@ -1,4 +1,5 @@
 {
+  "source": "<p>hello {name}</p>\n",
   "server": {
     "error": null,
     "warnings": []

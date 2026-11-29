@@ -1,4 +1,5 @@
 {
+  "source": "<div><tr><td>x</td></tr></div>\n",
   "server": {
     "error": {
       "line": 1,

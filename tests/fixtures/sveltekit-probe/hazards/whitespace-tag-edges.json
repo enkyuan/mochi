@@ -1,4 +1,5 @@
 {
+  "source": "<p> lead <b> inner </b> trail </p>\n<div> <span>a</span> <span>b</span> </div>\n",
   "server": {
     "error": null,
     "warnings": []

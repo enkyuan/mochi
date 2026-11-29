@@ -1,4 +1,5 @@
 {
+  "source": "<div style=\"color: red; --gap: 4px; background: url('/a.png')\">x</div>\n<div style=\"\">y</div>\n",
   "server": {
     "error": null,
     "warnings": []

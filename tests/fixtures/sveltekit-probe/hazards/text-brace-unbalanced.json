@@ -1,4 +1,5 @@
 {
+  "source": "<p>a { b</p>\n",
   "server": {
     "error": {
       "line": 1,

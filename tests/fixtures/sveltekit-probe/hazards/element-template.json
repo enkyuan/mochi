@@ -1,4 +1,5 @@
 {
+  "source": "<template><tr><td>x</td></tr><p>y</p></template>\n",
   "server": {
     "error": null,
     "warnings": []

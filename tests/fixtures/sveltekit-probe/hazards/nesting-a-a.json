@@ -1,4 +1,5 @@
 {
+  "source": "<a href=\"/a\">outer <a href=\"/b\">inner</a></a>\n",
   "server": {
     "error": {
       "line": 1,

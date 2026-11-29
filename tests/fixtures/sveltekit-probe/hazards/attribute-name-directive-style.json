@@ -1,4 +1,5 @@
 {
+  "source": "<div style:color=\"red\"></div>\n",
   "server": {
     "error": null,
     "warnings": []

@@ -1,4 +1,5 @@
 {
+  "source": "<p><b>a</b><span> </span><i>b</i> <span>\n</span><u>c</u></p>\n",
   "server": {
     "error": null,
     "warnings": []

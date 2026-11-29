@@ -1,4 +1,5 @@
 {
+  "source": "<input bind:value=\"name\" />\n",
   "server": {
     "error": {
       "line": 1,

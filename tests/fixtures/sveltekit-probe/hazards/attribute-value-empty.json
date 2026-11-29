@@ -1,4 +1,5 @@
 {
+  "source": "<div class=\"\" id=\"\" data-x=\"\" title=\"\"></div>\n<a href=\"\" download=\"\">x</a>\n<img alt=\"\" src=\"/a.png\" />\n",
   "server": {
     "error": null,
     "warnings": [

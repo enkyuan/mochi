@@ -1,4 +1,5 @@
 {
+  "source": "<o:p>text</o:p><fb:like href=\"x\"></fb:like>\n",
   "server": {
     "error": {
       "line": 1,

@@ -1,4 +1,5 @@
 {
+  "source": "<svelte:head><style>.a { color: red } .unused { color: blue }</style></svelte:head>\n<p class=\"a\">x</p>\n",
   "server": {
     "error": null,
     "warnings": []

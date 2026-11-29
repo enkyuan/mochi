@@ -1,4 +1,5 @@
 {
+  "source": "<svg viewBox=\"0 0 10 10\" preserveAspectRatio=\"xMidYMid meet\" xmlns=\"http://www.w3.org/2000/svg\">\n  <defs>\n    <linearGradient id=\"g\" gradientUnits=\"userSpaceOnUse\" gradientTransform=\"rotate(45)\">\n      <stop offset=\"0\" stop-color=\"red\" />\n    </linearGradient>\n    <clipPath id=\"c\" clipPathUnits=\"objectBoundingBox\"><rect width=\"1\" height=\"1\" /></clipPath>\n    <filter id=\"f\"><feGaussianBlur stdDeviation=\"2\" /></filter>\n  </defs>\n  <foreignObject width=\"10\" height=\"10\"><div xmlns=\"http://www.w3.org/1999/xhtml\">html</div></foreignObject>\n  <text><textPath href=\"#p\" startOffset=\"50%\">t</textPath></text>\n</svg>\n",
   "server": {
     "error": null,
     "warnings": []

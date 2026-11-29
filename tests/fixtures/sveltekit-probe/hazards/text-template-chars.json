@@ -1,4 +1,5 @@
 {
+  "source": "<p>cost: $price `code` \\n \\\\ $& $$ </p>\n",
   "server": {
     "error": null,
     "warnings": []

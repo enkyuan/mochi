@@ -1,4 +1,5 @@
 {
+  "source": "<div x-on:click=\"open = true\"></div>\n<div x-bind:class=\"cls\"></div>\n<div wire:click=\"save\"></div>\n<div hx-on:click=\"go()\"></div>\n<div v-bind:foo=\"1\"></div>\n<div fb:like=\"x\"></div>\n",
   "server": {
     "error": null,
     "warnings": [

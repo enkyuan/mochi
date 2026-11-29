@@ -1,4 +1,5 @@
 {
+  "source": "<div animate:flip=\"x\"></div>\n",
   "server": {
     "error": {
       "line": 1,

@@ -1,4 +1,5 @@
 {
+  "source": "<p><my-box><div>x</div></my-box></p>\n",
   "server": {
     "error": {
       "line": 1,

@@ -1,4 +1,5 @@
 {
+  "source": "<button @click=\"open = !open\" @keydown.escape=\"close()\">x</button>\n",
   "server": {
     "error": {
       "line": 1,

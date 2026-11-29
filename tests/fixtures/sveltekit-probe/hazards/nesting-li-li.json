@@ -1,4 +1,5 @@
 {
+  "source": "<ul><li>a<li>b</li></li></ul>\n",
   "server": {
     "error": {
       "line": 1,

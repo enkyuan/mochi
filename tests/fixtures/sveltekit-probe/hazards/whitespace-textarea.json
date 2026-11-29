@@ -1,4 +1,5 @@
 {
+  "source": "<textarea>\n  first\n  second </textarea>\n",
   "server": {
     "error": null,
     "warnings": []

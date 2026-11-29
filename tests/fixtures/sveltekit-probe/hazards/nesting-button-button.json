@@ -1,4 +1,5 @@
 {
+  "source": "<button>outer <button>inner</button></button>\n",
   "server": {
     "error": {
       "line": 1,

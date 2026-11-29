@@ -1,4 +1,5 @@
 {
+  "source": "<style>.a { color: red } .unused { color: blue } body { margin: 0 }</style>\n<p class=\"a\">x</p>\n",
   "server": {
     "error": null,
     "warnings": [

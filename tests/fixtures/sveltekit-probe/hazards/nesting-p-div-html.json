@@ -1,4 +1,5 @@
 {
+  "source": "<p>{@html '<div>x</div>'}</p>\n",
   "server": {
     "error": null,
     "warnings": []

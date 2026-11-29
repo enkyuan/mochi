@@ -1,4 +1,5 @@
 {
+  "source": "<!-- a comment --><p>a<!-- inline -->b</p><!--[if IE]><p>ie</p><![endif]-->\n",
   "server": {
     "error": null,
     "warnings": []

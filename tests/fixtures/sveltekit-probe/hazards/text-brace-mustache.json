@@ -1,4 +1,5 @@
 {
+  "source": "<p>{{ user.name }}</p>\n",
   "server": {
     "error": {
       "line": 1,

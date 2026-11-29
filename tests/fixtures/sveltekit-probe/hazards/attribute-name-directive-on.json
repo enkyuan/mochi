@@ -1,4 +1,5 @@
 {
+  "source": "<button on:click=\"save()\">x</button>\n",
   "server": {
     "error": {
       "line": 1,

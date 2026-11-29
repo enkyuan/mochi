@@ -1,4 +1,5 @@
 {
+  "source": "<textarea value=\"from attribute\"></textarea>\n",
   "server": {
     "error": null,
     "warnings": []

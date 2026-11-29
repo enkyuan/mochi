@@ -1,4 +1,5 @@
 {
+  "source": "<div class=\"a\n  b   c \" style=\"color: red;\n  background: blue\" title=\" padded\nvalue \"></div>\n",
   "server": {
     "error": null,
     "warnings": []
