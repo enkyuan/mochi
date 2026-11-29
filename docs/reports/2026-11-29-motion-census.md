@@ -13,6 +13,9 @@ names only; no site text.
 | Infinite Garden | `20261108-normalized/infinitegarden/capture` | `17beebb1a58d27a7` | `3343a101512e3f59` |
 | Microsoft AI | `20261108-microsoft-ai/capture-modules` | `305ecc9f9d5374dc` | `d867643e1c39e45e` |
 
+The pins, run in each capture directory: `shasum -a 256 manifest.json` and
+`cat reconstruction/pages/*-1440x900.json | shasum -a 256` (the shell's sorted glob order).
+
 Each site was assembled twice with the release build:
 `mochi semantic <capture> --out <new dir> --assemble --captured-css`. The new inventory keys of
 `project.report.json` (`surfaces`, `libraries`, `script_motion`, `techniques`,
@@ -24,7 +27,10 @@ The selection is `jq -S '[.inventory[] | {route, surfaces, libraries, script_mot
 techniques, custom_elements_defined, css_animated_elements, css_transition_elements,
 custom_elements, graphics}]'`. After the review fixes (code at `b6cf4b1`), the debug builds of
 `5875874` and `b6cf4b1` give byte-equal `project.report.json` files on all three captures,
-with the same three prefixes.
+with the same three prefixes. After the second review (code at `6336a49`), two debug runs
+are byte-equal per site; against the `42fb3f1` debug build the only change on the corpus is
+the `found_by` text of Garden's 4 presumed canvases (selection prefix `d79cc6bf54233e36` for
+Garden; Natural and Microsoft AI unchanged), and every other output file is equal.
 
 ## Libraries: three levels per site (decision D24)
 
@@ -67,12 +73,16 @@ Natural: 3 entries. Garden: 0. Microsoft AI: 1.
 | Site | Route | Element | Creating chunk, found by | Library on the element | Context kinds the creating chunk requests |
 | --- | --- | --- | --- | --- | --- |
 | Natural | `/` | 1 canvas | the scene chunk, by three's `data-engine` | three r183 (chunk also bundles r3f, orbit-controls, pcss-soft-shadows) | 2d, webgl2 |
-| Garden | `/` | 5 canvases | 1 by a `jsx("canvas")` call with its classes; 4 because the chunk is the only loaded one requesting a context | none | 2d |
+| Garden | `/` | 5 canvases | 1 by a `jsx("canvas")` call with its classes; 4 presumed (`found_by` "presumed: ..."): no rule names them, and the chunk is the only loaded same-host one requesting a context | none | 2d |
 | Microsoft AI | `/` | 1 canvas | the GL block chunk, which defines the enclosing custom element | none (site-owned) | 2d, webgl, webgl2 (with the chunk it imports) |
 | Microsoft AI | model page | 1 canvas | the chart module, named by its enclosing custom element's URL attribute | none | 2d |
 | Microsoft AI | model page | 1 video | not drawn by script; not counted as a canvas | | |
 
-No canvas is left "not found" on the corpus. The context column lists every literal kind the
+No canvas is left "not found" on the corpus, but Garden's 4 presumed canvases are not
+attributed: the survey sees only the same-host chunks the capture saved (`load_js` drops other
+hosts), so a canvas drawn by a script from another host would be presumed the same way. The
+other 4 canvases are named by a rule (an attribute, an enclosing element or a call site). The
+context column lists every literal kind the
 chunk requests, which can be more than the element uses (Natural's scene chunk also requests
 2d contexts for helper canvases).
 
@@ -102,14 +112,21 @@ Microsoft AI custom elements on `/`: 51 defined by loaded chunks (50 in the them
 12 are defined by a loaded chunk and 23 are not (on all three routes 23 are not; D24
 amendment: the external header host's chunks are loaded but absent from the capture).
 
-CSS in the captured stylesheets (1440x900 evidence, a text count over the captured rule text,
-`@keyframes` blocks and `animation-timeline` declarations other than `auto`):
+CSS in the captured stylesheets: a text count over the CSSOM rule texts of each 1440x900
+evidence page (no sheet in these pages falls back to `text_source`), not a fingerprint in the
+survey (see the gaps). The commands, per evidence page `p` in route order:
 
-| Site | `@keyframes` blocks per route | `animation-timeline` declarations |
+- `@keyframes` blocks: `jq -r '.stylesheets[].rules[]' p | grep -o '@keyframes' | wc -l`
+- `animation-timeline` occurrences: `jq -r '.stylesheets[].rules[]' p | grep -oE
+  'animation-timeline: ?[^;})]*[;})]' | sort | uniq -c`
+
+| Site | `@keyframes` blocks per route | `animation-timeline` occurrences per route, other than `auto` |
 | --- | --- | --- |
-| Natural | 70 / 65 / 65 | 4 on each route (a named timeline and `scroll()`) |
+| Natural | 70 / 65 / 65 | 4 on each route: 1 declaration naming a custom timeline; 2 empty longhands (`animation-timeline: ;`, in 2 rules whose other `animation-*` longhands are empty too, apart from a `var()`-based `animation-delay`; consistent with CSSOM serializing a shorthand set through `var()`); 1 `@supports (animation-timeline: scroll())` condition, not a declaration. So 1 valued declaration per route; `scroll()` is never a declared value |
 | Garden | 3 / 1 / 1 | 0 |
 | Microsoft AI | 30 / 30 / 30 | 0 |
+
+`animation-timeline: auto` occurs 4 / 1 / 1 times on Natural's routes and 0 elsewhere.
 
 ## Source path per behaviour (decision D07)
 
@@ -119,7 +136,7 @@ capture; `route_modes` in `.mochi/export.json`.
 | Site | Behaviour | Source path |
 | --- | --- | --- |
 | Natural | three/r3f scene and entry-chunk motion, 3 routes | esm (`vite_esm_binding_recovery`), 3/3 routes |
-| Natural | CSS keyframes and scroll timelines | CSS, carried as CSS (not a script path) |
+| Natural | CSS keyframes and the named animation timeline | CSS, carried as CSS (not a script path) |
 | Garden | scroll controller, Lenis, 5 canvases on `/` | turbopack (`static_turbopack_to_editable_esm`), 1/1 |
 | Garden | motion on `/articles` and the article page | refused: "conflicting client module 948684" (both routes) |
 | Microsoft AI | custom-element controllers, GL hero, charts, 3 routes | native (`native_custom_elements_esm`), 3/3 routes |
@@ -152,6 +169,12 @@ Garden's numbers equal the ones D07 recorded (9 references, 4 names, 3 inputs, 9
   captures, only Garden's `/` (both viewports) has `animation_states`, with 3 nodes each
   (script animations: opacity and transform). C1 must recapture before a per-element state
   exists for the rest. For C1 and the M track; not changed here.
+- **CSS `@keyframes` and `animation-timeline` are not fingerprinted by the survey.** The
+  counts above are the text counts given with their commands. The route inventory reads the
+  DOM and the script facts only: the captured stylesheets do not reach `inventory::route`
+  (they are read by the tokens pipeline), and the IR keeps no computed `animation-timeline`
+  (it is not among `ir::build::STYLE_KEYS`, although the capture records it). A fingerprint
+  needs one of those two inputs, outside this increment's files.
 - **A census count cannot be opened per element or call.** `script_motion` keeps kind, chunk
   and count only: `EffectRecord` carries a line and no byte offset, and a minified chunk is
   one line. Bundled-level signatures keep their offsets in the js facts, but the inventory's
