@@ -6,7 +6,7 @@ use mochi::semantic::components::{self, tree_edit_distance};
 use mochi::semantic::emit::{self, EmitOptions};
 use mochi::semantic::ir::Doc;
 use mochi::semantic::js::{self, EffectFact, Ex, KeyRef, Lit, StateEffect};
-use mochi::semantic::patterns::{Primitive, StateModel, recognize};
+use mochi::semantic::patterns::{Primitive, RULES, StateModel, recognize};
 use std::path::Path;
 
 fn fixture(name: &str) -> String {
@@ -1121,7 +1121,7 @@ fn a_structural_menu_popup_is_not_also_a_popover() {
 
 #[test]
 fn assembling_natural_gives_a_complete_project_without_a_recovered_bundle() {
-    let root = Path::new(".mochi/trials/20261108-normalized/natural/capture");
+    let root = Path::new(".mochi/evidence/trials/20261108-normalized/natural/capture");
     if !root.join("manifest.json").exists() {
         eprintln!("skipping: {} not present", root.display());
         return;
@@ -1570,7 +1570,7 @@ fn assembling_garden_and_microsoft_keeps_child_routes_apart_and_runs_nothing_fro
             3,
         ),
     ] {
-        let root = Path::new(".mochi/trials").join(dir);
+        let root = Path::new(".mochi/evidence/trials").join(dir);
         if !root.join("manifest.json").exists() {
             eprintln!("skipping: {} not present", root.display());
             continue;
@@ -1633,7 +1633,7 @@ fn percent_decode(s: &str) -> String {
 // ---- real captures (skipped when the workspace evidence is absent) ----------------------
 
 fn capture(dir: &str) -> Option<PageAnalysis> {
-    let root = Path::new(".mochi/trials").join(dir);
+    let root = Path::new(".mochi/evidence/trials").join(dir);
     if !root.join("manifest.json").exists() {
         eprintln!("skipping: {} not present", root.display());
         return None;
@@ -1714,4 +1714,435 @@ fn garden_and_microsoft_controls_are_recognized() {
             assert!(p.contains(&want), "{want:?} in {p:?}");
         }
     }
+}
+
+// ---- golden output --------------------------------------------------------------------------
+//
+// Byte goldens of today's TanStack output, under tests/golden/tanstack/. Nothing here skips: a
+// missing golden is a failure. `MOCHI_GOLDEN_WRITE=1 cargo test --test semantic golden` rewrites
+// them; commit the result only after reviewing its diff. The assembled set holds the template's
+// `.gitignore`, which git applies there: `git status --ignored tests/golden` shows what a plain
+// `git add` leaves out.
+
+#[allow(
+    dead_code,
+    reason = "the catalog `fixture` is for tests/export.rs and tests/interpret.rs"
+)]
+#[path = "support/source_fixture.rs"]
+mod source_fixture;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+type Files = BTreeMap<String, Vec<u8>>;
+
+const GOLDEN: &str = "tests/golden/tanstack";
+
+fn golden_write() -> bool {
+    std::env::var_os("MOCHI_GOLDEN_WRITE").is_some()
+}
+
+/// Compare `files` with the directory `tests/golden/tanstack/<set>`: the same paths, the same
+/// bytes. Every path that differs is named.
+fn golden(set: &str, files: &Files) {
+    let dir = Path::new(GOLDEN).join(set);
+    if golden_write() {
+        let _ = std::fs::remove_dir_all(&dir);
+        for (path, bytes) in files {
+            let file = dir.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, bytes).unwrap();
+        }
+    }
+    let mut committed = Files::new();
+    for entry in walkdir::WalkDir::new(&dir) {
+        let entry = entry.unwrap_or_else(|e| panic!("golden set {set}: {e}"));
+        if entry.file_type().is_file() {
+            let path = entry.path().strip_prefix(&dir).unwrap();
+            committed.insert(
+                path.to_str().unwrap().to_owned(),
+                std::fs::read(entry.path()).unwrap(),
+            );
+        }
+    }
+    let mut differing = Vec::new();
+    for path in committed
+        .keys()
+        .chain(files.keys())
+        .collect::<BTreeSet<_>>()
+    {
+        match (committed.get(path), files.get(path)) {
+            (Some(want), Some(got)) if want == got => {}
+            (Some(want), Some(got)) => {
+                let (want, got) = (String::from_utf8_lossy(want), String::from_utf8_lossy(got));
+                let line = want
+                    .lines()
+                    .zip(got.lines())
+                    .position(|(w, g)| w != g)
+                    .unwrap_or(want.lines().count().min(got.lines().count()));
+                differing.push(format!(
+                    "{path}: line {}\n  golden:  {:?}\n  emitted: {:?}",
+                    line + 1,
+                    want.lines().nth(line).unwrap_or("<end of file>"),
+                    got.lines().nth(line).unwrap_or("<end of file>")
+                ));
+            }
+            (Some(_), None) => differing.push(format!("{path}: in the golden set, not emitted")),
+            (None, _) => differing.push(format!("{path}: emitted, not in the golden set")),
+        }
+    }
+    assert!(
+        differing.is_empty(),
+        "{} file(s) differ from {}:\n{}",
+        differing.len(),
+        dir.display(),
+        differing.join("\n")
+    );
+}
+
+/// A bridge shaped like the style translation: it answers for every element and takes over what
+/// the inline `style` attribute declares. Unlike `EveryElement` and its one class, the answer
+/// names the element and its captured classes, so a golden shows what the bridge was asked.
+struct Translated;
+impl emit::StyleBridge for Translated {
+    fn class_name(&self, doc: &Doc, node: usize, original: &[String]) -> String {
+        std::iter::once(&doc.node(node).tag)
+            .chain(original)
+            .map(|name| format!("tw-{name}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+    fn translates_inline_styles(&self) -> bool {
+        true
+    }
+}
+
+/// What the fixture files do not hold: a lone toggle, a disclosure, inline styles (kept and
+/// transient), spaces between inline siblings, an svg, a custom element with its own attribute,
+/// an image with a `srcset`, and the `<p>` that [`golden_markup`] makes hold a `<div>`.
+const GOLDEN_MARKUP: &str = r#"<body class="js-body page"><main>
+<div class="sound"><button type="button" aria-pressed="false" aria-label="Mute">m</button></div>
+<div class="plans"><h2>Plans overview</h2><button type="button" aria-expanded="false" aria-controls="pp">Plans</button><div id="pp" inert><p>Pro plan</p></div><p>Footer note</p></div>
+<div class="slot" style="left: 246px; top: 68.5px; --gap: 3px; transform: scale(0.04, 0.07); opacity: 0"></div><div style="opacity: 0"></div>
+<h1><span>1</span> <span>Natural</span><span> is</span></h1>
+<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4z" stroke-width="2"></path></svg>
+<core-tabs active-tab="one"><span slot="tab">One</span></core-tabs>
+<img src="/image.png?size=small" alt="Small" srcset="/image.png?size=small 1x, /image.png?size=large 2x">
+<p class="lede"><span class="block">x</span></p>
+</main></body>"#;
+
+/// [`GOLDEN_MARKUP`] followed by the repeated [`CARDS`].
+fn golden_markup() -> Doc {
+    let mut doc = Doc::from_html(&format!("{GOLDEN_MARKUP}{CARDS}"));
+    // A DOM built by script may nest a block in a <p>; the HTML parser cannot produce that.
+    let block = doc.nodes.iter().position(|n| n.has_class("block")).unwrap();
+    doc.nodes[block].tag = "div".to_owned();
+    doc
+}
+
+/// The dialog bundle with one more effect: the route change that closes the dialog.
+fn golden_route_dialog() -> String {
+    let source = fixture("dialog-react.js");
+    let at = source.find("return n.jsxs").unwrap();
+    format!(
+        "{}const{{pathname:p}}=useLoc();x.useEffect(()=>{{setOpen(!1)}},[p]);{}",
+        &source[..at],
+        &source[at..]
+    )
+}
+
+/// The fixtures as the tests above pair them, and the two cases they do not hold.
+fn golden_cases() -> Vec<(&'static str, PageAnalysis)> {
+    let route_dialog = js::extract("dialog-route.js", &golden_route_dialog());
+    vec![
+        ("accordion", analysis("accordion.html", &[])),
+        (
+            "accordion-index",
+            analysis("accordion-index.html", &["accordion-index.js"]),
+        ),
+        ("controls", analysis("controls.html", &[])),
+        ("dialog", dialog_analysis()),
+        (
+            "dialog-route",
+            PageAnalysis::from_parts(
+                "dialog.html",
+                Doc::from_html(&fixture("dialog.html")),
+                vec![route_dialog],
+            ),
+        ),
+        (
+            "markup",
+            PageAnalysis::from_parts("markup", golden_markup(), Vec::new()),
+        ),
+        ("nav-hover", analysis("nav-hover.html", &["nav-hover.js"])),
+        ("tabs-aria", analysis("tabs-aria.html", &[])),
+    ]
+}
+
+/// Everything `emit::emit` returns for a page, as files: the sources at their project paths, the
+/// page body as `page.jsx`, and the rest (names, gaps, skips, counts) as `emitted.json`.
+fn golden_emit(a: &PageAnalysis, style: &dyn emit::StyleBridge) -> (emit::Emitted, Files) {
+    let e = emit::emit(
+        a,
+        &EmitOptions {
+            style,
+            namespace: "fx",
+            page: true,
+            urls: None,
+        },
+    );
+    let mut files: Files = e
+        .files
+        .iter()
+        .map(|(path, text)| (path.clone(), text.clone().into_bytes()))
+        .collect();
+    let mut rest = serde_json::to_value(&e).unwrap();
+    rest.as_object_mut().unwrap().remove("files");
+    let jsx = rest["page"].as_object_mut().unwrap().remove("jsx").unwrap();
+    files.insert("page.jsx".into(), jsx.as_str().unwrap().into());
+    files.insert(
+        "emitted.json".into(),
+        serde_json::to_vec_pretty(&rest).unwrap(),
+    );
+    (e, files)
+}
+
+#[test]
+fn golden_emit_output_of_every_fixture() {
+    let bridges: [(&str, &dyn emit::StyleBridge); 2] = [
+        ("captured", &emit::OriginalClasses),
+        ("translated", &Translated),
+    ];
+    let mut all = Files::new();
+    for (case, a) in golden_cases() {
+        for (styles, bridge) in bridges {
+            let (_, files) = golden_emit(&a, bridge);
+            assert!(
+                files == golden_emit(&a, bridge).1,
+                "{case}: two runs differ"
+            );
+            for (path, bytes) in files {
+                all.insert(format!("{case}/{styles}/{path}"), bytes);
+            }
+        }
+    }
+    golden("emit", &all);
+}
+
+/// A parsed document as capture nodes: the IR keeps capture order, so node ids carry over.
+fn capture_nodes(doc: &Doc) -> serde_json::Value {
+    let node = |n: &mochi::semantic::ir::Node| match &n.text {
+        Some(text) => source_fixture::text(n.parent.unwrap(), text),
+        None => {
+            let attrs: Vec<_> = n
+                .attrs
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect();
+            source_fixture::element(n.parent, &n.tag, &attrs)
+        }
+    };
+    doc.nodes.iter().map(node).collect()
+}
+
+/// The same fixtures as a three-route capture: `/` (the dialog with both of its effects, tabs,
+/// hover navigation, head facts in the snapshot and in the mirrored response), `/models/` (a
+/// trailing slash and the parent of the next route; the controls and the controlled accordion)
+/// and `/models/x` (the markup case).
+fn golden_capture(root: &Path) {
+    let page = |path: &str, title: &str, doc: Doc, site: &[(&str, String)]| source_fixture::Page {
+        url: format!("https://example.test{path}"),
+        title: title.to_owned(),
+        nodes: capture_nodes(&doc),
+        head: serde_json::json!({}),
+        site: site
+            .iter()
+            .map(|(path, contents)| ((*path).to_owned(), contents.clone()))
+            .collect(),
+    };
+    let home = format!(
+        "{}{}{}",
+        fixture("dialog.html"),
+        fixture("tabs-aria.html"),
+        fixture("nav-hover.html")
+    );
+    let models = format!(
+        "<body class=\"models\">{}{}</body>",
+        fixture("controls.html"),
+        fixture("accordion-index.html")
+    );
+    let response = r#"<html><head><link rel="stylesheet" href="/a.css"><link rel="icon" href="/brand.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@type":"WebSite","name":"Fixture","description":"closes <\/script> early"}</script></head></html>"#;
+    let mut pages = [
+        page(
+            "/",
+            "Fixture home",
+            Doc::from_html(&home),
+            &[
+                ("index.html", response.to_owned()),
+                ("dialog-route.js", golden_route_dialog()),
+                ("nav-hover.js", fixture("nav-hover.js")),
+            ],
+        ),
+        page(
+            "/models/",
+            "Models",
+            Doc::from_html(&models),
+            &[("accordion-index.js", fixture("accordion-index.js"))],
+        ),
+        page("/models/x", "Model X", golden_markup(), &[]),
+    ];
+    pages[0].head = serde_json::json!({
+        "canonical": "https://example.test/",
+        "meta": [
+            {"name": "description", "content": "A fixture"},
+            {"name": "viewport", "content": "width=device-width, initial-scale=1"},
+            {"property": "og:title", "content": "Fixture home"},
+            {"http_equiv": "refresh", "content": "30"},
+            {"name": "next-size-adjust", "content": ""},
+        ],
+    });
+    source_fixture::capture(root, &pages, 1, true);
+}
+
+/// The assembled project of [`golden_capture`], with captured class names and no tokens run.
+fn golden_project() -> Files {
+    use mochi::semantic::project::{Options, StyleSource, assemble};
+    let dir = tempfile::tempdir().unwrap();
+    golden_capture(dir.path());
+    let options = Options {
+        viewport: None,
+        routes: None,
+        tokens: false,
+        styles: StyleSource::CapturedSheets,
+    };
+    let project = assemble(dir.path(), &options).unwrap();
+    // The report and the README name the capture directory, here a temporary one.
+    let at = dir.path().display().to_string();
+    let stable = |bytes: Vec<u8>| match String::from_utf8(bytes) {
+        Ok(text) => text.replace(&at, "<capture>").into_bytes(),
+        Err(binary) => binary.into_bytes(),
+    };
+    project
+        .files
+        .into_iter()
+        .map(|(path, bytes)| (path, stable(bytes)))
+        .collect()
+}
+
+#[test]
+fn golden_assembled_project_of_the_fixture_capture() {
+    let files = golden_project();
+    assert!(files == golden_project(), "two assemblies differ");
+    golden("assemble", &files);
+}
+
+#[test]
+fn golden_sets_hold_every_emitter_both_effects_and_the_two_markup_rewrites() {
+    // Every primitive a rule recognizes that has an emitter. One that no rule recognizes never
+    // reaches the emitter, so no golden of it can exist.
+    let supported: BTreeSet<Primitive> = RULES
+        .iter()
+        .map(|rule| rule.primitive)
+        .filter(|p| emit::supported(*p))
+        .collect();
+    // Emitted sources only: the reports and `emitted.json` describe a rewrite in prose.
+    let text = |files: &Files| -> String {
+        files
+            .iter()
+            .filter(|(path, _)| path.starts_with("src/") || *path == "page.jsx")
+            .map(|(_, bytes)| String::from_utf8_lossy(bytes))
+            .collect()
+    };
+    let mut emitted = BTreeSet::new();
+    let mut captured = text(&golden_project());
+    let mut translated = String::new();
+    for (_, a) in golden_cases() {
+        let (e, files) = golden_emit(&a, &emit::OriginalClasses);
+        emitted.extend(e.components.iter().map(|c| c.primitive));
+        captured.push_str(&text(&files));
+        translated.push_str(&text(&golden_emit(&a, &Translated).1));
+    }
+    for p in supported {
+        assert!(emitted.contains(&p), "no golden holds a {p:?} composition");
+    }
+    for (what, needle) in [
+        ("the media-query effect", "window.matchMedia("),
+        ("the dependency effect", "}, [pathname])"),
+        ("a <p> that held a block", "role=\"paragraph\""),
+        ("an inline style carried as an object", "style={{"),
+    ] {
+        assert!(captured.contains(needle), "no golden holds {what}");
+    }
+    // The inline-style skip: the element is there, translated, and its style attribute is not.
+    assert!(
+        translated.contains("tw-slot") && !translated.contains("style="),
+        "no golden holds an element whose inline style the translation takes over"
+    );
+}
+
+/// Names of the output framework. Where `src/semantic` spells them is what a second target has
+/// to untangle; `js/` is left out because it reads the original site's React bundle (input).
+const FRAMEWORK_LITERALS: [&str; 11] = [
+    "@base-ui/react",
+    "@tanstack/",
+    "className",
+    "useState",
+    "useEffect",
+    "ReactNode",
+    "tailwindcss",
+    "createFileRoute",
+    "'use client'",
+    "motion/react",
+    "from 'react'",
+];
+
+/// A ratchet beside the goldens: per file, the number of framework literals may fall but not
+/// rise above `tests/golden/tanstack/coupling.json`. It counts text (comments and tests too),
+/// so it shows a trend and proves nothing about a literal built by concatenation.
+#[test]
+fn golden_coupling_counts_do_not_rise() {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in walkdir::WalkDir::new("src/semantic") {
+        let entry = entry.unwrap();
+        let file = entry.path().to_str().unwrap();
+        if !file.ends_with(".rs") || file.starts_with("src/semantic/js/") {
+            continue;
+        }
+        let source = std::fs::read_to_string(entry.path()).unwrap();
+        let count: usize = FRAMEWORK_LITERALS
+            .iter()
+            .map(|literal| source.matches(literal).count())
+            .sum();
+        if count > 0 {
+            counts.insert(file.to_owned(), count);
+        }
+    }
+    let ledger = Path::new(GOLDEN).join("coupling.json");
+    let mut committed: BTreeMap<String, usize> =
+        serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+    if golden_write() {
+        // Regeneration only lowers the ledger; a rise is a hand edit of coupling.json.
+        committed = committed
+            .into_iter()
+            .map(|(file, before)| {
+                let now = counts.get(&file).copied().unwrap_or(0);
+                (file, now.min(before))
+            })
+            .filter(|(_, count)| *count > 0)
+            .collect();
+        let json = serde_json::to_string_pretty(&committed).unwrap();
+        std::fs::write(&ledger, json + "\n").unwrap();
+    }
+    let risen: Vec<String> = counts
+        .iter()
+        .map(|(file, count)| (file, committed.get(file).copied().unwrap_or(0), count))
+        .filter(|(_, before, count)| *count > before)
+        .map(|(file, before, count)| format!("{file}: {before} -> {count}"))
+        .collect();
+    assert!(
+        risen.is_empty(),
+        "framework literals rose above {}:\n{}",
+        ledger.display(),
+        risen.join("\n")
+    );
 }

@@ -1,0 +1,35 @@
+{
+  "name": "mochi-reconstructed",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "bun": ">=1.4.4"
+  },
+  "scripts": {
+    "dev": "bun --bun vite dev --host 127.0.0.1",
+    "build": "bun --bun vite build",
+    "check": "bun --bun svelte-kit sync && bun --bun svelte-check --output machine --fail-on-warnings",
+    "start": "bun ./build"
+  },
+  "imports": {
+    "#lib/*": "./src/lib/*"
+  },
+  "dependencies": {
+    "bits-ui": "2.22.0",
+    "@internationalized/date": "3.12.4"
+  },
+  "devDependencies": {
+    "@sveltejs/kit": "3.4.0",
+    "@sveltejs/adapter-bun": "1.0.2",
+    "@sveltejs/adapter-static": "4.0.1",
+    "@sveltejs/vite-plugin-svelte": "7.3.2",
+    "svelte": "5.59.1",
+    "svelte-check": "4.7.8",
+    "vite": "8.3.6",
+    "typescript": "6.0.3",
+    "tailwindcss": "4.3.5",
+    "@tailwindcss/vite": "4.3.5"
+  },
+  "packageManager": "bun@1.4.4"
+}

@@ -1,0 +1,17 @@
+{
+  "source": "<pre>\n  line one\n    line two\n\n</pre>\n<pre><code> lead\ntrail </code></pre>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><pre>\n  line one\n    line two\n\n</pre> <pre><code> lead\ntrail </code></pre><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

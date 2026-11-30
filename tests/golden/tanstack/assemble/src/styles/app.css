@@ -1,0 +1,5 @@
+/* Tailwind v4 theme and utilities, no preflight: the captured site's own reset is part of the
+ * styles that were translated. The imports below are added by the assembler. */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);

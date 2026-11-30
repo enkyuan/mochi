@@ -1,0 +1,106 @@
+{
+  "components": [
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/dark-mode-switch.tsx",
+      "gaps": [
+        "Switch.Thumb is a styling element absent from the captured DOM; emitted as part of the composition",
+        "native <input> is replaced by the primitive's own hidden input; name/value/form attributes carry over"
+      ],
+      "match_id": 3,
+      "name": "DarkModeSwitch",
+      "name_source": "accessible name `Dark mode`",
+      "primitive": "switch"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/view-toggle-group.tsx",
+      "gaps": [
+        "ToggleGroup keeps the original aria-pressed semantics; when the buttons switch which content is visible, Tabs would be the more accurate role, but the DOM does not say so",
+        "the state used by the original to switch the visible content is not part of this component; bind it through value/onValueChange"
+      ],
+      "match_id": 7,
+      "name": "ViewToggleGroup",
+      "name_source": "accessible name `View`",
+      "primitive": "toggle-group"
+    }
+  ],
+  "custom_attributes": 0,
+  "custom_elements": [],
+  "group_components": [],
+  "inline_style_attributes_dropped": 0,
+  "page": {
+    "covered_elements": 4,
+    "elements": 27,
+    "elements_dropped": {},
+    "hooks": [],
+    "imports": [
+      "import { DarkModeSwitch } from '@/components/fx/dark-mode-switch'",
+      "import { ViewToggleGroup } from '@/components/fx/view-toggle-group'"
+    ],
+    "placed": [
+      "DarkModeSwitch",
+      "ViewToggleGroup"
+    ],
+    "raw_elements": 23,
+    "scripts_omitted": 0,
+    "unplaced": []
+  },
+  "skipped": [
+    {
+      "match_id": 0,
+      "primitive": "combobox",
+      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
+    },
+    {
+      "match_id": 1,
+      "primitive": "select",
+      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
+    },
+    {
+      "match_id": 2,
+      "primitive": "menu",
+      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
+    },
+    {
+      "match_id": 4,
+      "primitive": "checkbox",
+      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
+    },
+    {
+      "match_id": 5,
+      "primitive": "radio-group",
+      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
+    },
+    {
+      "match_id": 6,
+      "primitive": "tooltip",
+      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
+    },
+    {
+      "match_id": 8,
+      "primitive": "field",
+      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
+    },
+    {
+      "match_id": 9,
+      "primitive": "field",
+      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
+    },
+    {
+      "match_id": 10,
+      "primitive": "button",
+      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
+    }
+  ],
+  "skipped_groups": [],
+  "state_classes_dropped": [],
+  "svg_subtrees": 0,
+  "ui_primitives": [
+    "switch",
+    "toggle",
+    "toggle-group"
+  ]
+}

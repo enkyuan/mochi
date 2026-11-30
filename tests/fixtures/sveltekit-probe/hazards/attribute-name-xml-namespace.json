@@ -1,0 +1,25 @@
+{
+  "source": "<p xml:lang=\"en\">colon in an attribute name</p>\n<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xml:space=\"preserve\" viewBox=\"0 0 10 10\">\n  <use xlink:href=\"#shape\" />\n</svg>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><p xml:lang=\"en\">colon in an attribute name</p> <svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xml:space=\"preserve\" viewBox=\"0 0 10 10\"><use xlink:href=\"#shape\"></use></svg><!--]-->"
+  },
+  "css": null,
+  "check": [
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 1,
+      "code": 2353,
+      "message": "Object literal may only specify known properties, and '\"xml:lang\"' does not exist in type 'HTMLProps<\"p\", HTMLAttributes<any>>'."
+    }
+  ]
+}
