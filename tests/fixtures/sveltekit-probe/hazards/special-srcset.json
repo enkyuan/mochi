@@ -1,0 +1,17 @@
+{
+  "source": "<img srcset=\"/a.png 1x, /b.png 2x\" sizes=\"(max-width: 600px) 100vw, 50vw\" src=\"/a.png\" alt=\"\" loading=\"lazy\" decoding=\"async\" fetchpriority=\"high\" />\n<picture><source srcset=\"/a.avif\" type=\"image/avif\" media=\"(min-width: 600px)\" /><img src=\"/a.png\" alt=\"\" /></picture>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><img srcset=\"/a.png 1x, /b.png 2x\" sizes=\"(max-width: 600px) 100vw, 50vw\" src=\"/a.png\" alt=\"\" loading=\"lazy\" decoding=\"async\" fetchpriority=\"high\"/> <picture><source srcset=\"/a.avif\" type=\"image/avif\" media=\"(min-width: 600px)\"/><img src=\"/a.png\" alt=\"\"/></picture><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

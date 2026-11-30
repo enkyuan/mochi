@@ -1,0 +1,286 @@
+{
+  "tags": [
+    "a",
+    "address",
+    "article",
+    "aside",
+    "base",
+    "basefont",
+    "bgsound",
+    "blockquote",
+    "body",
+    "button",
+    "caption",
+    "col",
+    "colgroup",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "footer",
+    "form",
+    "frame",
+    "frameset",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hgroup",
+    "hr",
+    "html",
+    "li",
+    "link",
+    "main",
+    "menu",
+    "meta",
+    "nav",
+    "noframes",
+    "noscript",
+    "ol",
+    "optgroup",
+    "option",
+    "p",
+    "pre",
+    "rp",
+    "rt",
+    "script",
+    "section",
+    "select",
+    "span",
+    "style",
+    "table",
+    "tbody",
+    "td",
+    "template",
+    "tfoot",
+    "th",
+    "thead",
+    "title",
+    "tr",
+    "ul"
+  ],
+  "direct": {
+    "a": {
+      "node_invalid_placement": "a body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "address": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "article": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "aside": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "blockquote": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "body": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "button": {
+      "node_invalid_placement": "body button caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "caption": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "colgroup": {
+      "node_invalid_placement": "a address article aside base basefont bgsound blockquote body button caption colgroup dd div dl dt fieldset footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html li link main menu meta nav noframes noscript ol optgroup option p pre rp rt script section select span style table tbody td tfoot th thead title tr ul"
+    },
+    "dd": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr",
+      "element_invalid_closing_tag_autoclosed": "dd dt"
+    },
+    "div": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "dl": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "dt": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr",
+      "element_invalid_closing_tag_autoclosed": "dd dt"
+    },
+    "fieldset": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "footer": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "form": {
+      "node_invalid_placement": "body caption col colgroup form frame frameset head html tbody td tfoot th thead tr"
+    },
+    "frameset": {
+      "node_invalid_placement": "a address article aside base basefont bgsound blockquote body button caption col colgroup dd div dl dt fieldset footer form frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html li link main menu meta nav noframes noscript ol optgroup option p pre rp rt script section select span style table tbody td template tfoot th thead title tr ul"
+    },
+    "h1": {
+      "node_invalid_placement": "body caption col colgroup frame frameset h1 h2 h3 h4 h5 h6 head html tbody td tfoot th thead tr"
+    },
+    "h2": {
+      "node_invalid_placement": "body caption col colgroup frame frameset h1 h2 h3 h4 h5 h6 head html tbody td tfoot th thead tr"
+    },
+    "h3": {
+      "node_invalid_placement": "body caption col colgroup frame frameset h1 h2 h3 h4 h5 h6 head html tbody td tfoot th thead tr"
+    },
+    "h4": {
+      "node_invalid_placement": "body caption col colgroup frame frameset h1 h2 h3 h4 h5 h6 head html tbody td tfoot th thead tr"
+    },
+    "h5": {
+      "node_invalid_placement": "body caption col colgroup frame frameset h1 h2 h3 h4 h5 h6 head html tbody td tfoot th thead tr"
+    },
+    "h6": {
+      "node_invalid_placement": "body caption col colgroup frame frameset h1 h2 h3 h4 h5 h6 head html tbody td tfoot th thead tr"
+    },
+    "head": {
+      "node_invalid_placement": "a address article aside blockquote body button caption col colgroup dd div dl dt fieldset footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html li main menu nav ol optgroup option p pre rp rt section select span table tbody td tfoot th thead tr ul"
+    },
+    "header": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "hgroup": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "html": {
+      "node_invalid_placement": "a address article aside base basefont bgsound blockquote button caption col colgroup dd div dl dt fieldset footer form frame h1 h2 h3 h4 h5 h6 header hgroup hr html li link main menu meta nav noframes noscript ol optgroup option p pre rp rt script section select span style table tbody td template tfoot th thead title tr ul"
+    },
+    "li": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr",
+      "element_invalid_closing_tag_autoclosed": "li"
+    },
+    "main": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "menu": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "nav": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "noframes": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "noscript": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "ol": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "optgroup": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr",
+      "element_invalid_closing_tag_autoclosed": "optgroup"
+    },
+    "option": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr",
+      "element_invalid_closing_tag_autoclosed": "optgroup option"
+    },
+    "p": {
+      "element_invalid_closing_tag_autoclosed": "address article aside blockquote div dl fieldset footer form h1 h2 h3 h4 h5 h6 header hgroup hr main menu nav ol p pre section table ul",
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "pre": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "rp": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr",
+      "element_invalid_closing_tag_autoclosed": "rp rt"
+    },
+    "rt": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr",
+      "element_invalid_closing_tag_autoclosed": "rp rt"
+    },
+    "section": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "select": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "span": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    },
+    "table": {
+      "node_invalid_placement": "a address article aside base basefont bgsound blockquote body button col dd div dl dt fieldset footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html li link main menu meta nav noframes noscript ol optgroup option p pre rp rt section select span table td th title tr ul"
+    },
+    "tbody": {
+      "node_invalid_placement": "a address article aside base basefont bgsound blockquote body button caption col colgroup dd div dl dt fieldset footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html li link main menu meta nav noframes noscript ol optgroup option p pre rp rt section select span table td th thead title ul",
+      "element_invalid_closing_tag_autoclosed": "tbody tfoot"
+    },
+    "td": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody tfoot thead",
+      "element_invalid_closing_tag_autoclosed": "td th tr"
+    },
+    "tfoot": {
+      "node_invalid_placement": "a address article aside base basefont bgsound blockquote body button caption col colgroup dd div dl dt fieldset footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html li link main menu meta nav noframes noscript ol optgroup option p pre rp rt section select span table td tfoot th thead title ul",
+      "element_invalid_closing_tag_autoclosed": "tbody"
+    },
+    "th": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody tfoot thead",
+      "element_invalid_closing_tag_autoclosed": "td th tr"
+    },
+    "thead": {
+      "node_invalid_placement": "a address article aside base basefont bgsound blockquote body button caption col colgroup dd div dl dt fieldset footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html li link main menu meta nav noframes noscript ol optgroup option p pre rp rt section select span table td th thead title ul",
+      "element_invalid_closing_tag_autoclosed": "tbody tfoot"
+    },
+    "tr": {
+      "node_invalid_placement": "a address article aside base basefont bgsound blockquote body button caption col colgroup dd div dl dt fieldset footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html li link main menu meta nav noframes noscript ol optgroup option p pre rp rt section select span table tfoot thead title ul",
+      "element_invalid_closing_tag_autoclosed": "tbody tr"
+    },
+    "ul": {
+      "node_invalid_placement": "body caption col colgroup frame frameset head html tbody td tfoot th thead tr"
+    }
+  },
+  "throughSpan": {
+    "a": {
+      "node_invalid_placement": "a"
+    },
+    "button": {
+      "node_invalid_placement": "button"
+    },
+    "dd": {
+      "node_invalid_placement": "dd dt"
+    },
+    "dt": {
+      "node_invalid_placement": "dd dt"
+    },
+    "form": {
+      "node_invalid_placement": "form"
+    },
+    "h1": {
+      "node_invalid_placement": "h1 h2 h3 h4 h5 h6"
+    },
+    "h2": {
+      "node_invalid_placement": "h1 h2 h3 h4 h5 h6"
+    },
+    "h3": {
+      "node_invalid_placement": "h1 h2 h3 h4 h5 h6"
+    },
+    "h4": {
+      "node_invalid_placement": "h1 h2 h3 h4 h5 h6"
+    },
+    "h5": {
+      "node_invalid_placement": "h1 h2 h3 h4 h5 h6"
+    },
+    "h6": {
+      "node_invalid_placement": "h1 h2 h3 h4 h5 h6"
+    },
+    "optgroup": {
+      "node_invalid_placement": "optgroup"
+    },
+    "option": {
+      "node_invalid_placement": "optgroup option"
+    },
+    "p": {
+      "node_invalid_placement": "address article aside blockquote div dl fieldset footer form h1 h2 h3 h4 h5 h6 header hgroup hr main menu nav ol p pre section table ul"
+    },
+    "rp": {
+      "node_invalid_placement": "rp rt"
+    },
+    "rt": {
+      "node_invalid_placement": "rp rt"
+    }
+  }
+}

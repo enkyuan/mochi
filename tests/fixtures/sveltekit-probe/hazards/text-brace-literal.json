@@ -1,0 +1,17 @@
+{
+  "source": "<p>a {'{'} b {'}'} c</p>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><p>a { b } c</p><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

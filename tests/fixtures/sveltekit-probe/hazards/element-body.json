@@ -1,0 +1,17 @@
+{
+  "source": "<body class=\"page\"><p>y</p></body>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><body class=\"page\"><p>y</p></body><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

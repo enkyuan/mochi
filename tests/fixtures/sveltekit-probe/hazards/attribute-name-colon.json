@@ -1,0 +1,164 @@
+{
+  "source": "<div x-on:click=\"open = true\"></div>\n<div x-bind:class=\"cls\"></div>\n<div wire:click=\"save\"></div>\n<div hx-on:click=\"go()\"></div>\n<div v-bind:foo=\"1\"></div>\n<div fb:like=\"x\"></div>\n",
+  "server": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 1,
+        "code": "attribute_illegal_colon",
+        "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+      },
+      {
+        "line": 2,
+        "code": "attribute_illegal_colon",
+        "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+      },
+      {
+        "line": 3,
+        "code": "attribute_illegal_colon",
+        "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+      },
+      {
+        "line": 4,
+        "code": "attribute_illegal_colon",
+        "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+      },
+      {
+        "line": 5,
+        "code": "attribute_illegal_colon",
+        "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+      },
+      {
+        "line": 6,
+        "code": "attribute_illegal_colon",
+        "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+      }
+    ]
+  },
+  "client": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 1,
+        "code": "attribute_illegal_colon",
+        "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+      },
+      {
+        "line": 2,
+        "code": "attribute_illegal_colon",
+        "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+      },
+      {
+        "line": 3,
+        "code": "attribute_illegal_colon",
+        "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+      },
+      {
+        "line": 4,
+        "code": "attribute_illegal_colon",
+        "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+      },
+      {
+        "line": 5,
+        "code": "attribute_illegal_colon",
+        "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+      },
+      {
+        "line": 6,
+        "code": "attribute_illegal_colon",
+        "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+      }
+    ]
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><div x-on:click=\"open = true\"></div> <div x-bind:class=\"cls\"></div> <div wire:click=\"save\"></div> <div hx-on:click=\"go()\"></div> <div v-bind:foo=\"1\"></div> <div fb:like=\"x\"></div><!--]-->"
+  },
+  "css": null,
+  "check": [
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 1,
+      "code": "attribute_illegal_colon",
+      "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 2,
+      "code": "attribute_illegal_colon",
+      "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 3,
+      "code": "attribute_illegal_colon",
+      "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 4,
+      "code": "attribute_illegal_colon",
+      "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 5,
+      "code": "attribute_illegal_colon",
+      "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 6,
+      "code": "attribute_illegal_colon",
+      "message": "Attributes should not contain ':' characters to prevent ambiguity with Svelte directives\nhttps://svelte.dev/e/attribute_illegal_colon"
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 1,
+      "code": 2353,
+      "message": "Object literal may only specify known properties, and '\"x-on:click\"' does not exist in type 'HTMLProps<\"div\", HTMLAttributes<any>>'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 2,
+      "code": 2353,
+      "message": "Object literal may only specify known properties, and '\"x-bind:class\"' does not exist in type 'HTMLProps<\"div\", HTMLAttributes<any>>'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 3,
+      "code": 2353,
+      "message": "Object literal may only specify known properties, and '\"wire:click\"' does not exist in type 'HTMLProps<\"div\", HTMLAttributes<any>>'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 4,
+      "code": 2353,
+      "message": "Object literal may only specify known properties, and '\"hx-on:click\"' does not exist in type 'HTMLProps<\"div\", HTMLAttributes<any>>'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 5,
+      "code": 2353,
+      "message": "Object literal may only specify known properties, and '\"v-bind:foo\"' does not exist in type 'HTMLProps<\"div\", HTMLAttributes<any>>'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 6,
+      "code": 2353,
+      "message": "Object literal may only specify known properties, and '\"fb:like\"' does not exist in type 'HTMLProps<\"div\", HTMLAttributes<any>>'."
+    }
+  ]
+}

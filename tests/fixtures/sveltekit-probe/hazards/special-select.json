@@ -1,0 +1,17 @@
+{
+  "source": "<select><option value=\"a\">A</option><option value=\"b\" selected>B</option></select>\n<select multiple><option selected>1</option><option selected>2</option></select>\n<select value=\"b\"><option value=\"a\">A</option><option value=\"b\">B</option></select>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><select><option value=\"a\">A</option><option value=\"b\" selected=\"\">B</option></select> <select multiple=\"\"><option selected=\"\">1</option><option selected=\"\">2</option></select> <select><option value=\"a\">A</option><option value=\"b\" selected=\"\">B</option></select><!--]-->"
+  },
+  "css": null,
+  "check": []
+}
