@@ -833,6 +833,15 @@ fn translate_raw(
     rules: &[&str],
     extra: serde_json::Value,
 ) -> StylePlan {
+    try_translate_raw(nodes, computed, rules, extra).unwrap()
+}
+
+fn try_translate_raw(
+    nodes: &[RawNode],
+    computed: &[(&str, &str)],
+    rules: &[&str],
+    extra: serde_json::Value,
+) -> anyhow::Result<StylePlan> {
     let dir = tempfile::tempdir().unwrap();
     let pages = dir.path().join("reconstruction").join("pages");
     std::fs::create_dir_all(&pages).unwrap();
@@ -861,6 +870,11 @@ fn translate_raw(
         })
         .collect();
     nodes.extend(texts);
+    if let Some(scrolled) = extra.get("__scrolled") {
+        let dir = dir.path().join("reconstruction").join("scrolled");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("page-00000-1000x800.json"), scrolled.to_string()).unwrap();
+    }
     let mut page = json!({
         "url": "https://t.test/", "viewport": {"width": 1000, "height": 800}, "color_scheme": "dark",
         "nodes": nodes,
@@ -869,16 +883,27 @@ fn translate_raw(
     });
     if let (Some(p), Some(e)) = (page.as_object_mut(), extra.as_object()) {
         for (k, v) in e {
-            p.insert(k.clone(), v.clone());
+            if !k.starts_with("__") {
+                p.insert(k.clone(), v.clone());
+            }
         }
     }
     std::fs::write(pages.join("page-00000-1000x800.json"), page.to_string()).unwrap();
+    // `__other: [width, scrolled]`: the same page also captured at a narrower `width`, with its
+    // own scrolled-state file.
+    if let Some(o) = extra.get("__other") {
+        page["viewport"]["width"] = o[0].clone();
+        let name = format!("page-00000-{}x800.json", o[0]);
+        std::fs::write(pages.join(&name), page.to_string()).unwrap();
+        let dir = dir.path().join("reconstruction").join("scrolled");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), o[1].to_string()).unwrap();
+    }
     translate(
         dir.path(),
         Path::new("reconstruction/pages/page-00000-1000x800.json"),
         &StyleOptions::standard(),
     )
-    .unwrap()
 }
 
 fn emitted(p: &StylePlan, node: usize) -> String {
@@ -1046,6 +1071,18 @@ fn garden_home_reveals_its_fades_when_the_capture_is_available() {
     assert!(t.hidden_by_opacity <= 3, "{t:?}");
     let u = &p.report.untranslated;
     assert!((20..=40).contains(&u.reveal_pre_state_elements), "{u:?}");
+    // The scrolled-state files: at 1440 almost nothing is shown at the end of the scroll (the
+    // story fades out behind the visitor); the 768 and 375 captures' files carry the reveals.
+    eprintln!(
+        "scrolled: end state {}, stale {}, unmatched {}",
+        u.scrolled_end_state_elements, u.scrolled_stale_properties, u.scrolled_unmatched_entries
+    );
+    assert!(
+        (600..=760).contains(&u.scrolled_end_state_elements),
+        "{u:?}"
+    );
+    assert_eq!(u.scrolled_stale_properties, 0, "{u:?}");
+    assert_eq!(u.scrolled_unmatched_entries, 0, "{u:?}");
     assert_eq!(p.report.check.different, 0, "{:?}", p.report.check.samples);
     // Known toggles stay hidden: the CTA arrows shown by an ancestor's hover.
     let raw: serde_json::Value =
@@ -1416,4 +1453,341 @@ fn a_zero_opacity_rule_spelled_with_a_decimal_is_not_a_show_rule_and_short_durat
     };
     assert!(opacity_shown(&reduced("0ms"), 2));
     assert!(!opacity_shown(&reduced("0.05s"), 2));
+}
+
+#[test]
+fn the_measured_scrolled_state_is_written_for_what_it_shows_and_nothing_else() {
+    let a = |k: &'static str, v: &'static str| (k, v);
+    let p = translate_raw(
+        &[
+            (None, "html", vec![a("class", "")]),
+            (Some(0), "body", vec![a("class", "")]),
+            (Some(1), "div", vec![a("class", "card")]),
+            (Some(1), "div", vec![a("class", "hero")]),
+            (Some(1), "div", vec![a("class", "pulse")]),
+            (Some(1), "div", vec![a("class", "stale")]),
+        ],
+        &[
+            ("font-size", "16px"),
+            ("opacity", "0"),
+            ("visibility", "hidden"),
+            ("transform", "matrix(0.8, 0, 0, 0.8, 0, 0)"),
+        ],
+        &[".card, .hero, .pulse, .stale { opacity: 0; visibility: hidden; transform: scale(0.8) }"],
+        json!({"__scrolled": {
+        "version": 3, "viewport": "1000x800", "scroll_height": 3000, "elements": 4,
+        "shown": ["0", "2", "3", "9"],
+        "changed": [
+            // shown after the scroll: opacity, visibility and the scale are all taken
+            ["0", "div", "card", {
+                "opacity": ["0", "1"], "visibility": ["hidden", "visible"],
+                "transform": ["matrix(0.8, 0, 0, 0.8, 0, 0)", "matrix(1, 0, 0, 1, 0, 0)"]}],
+            // hidden again at the end: not taken
+            ["1", "div", "hero", {"opacity": ["0", "0"], "visibility": ["visible", "hidden"]}],
+            // mid-animation value: not taken
+            ["2", "div", "pulse", {"opacity": ["0", "0.43"]}],
+            // the load value the collector saw is not the snapshot's: counted, not taken
+            ["3", "div", "stale", {"opacity": ["0.5", "1"]}],
+            // no such element
+            ["9", "div", "ghost", {"opacity": ["0", "1"]}],
+        ]}}),
+    );
+    let all = |n: usize| emitted(&p, n);
+    let card = all(2);
+    assert!(
+        card.contains("opacity-100") || card.contains("opacity:1"),
+        "{card}"
+    );
+    assert!(
+        card.contains("visibility:visible") || card.contains("visible"),
+        "{card}"
+    );
+    assert!(!card.contains("scale(0.8)"), "{card}");
+    for n in [3, 4, 5] {
+        let c = p.classes[&n].clone();
+        assert!(
+            c.contains("opacity-0") || c.contains("opacity:0"),
+            "{n}: {c}"
+        );
+    }
+    let u = &p.report.untranslated;
+    assert_eq!(u.scrolled_end_state_elements, 1, "{u:?}");
+    assert_eq!(u.scrolled_stale_properties, 1, "{u:?}");
+    assert_eq!(u.scrolled_unmatched_entries, 1, "{u:?}");
+}
+
+#[test]
+fn only_elements_shown_at_the_end_of_the_scroll_start_in_their_measured_state() {
+    let a = |k: &'static str, v: &'static str| (k, v);
+    let nodes = [
+        (None, "html", vec![a("class", "")]),
+        (Some(0), "body", vec![a("class", "")]),
+        (Some(1), "div", vec![a("class", "row")]),
+        (Some(1), "div", vec![a("class", "row")]),
+        (Some(1), "div", vec![a("class", "pinned")]),
+    ];
+    let computed = [
+        ("font-size", "16px"),
+        ("opacity", "0"),
+        ("visibility", "hidden"),
+    ];
+    let rules = [".row, .pinned { opacity: 0; visibility: hidden }"];
+    let reveal = json!({"opacity": ["0", "1"], "visibility": ["hidden", "visible"]});
+    let changed = json!([
+        ["0", "div", "row", reveal],
+        ["1", "div", "row", reveal],
+        // revealed on the way, but in a pinned layer at the end: the file does not list it as shown
+        ["2", "div", "pinned", reveal],
+    ]);
+    let p = translate_raw(
+        &nodes,
+        &computed,
+        &rules,
+        json!({"__scrolled": {
+            "version": 3, "viewport": "1000x800", "scroll_height": 3000, "elements": 3,
+            "changed": changed, "shown": ["0", "1"]}}),
+    );
+    for n in [2, 3] {
+        let c = emitted(&p, n);
+        assert!(
+            c.contains("opacity-100") || c.contains("opacity:1"),
+            "{n}: {c}"
+        );
+    }
+    let c = p.classes[&4].clone();
+    assert!(c.contains("opacity-0") || c.contains("opacity:0"), "{c}");
+    let u = &p.report.untranslated;
+    assert_eq!(u.scrolled_end_state_elements, 2, "{u:?}");
+    assert_eq!(u.scrolled_unmatched_entries, 0, "{u:?}");
+    // A file in another format version is refused, not half-read.
+    let old = try_translate_raw(
+        &nodes,
+        &computed,
+        &rules,
+        json!({"__scrolled": {"version": 2, "elements": 3, "changed": changed,
+            "defaults": {"opacity": ["0", "1"]}}}),
+    );
+    let message = format!("{:#}", old.err().expect("a version 2 file is refused"));
+    assert!(message.contains("format version 2"), "{message}");
+}
+
+#[test]
+fn a_measured_end_state_replaces_the_reveal_guess_for_the_same_property() {
+    let a = |k: &'static str, v: &'static str| (k, v);
+    let p = translate_raw(
+        &[
+            (None, "html", vec![a("class", "")]),
+            (Some(0), "body", vec![a("class", "")]),
+            (Some(1), "ul", vec![a("class", "logos")]),
+            (Some(2), "li", vec![a("class", "logo")]),
+        ],
+        &[
+            ("font-size", "16px"),
+            ("opacity", "0"),
+            ("translate", "0px 12px"),
+        ],
+        &[
+            ".logo { opacity: 0; translate: 0 12px }",
+            ".logos.is-revealed .logo { opacity: 1; translate: 0px }",
+        ],
+        // The fade was measured; the offset was not, and is still revealed from the rule.
+        json!({"__scrolled": {
+            "version": 3, "viewport": "1000x800", "scroll_height": 3000, "elements": 2,
+            "changed": [["0.0", "li", "logo", {"opacity": ["0", "1"]}]],
+            "shown": ["0", "0.0"]}}),
+    );
+    let logo = &p.classes[&3];
+    assert!(opacity_shown(&p, 3), "{logo}");
+    assert!(
+        logo.contains("translate:0px") || logo.contains("translate-0"),
+        "{logo}"
+    );
+    let u = &p.report.untranslated;
+    assert_eq!(u.scrolled_end_state_elements, 1, "{u:?}");
+    assert_eq!(u.reveal_pre_state_elements, 1, "{u:?}");
+    // Each property is written, and counted, once.
+    assert_eq!(u.settled_from_computed.get("opacity"), Some(&1), "{u:?}");
+    assert_eq!(u.settled_from_computed.get("translate"), Some(&1), "{u:?}");
+    assert_eq!(p.report.check.different, 0, "{:?}", p.report.check.samples);
+}
+
+#[test]
+fn a_measured_end_state_is_applied_only_at_widths_that_activate_the_captured_rules() {
+    // The reveal rule exists below 1100px only; the capture (1000px) and the scroll measurement
+    // see it. Wider, no rule shows the element, so it stays hidden there as on the page.
+    let p = reveal_page(
+        &[
+            (None, "html", vec![A("class", "")]),
+            (Some(0), "body", vec![A("class", "")]),
+            (Some(1), "p", vec![A("class", "x")]),
+        ],
+        &[("font-size", "16px"), ("opacity", "0")],
+        &[".x { opacity: 0 } @media (max-width: 1100px) { .x.is-revealed { opacity: 1 } }"],
+        json!({"__scrolled": {
+            "version": 3, "viewport": "1000x800", "scroll_height": 3000, "elements": 1,
+            "changed": [["0", "p", "x", {"opacity": ["0", "1"]}]],
+            "shown": ["0"]}}),
+    );
+    let c = &p.classes[&2];
+    let has = |class: &str| c.split_whitespace().any(|x| x == class);
+    assert!(has("opacity-100"), "{c}");
+    assert!(
+        has("min-[1101px]:opacity-0"),
+        "wider widths stay hidden: {c}"
+    );
+    let u = &p.report.untranslated;
+    assert_eq!(u.scrolled_end_state_elements, 1, "{u:?}");
+    assert_eq!(u.settled_from_computed.get("opacity"), Some(&1), "{u:?}");
+    assert_eq!(p.report.check.different, 0, "{:?}", p.report.check.samples);
+    // Captured mid-fade (0.2 against the rule's 0): the load value is settled at every width and
+    // the measured end replaces it at the captured one. The property is still counted once.
+    let q = reveal_page(
+        &[
+            (None, "html", vec![A("class", "")]),
+            (Some(0), "body", vec![A("class", "")]),
+            (Some(1), "p", vec![A("class", "x")]),
+        ],
+        &[("font-size", "16px"), ("opacity", "0.2")],
+        &[".x { opacity: 0 }"],
+        json!({"__scrolled": {
+            "version": 3, "viewport": "1000x800", "scroll_height": 3000, "elements": 1,
+            "changed": [["0", "p", "x", {"opacity": ["0.2", "1"]}]],
+            "shown": ["0"]}}),
+    );
+    assert!(opacity_shown(&q, 2), "{}", q.classes[&2]);
+    let u = &q.report.untranslated;
+    assert_eq!(u.settled_from_computed.get("opacity"), Some(&1), "{u:?}");
+    assert_eq!(q.report.check.different, 0, "{:?}", q.report.check.samples);
+}
+
+// ----- Review rounds of the scrolled-state increment: each failed before its fix, except the
+// identity-tolerance test, which pins existing behaviour -----------------------------------------
+
+#[test]
+fn a_measured_end_state_keeps_the_values_hover_declares() {
+    // A card that reveals on scroll and dims or lifts on hover: the measured end replaces the
+    // resting declaration only, never the one `:hover` declares.
+    let p = reveal_page(
+        &[
+            (None, "html", vec![A("class", "")]),
+            (Some(0), "body", vec![A("class", "")]),
+            (Some(1), "p", vec![A("class", "x")]),
+            (Some(1), "p", vec![A("class", "y")]),
+            (Some(1), "p", vec![A("class", "z")]),
+            (Some(1), "p", vec![A("class", "w")]),
+        ],
+        &[
+            ("font-size", "16px"),
+            ("opacity", "0"),
+            ("transform", "matrix(1, 0, 0, 1, 0, 20)"),
+        ],
+        &[
+            ".x { opacity: 0 } .x:hover { opacity: 0.5 }",
+            ".y { transform: translateY(20px) } .y:hover { transform: translateY(-4px) }",
+            // No rule declares the opacity (a scroll timeline owns it): nothing is written.
+            "@keyframes f { from { opacity: 0 } to { opacity: 1 } }",
+            ".z { animation: f linear both; animation-timeline: view() }",
+            // `:hover` declares no opacity: it gets the measured end too, or the card would
+            // vanish on hover.
+            ".w { opacity: 0 } .w:hover { color: red }",
+        ],
+        json!({"__scrolled": {
+            "version": 3, "viewport": "1000x800", "scroll_height": 3000, "elements": 3,
+            "changed": [
+                ["0", "p", "x", {"opacity": ["0", "1"]}],
+                ["1", "p", "y", {"transform": ["matrix(1, 0, 0, 1, 0, 20)", "none"]}],
+                ["2", "p", "z", {"opacity": ["0", "1"]}],
+                ["3", "p", "w", {"opacity": ["0", "1"]}],
+            ],
+            "shown": ["0", "1", "2", "3"]}}),
+    );
+    let x = emitted(&p, 2);
+    assert!(opacity_shown(&p, 2), "{x}");
+    assert!(x.contains("hover:opacity-50"), "{x}");
+    let y = emitted(&p, 3);
+    assert!(y.contains("[transform:none]"), "{y}");
+    assert!(y.contains("hover:[transform:translateY(-4px)]"), "{y}");
+    assert!(!p.classes[&4].contains("opacity"), "{}", p.classes[&4]);
+    let w = emitted(&p, 5);
+    assert!(opacity_shown(&p, 5), "{w}");
+    assert!(w.contains("hover:[color:red]"), "{w}");
+    assert!(!w.contains("hover:opacity-0"), "{w}");
+    let u = &p.report.untranslated;
+    assert_eq!(u.scrolled_end_state_elements, 3, "{u:?}");
+    assert_eq!(p.report.check.different, 0, "{:?}", p.report.check.samples);
+}
+
+#[test]
+fn another_captured_viewport_brings_its_own_measured_end_state() {
+    // Only the 375px capture was scrolled: its measurement shows the element below 600px, and
+    // the 1000px capture's widths keep the page's own rule.
+    let nodes = [
+        (None, "html", vec![A("class", "")]),
+        (Some(0), "body", vec![A("class", "")]),
+        (Some(1), "p", vec![A("class", "x")]),
+    ];
+    let computed = [("font-size", "16px"), ("opacity", "0")];
+    let rules = [
+        ".x { opacity: 0 } .x:hover { color: red }",
+        "@media (min-width: 600px) { .x { margin-top: 1px } }",
+    ];
+    let narrow = |load: &str| {
+        json!({"__other": [375, {
+            "version": 3, "viewport": "375x800", "scroll_height": 3000, "elements": 1,
+            // The second entry names no element of the page.
+            "changed": [["0", "p", "x", {"opacity": [load, "1"]}], ["9", "p", "x", {"opacity": ["0", "1"]}]],
+            "shown": ["0"]}]})
+    };
+    let p = reveal_page(&nodes, &computed, &rules, narrow("0"));
+    let c = &p.classes[&2];
+    let has = |class: &str| c.split_whitespace().any(|x| x == class);
+    assert!(has("opacity-100"), "{c}");
+    assert!(has("min-[600px]:opacity-0"), "{c}");
+    // `:hover` declares no opacity, so below 600px it is shown on hover as well.
+    assert!(
+        has("hover:[color:red]") && !c.contains("hover:opacity-0"),
+        "{c}"
+    );
+    let o = &p.report.untranslated.viewport_overlays;
+    assert!(o.len() == 1 && o[0].skipped.is_none(), "{o:?}");
+    assert_eq!(p.report.untranslated.scrolled_stale_properties, 0);
+    assert_eq!(p.report.untranslated.scrolled_unmatched_entries, 1);
+    // A load value the 375px snapshot does not have is counted, not taken.
+    let q = reveal_page(&nodes, &computed, &rules, narrow("0.5"));
+    assert!(!opacity_shown(&q, 2), "{}", q.classes[&2]);
+    let u = &q.report.untranslated;
+    assert_eq!(u.scrolled_stale_properties, 1, "{u:?}");
+}
+
+#[test]
+fn a_transform_captured_within_rounding_of_identity_has_settled() {
+    // An animation's end value read back as a matrix carries rounding noise; a real offset has
+    // not settled.
+    for (computed, settled) in [
+        ("matrix(0.99999, 0, 0, 0.99999, 0.2, 0)", true),
+        (
+            "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0.0004, 0, 1)",
+            true,
+        ),
+        ("matrix(1, 0, 0, 1, 0, 3)", false),
+    ] {
+        let p = reveal_page(
+            &[
+                (None, "html", vec![A("class", "")]),
+                (Some(0), "body", vec![A("class", "")]),
+                (Some(1), "p", vec![A("class", "x")]),
+            ],
+            &[("font-size", "16px"), ("transform", computed)],
+            &[".x { transform: translateY(12px) }"],
+            json!({}),
+        );
+        let c = &p.classes[&2];
+        assert_eq!(c.contains("[transform:none]"), settled, "{computed}: {c}");
+        let u = &p.report.untranslated;
+        assert_eq!(
+            u.settled_from_computed.contains_key("transform"),
+            settled,
+            "{computed}: {u:?}"
+        );
+    }
 }

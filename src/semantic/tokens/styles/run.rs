@@ -14,7 +14,7 @@ use super::classes::Theme;
 use super::emit::{apply_css, pseudo_css, recipe_css, render_classes};
 use super::layers::{
     ElementLayers, ForcedDom, Layer, Overlay, Settle, State, layer_for, layer_of, place,
-    reveal_plan, settle_plan, width_breakpoints,
+    reveal_plan, scrolled_plan, settle_plan, width_breakpoints,
 };
 use super::par;
 use super::tailwind;
@@ -269,6 +269,8 @@ impl Untranslated {
         add_counts(&mut self.recovered_in_states, o.recovered_in_states);
         add_counts(&mut self.settled_from_computed, o.settled_from_computed);
         self.reveal_pre_state_elements += o.reveal_pre_state_elements;
+        self.scrolled_end_state_elements += o.scrolled_end_state_elements;
+        self.scrolled_stale_properties += o.scrolled_stale_properties;
         for (k, v) in o.viewport_overridden {
             *self.viewport_overridden.entry(k).or_default() += v;
         }
@@ -303,6 +305,13 @@ pub struct Untranslated {
     /// Elements at opacity 0 that look like a once-only reveal (named so, offset with a fade, or
     /// shown under reduced motion) and were written in their revealed state.
     pub reveal_pre_state_elements: usize,
+    /// Elements written in the end state measured after scrolling the whole page in a browser,
+    /// and measured properties whose load value did not match the snapshot, summed over the
+    /// primary capture and the other captured viewports (each with its own scrolled-state file).
+    pub scrolled_end_state_elements: usize,
+    pub scrolled_stale_properties: usize,
+    /// Entries of the scrolled-state files in use that matched no element of their snapshot.
+    pub scrolled_unmatched_entries: usize,
     pub text_visibility: TextVisibility,
     /// Conditions under which rules never apply at any sampled width/environment (`@media print`,
     /// `prefers-reduced-motion: reduce`): their declarations are not in the output.
@@ -762,7 +771,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             classes: None,
         };
         let states_wanted: Vec<State> = states_in_play.iter().copied().collect();
-        let layers: Vec<(usize, Layer, BTreeMap<State, Layer>)> = par::map_with(
+        let layers = par::map_with(
             &items,
             || {
                 let mut env = environment(other);
@@ -782,6 +791,14 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 let plan = |l: &Layer, states: &BTreeMap<State, &Layer>| match recover {
                     Some(c) => {
                         let mut plan = settle_plan(l, c, other.animated.contains(&o));
+                        // (stale measured properties, written in the measured end state)
+                        let mut scrolled = (0, 0);
+                        if let Some(entries) = other.scrolled.get(&o) {
+                            let (measured, stale) = scrolled_plan(l, entries, c);
+                            scrolled = (stale, usize::from(!measured.is_empty()));
+                            plan.retain(|x| !measured.iter().any(|m| m.prop == x.prop));
+                            plan.extend(measured);
+                        }
                         let attributes = other
                             .element(o)
                             .map_or(&[][..], |e| e.attributes.as_slice());
@@ -792,9 +809,9 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                                 }
                             }
                         }
-                        plan
+                        (plan, scrolled)
                     }
-                    _ => Vec::new(),
+                    _ => (Vec::new(), (0, 0)),
                 };
                 let mut layer = layer_of(cascade, &plain_other, o, recover);
                 let mut states: BTreeMap<State, Layer> = BTreeMap::new();
@@ -818,14 +835,20 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                     };
                     states.insert(state, l);
                 }
-                let settle = plan(&layer, &states.iter().map(|(s, l)| (*s, l)).collect());
+                let (settle, scrolled) =
+                    plan(&layer, &states.iter().map(|(s, l)| (*s, l)).collect());
                 layer.apply_settle(&settle);
                 for l in states.values_mut() {
                     l.apply_settle(&settle);
                 }
-                (w, layer, states)
+                (w, layer, states, scrolled)
             },
         );
+        for (.., (stale, written)) in &layers {
+            untranslated.scrolled_stale_properties += stale;
+            untranslated.scrolled_end_state_elements += written;
+        }
+        untranslated.scrolled_unmatched_entries += other.scrolled_unmatched;
         overlay_ix.push(ix);
         overlay_range.push((lo_i, hi_i));
         overlay_report_of.push(overlay_reports.len());
@@ -834,8 +857,8 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             width: other.width,
             lo: from,
             hi: to,
-            layers: layers.iter().map(|(w, l, _)| (*w, l.clone())).collect(),
-            states: layers.into_iter().map(|(w, _, s)| (w, s)).collect(),
+            layers: layers.iter().map(|(w, l, ..)| (*w, l.clone())).collect(),
+            states: layers.into_iter().map(|(w, _, s, _)| (w, s)).collect(),
         });
         overlay_reports.push(report);
     }
@@ -947,6 +970,29 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                         .or_default() += 1;
                 }
             }
+            // The end state measured after scrolling the whole page (collector output) at the
+            // captured width, which wins over the reveal guess of that width's group for the same
+            // property. Like the reveal, it is applied only to the widths that activate the same
+            // rules: elsewhere the page's own rules decide (they may not show the element at all).
+            // It replaces the captured width's declaration after the settle list (a capture
+            // taken mid-fade), so state layers that declare their own value keep it.
+            if let (Some(c), Some(entries), Some(at)) =
+                (recover, snap.scrolled.get(&node), rest.get(captured_ix))
+            {
+                let (plan, stale) = scrolled_plan(at, entries, c);
+                untranslated.scrolled_stale_properties += stale;
+                if !plan.is_empty() {
+                    untranslated.scrolled_end_state_elements += 1;
+                    let group = rep_of[captured_ix];
+                    match reveals.iter_mut().find(|(r, _)| *r == group) {
+                        Some((_, reveal)) => {
+                            reveal.retain(|x| !plan.iter().any(|p| p.prop == x.prop));
+                            reveal.extend(plan);
+                        }
+                        None => reveals.push((group, plan)),
+                    }
+                }
+            }
             let reveal_ranges: RevealRanges = (0..rest.len())
                 .filter_map(|i| {
                     reveals
@@ -972,7 +1018,11 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                     }
                 }
                 if *r == rep_of[captured_ix] {
-                    for sp in plan {
+                    // A property the settle list already counted is counted once.
+                    for sp in plan
+                        .iter()
+                        .filter(|sp| !settle.iter().any(|s| s.prop == sp.prop))
+                    {
                         *untranslated
                             .settled_from_computed
                             .entry(sp.prop.clone())
@@ -1182,6 +1232,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             .or_default() += n;
     }
     untranslated.viewport_overlays = std::mem::take(&mut overlay_reports);
+    untranslated.scrolled_unmatched_entries += snap.scrolled_unmatched;
     untranslated.text_visibility = text_visibility(snap, &visuals);
     lap(&format!(
         "layers+placement (cpu s: rest {:.1}, states {:.1}, place {:.1}, pseudo {:.1})",
