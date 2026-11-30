@@ -3,7 +3,7 @@
 // nothing has hydrated. It lists the linked stylesheets, finds the rule that sets the probe's
 // padding in one of them through the CSSOM, and compares computed style with src/styles/probe.ts.
 // Pass 2 loads it with JavaScript on and reports the same values plus console errors.
-// Exit 1 on any mismatch. Playwright and Chromium are found the way docs/PARITY.md describes.
+// Exit 1 on any mismatch. Playwright and Chromium are found the way docs/parity.md describes.
 import { launch, loadPlaywright } from '../../../benchmarks/src/parity/driver'
 
 // The values in src/styles/probe.ts, as computed style serializes them.
