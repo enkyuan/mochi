@@ -244,7 +244,14 @@
       "patterns_not_placed": [],
       "repeated_groups": 0,
       "repeated_groups_extracted": 0,
-      "near_duplicate_pairs": 0
+      "near_duplicate_pairs": 0,
+      "surfaces": [],
+      "libraries": [],
+      "script_motion": {},
+      "techniques": {},
+      "custom_elements_defined": {},
+      "css_animated_elements": 0,
+      "css_transition_elements": 0
     },
     {
       "route": "/models",
@@ -313,7 +320,14 @@
       "patterns_not_placed": [],
       "repeated_groups": 1,
       "repeated_groups_extracted": 0,
-      "near_duplicate_pairs": 0
+      "near_duplicate_pairs": 0,
+      "surfaces": [],
+      "libraries": [],
+      "script_motion": {},
+      "techniques": {},
+      "custom_elements_defined": {},
+      "css_animated_elements": 0,
+      "css_transition_elements": 0
     },
     {
       "route": "/models/x",
@@ -371,7 +385,14 @@
       "patterns_not_placed": [],
       "repeated_groups": 1,
       "repeated_groups_extracted": 1,
-      "near_duplicate_pairs": 0
+      "near_duplicate_pairs": 0,
+      "surfaces": [],
+      "libraries": [],
+      "script_motion": {},
+      "techniques": {},
+      "custom_elements_defined": {},
+      "css_animated_elements": 0,
+      "css_transition_elements": 0
     }
   ],
   "assets": {

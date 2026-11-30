@@ -79,6 +79,7 @@ a follow-up after those pull requests merge: `AGENT_SURFACE.md` to `agent-surfac
 | [reports/2026-11-25-astro-probe.md](reports/2026-11-25-astro-probe.md) | Astro scaffold probe: the pinned tuple and the syntax rules |
 | [reports/2026-11-25-sveltekit-probe.md](reports/2026-11-25-sveltekit-probe.md) | SvelteKit scaffold and the Svelte markup-hazard probe |
 | [reports/2026-11-25-stylex-spike.md](reports/2026-11-25-stylex-spike.md) | StyleX build spike on the TanStack Start template |
+| [reports/2026-11-29-motion-census.md](reports/2026-11-29-motion-census.md) | Motion and graphics census of the three example sites, with the commands behind each count |
 | [agent-surface/log/agent-schema.md](agent-surface/log/agent-schema.md) | Work log of the `agent-schema` package |
 | [agent-surface/log/agent-policy.md](agent-surface/log/agent-policy.md) | Work log of the `agent-policy` package |
 | [agent-surface/log/agent-flows.md](agent-surface/log/agent-flows.md) | Work log of the `agent-flows` package |
