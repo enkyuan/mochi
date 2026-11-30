@@ -3,8 +3,9 @@
 //   bun agent-schema/scripts/validate.ts [--schema <name>] <file.json>...
 //
 // <name> is one of: surface, result, mandate, confirmation-request, confirmation-token,
-// receipt. When omitted it is inferred from the file name prefix (`surface.shop.json`) or,
-// for a document with kind "agent-surface", from the content.
+// receipt, page-model. When omitted it is inferred from the file name prefix (`surface.shop.json`)
+// or from the content: kind "agent-surface", or schema "mochi.page-model/1" (what
+// `mochi semantic --page-model` writes; its files are named after the capture evidence).
 // Exit 0: every file valid. Exit 1: at least one invalid or unreadable (a JSON report always goes
 // to stdout). Exit 2: usage error, including a file whose schema cannot be inferred. This is how the Rust test suite validates its own emit.
 import { readFileSync } from "node:fs";
@@ -25,6 +26,7 @@ import {
     fromZodIssues,
 } from "../src/index";
 import type { CheckIssue } from "../src/index";
+import { PAGE_MODEL_SCHEMA, PageModel, checkPageModel } from "../src/page-model";
 import type { z } from "zod";
 
 const SCHEMAS = {
@@ -34,6 +36,7 @@ const SCHEMAS = {
     "confirmation-request": { zod: ConfirmationRequest as z.ZodType, check: (d: unknown) => checkConfirmationRequest(d as never) },
     "confirmation-token": { zod: ConfirmationToken as z.ZodType, check: (d: unknown) => checkConfirmationToken(d as never) },
     receipt: { zod: Receipt as z.ZodType, check: (d: unknown) => checkReceipt(d as never) },
+    "page-model": { zod: PageModel as z.ZodType, check: (d: unknown) => checkPageModel(d as never) },
 } as const;
 type Name = keyof typeof SCHEMAS;
 
@@ -68,8 +71,10 @@ for (const file of files) {
         continue;
     }
     const prefix = basename(file).replace(/\.json$/, "").split(".")[0] as Name;
+    const tag = doc as { kind?: unknown; schema?: unknown } | null;
     const name: Name | undefined =
-        forced ?? (Object.hasOwn(SCHEMAS, prefix) ? prefix : (doc as { kind?: string } | null)?.kind === "agent-surface" ? "surface" : undefined);
+        forced ??
+        (Object.hasOwn(SCHEMAS, prefix) ? prefix : tag?.kind === "agent-surface" ? "surface" : tag?.schema === PAGE_MODEL_SCHEMA ? "page-model" : undefined);
     if (!name) {
         report.push(fail(file, "unknown", "usage", "cannot infer the schema; pass --schema"));
         continue;

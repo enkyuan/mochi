@@ -39,7 +39,51 @@ pub enum StyleSource {
     CapturedSheets,
 }
 
+/// The framework a generated project is written for, shared by `mochi export --framework` and
+/// `mochi semantic --assemble --framework`. The CLI value is also the report's `framework`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Framework {
+    TanstackStart,
+    Next,
+    Astro,
+    Sveltekit,
+}
+
+impl std::fmt::Display for Framework {
+    /// The CLI value (`tanstack-start`).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use clap::ValueEnum;
+        let value = self.to_possible_value().expect("no variant is skipped");
+        f.write_str(value.get_name())
+    }
+}
+
+/// The framework and style pairs that have a writer. [`supported`] refuses every other pair.
+const SUPPORTED: [(Framework, StyleSource); 2] = [
+    (Framework::TanstackStart, StyleSource::Translated),
+    (Framework::TanstackStart, StyleSource::CapturedSheets),
+];
+
+/// Refuse a framework and style pair that has no writer. [`assemble`] calls it before it reads
+/// the capture, so a refused pair costs no work and leaves nothing to write.
+pub fn supported(framework: Framework, styles: StyleSource) -> Result<()> {
+    if SUPPORTED.contains(&(framework, styles)) {
+        return Ok(());
+    }
+    let pairs: Vec<String> = SUPPORTED
+        .iter()
+        .map(|(f, s)| format!("{f} with {s:?} styles"))
+        .collect();
+    anyhow::bail!(
+        "--framework {framework} with {styles:?} styles is not implemented; supported: {}",
+        pairs.join(", ")
+    )
+}
+
 pub struct Options<'a> {
+    /// The framework of the project; see [`supported`].
+    pub framework: Framework,
     /// Evidence viewport (`1440x900`); default: the widest captured per page.
     pub viewport: Option<&'a str>,
     /// Assemble at most this many routes.
@@ -79,6 +123,7 @@ pub struct StylesReport {
 #[derive(Debug, Serialize)]
 pub struct ProjectReport {
     pub schema_version: u32,
+    pub framework: Framework,
     pub capture: String,
     pub viewport_policy: String,
     pub routes: Vec<RouteReport>,
@@ -90,6 +135,12 @@ pub struct ProjectReport {
     pub files: usize,
     /// Commands that check the project, in order.
     pub verify: Vec<&'static str>,
+    /// The command that serves the built project.
+    pub start: &'static str,
+    /// Where the HTML the built project renders for a route comes from: a prerendered file, or
+    /// (TanStack Start) the server module whose `fetch` handler renders it, which
+    /// `scripts/semantic/ssr-check.mjs` imports.
+    pub rendered_html: &'static str,
     pub gaps: Vec<String>,
 }
 
@@ -131,7 +182,21 @@ fn document_attrs(doc: &Doc, style: &dyn emit::StyleBridge) -> Document {
     }
 }
 
+/// One route as the framework writer receives it: the head and document attributes of the
+/// capture and the emitted page body.
+struct RouteSource {
+    title: String,
+    lang: String,
+    meta: Vec<(String, String, String)>,
+    links: Vec<Vec<(String, String)>>,
+    json_ld: Vec<String>,
+    html: Vec<(String, String)>,
+    body: Vec<(String, String)>,
+    page: emit::PageBody,
+}
+
 pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
+    supported(opts.framework, opts.styles)?;
     let manifest: serde_json::Value = serde_json::from_slice(
         &std::fs::read(capture_dir.join("manifest.json"))
             .context("reading capture manifest.json")?,
@@ -147,6 +212,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
     let mut inventories = Vec::new();
     let mut ui: BTreeSet<String> = BTreeSet::new();
     let mut custom: BTreeSet<String> = BTreeSet::new();
+    let mut sources: Vec<RouteSource> = Vec::new();
 
     // Styles first: the translation decides which class names the markup carries.
     let mut gaps_styles: Vec<String> = Vec::new();
@@ -238,26 +304,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
             }
         }
         let document = document_attrs(&analysis.doc, style);
-        let route_head = routes::RouteHead {
-            title: &capture.metadata.title,
-            meta,
-            links,
-            json_ld: head_info.json_ld.clone(),
-            lang: Some(capture.metadata.lang.as_str()),
-            html: document.html.clone(),
-            body: document.body.clone(),
-        };
         let page = emitted.page.clone().unwrap_or_default();
-        put(
-            &mut files,
-            &format!("src/routes/{}.tsx", plan.file),
-            routes::route_file(plan, &route_head),
-        );
-        put(
-            &mut files,
-            &format!("src/pages/{}.tsx", plan.ns),
-            routes::page_file(plan, &page.jsx, &page.hooks, &page.imports),
-        );
         for (path, text) in &emitted.files {
             if path == "src/types/custom-elements.d.ts" {
                 continue;
@@ -356,8 +403,18 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
                 .map(|c| c.file.clone())
                 .collect(),
             placed_in_page: page.placed.clone(),
-            head_skipped: head_info.skipped.clone(),
-            html_body_attributes_dropped: document.dropped.clone(),
+            head_skipped: head_info.skipped,
+            html_body_attributes_dropped: document.dropped,
+        });
+        sources.push(RouteSource {
+            title: capture.metadata.title,
+            lang: capture.metadata.lang,
+            meta,
+            links,
+            json_ld: head_info.json_ld,
+            html: document.html,
+            body: document.body,
+            page,
         });
     }
 
@@ -482,6 +539,80 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         gaps.push("styles: --no-tokens given; the project has no stylesheet".into());
     }
 
+    // The framework's files and facts. `supported` refused every other framework before any work.
+    let (static_dir, verify, start, rendered_html, readme) = match opts.framework {
+        Framework::TanstackStart => {
+            for (plan, s) in plans.iter().zip(&sources) {
+                let head = routes::RouteHead {
+                    title: &s.title,
+                    meta: s.meta.clone(),
+                    links: s.links.clone(),
+                    json_ld: s.json_ld.clone(),
+                    lang: Some(s.lang.as_str()),
+                    html: s.html.clone(),
+                    body: s.body.clone(),
+                };
+                put(
+                    &mut files,
+                    &format!("src/routes/{}.tsx", plan.file),
+                    routes::route_file(plan, &head),
+                );
+                put(
+                    &mut files,
+                    &format!("src/pages/{}.tsx", plan.ns),
+                    routes::page_file(plan, &s.page.jsx, &s.page.hooks, &s.page.imports),
+                );
+            }
+            if !custom.is_empty() {
+                let decls: String = custom
+                        .iter()
+                        .map(|t| format!("      '{t}': React.DetailedHTMLProps<React.HTMLAttributes<HTMLElement>, HTMLElement>\n"))
+                        .collect();
+                put(
+                    &mut files,
+                    "src/types/custom-elements.d.ts",
+                    format!(
+                        "// Custom elements rendered by the captured pages, declared so TSX accepts them.\nimport type React from 'react'\n\ndeclare module 'react' {{\n  namespace JSX {{\n    interface IntrinsicElements {{\n{decls}    }}\n  }}\n}}\n"
+                    ),
+                );
+            }
+            // Project scaffolding.
+            put(&mut files, "package.json", template::PACKAGE_JSON);
+            put(&mut files, "bun.lock", template::BUN_LOCK);
+            put(&mut files, "tsconfig.json", template::TSCONFIG);
+            put(&mut files, "vite.config.ts", template::VITE_CONFIG);
+            put(&mut files, ".bun-version", template::BUN_VERSION);
+            put(&mut files, ".gitignore", template::GITIGNORE);
+            put(
+                &mut files,
+                "scripts/generate-route-tree.ts",
+                template::ROUTE_TREE_SCRIPT,
+            );
+            put(&mut files, "src/router.tsx", template::ROUTER);
+            put(&mut files, "src/lib/document.ts", template::DOCUMENT_TS);
+            put(&mut files, "src/styles/app.css", app_css);
+            put(
+                &mut files,
+                "src/routes/__root.tsx",
+                template::root_route(&style_imports),
+            );
+            (
+                "public",
+                vec![
+                    "bun install --frozen-lockfile",
+                    "bun run check",
+                    "bun run build",
+                ],
+                "bun run start",
+                ".output/server/_ssr/ssr.mjs",
+                readme,
+            )
+        }
+        Framework::Next | Framework::Astro | Framework::Sveltekit => {
+            unreachable!("`supported` refuses {} before any work", opts.framework)
+        }
+    };
+
     // Assets and fonts, with provenance.
     let (asset_files, entries, mut skipped_assets) = assets.finish();
     let bytes: u64 = entries.iter().map(|e| e.bytes).sum();
@@ -489,17 +620,19 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         files.insert(path, data);
     }
     // What the emitted files actually point at, independent of what the resolver was asked.
-    let dangling = refs::dangling(&files);
+    let dangling = refs::dangling(&files, static_dir);
     for d in &dangling {
         skipped_assets.push(assets::AssetSkip {
             url: d.url.clone(),
-            reason: "referenced by an emitted file but no file is present under public/".into(),
+            reason: format!(
+                "referenced by an emitted file but no file is present under {static_dir}/"
+            ),
             referenced_by: d.file.clone(),
         });
     }
     if !dangling.is_empty() {
         gaps.push(format!(
-            "assets: {} root-relative asset reference(s) in the emitted files have no file under public/ (they answer 404): {}",
+            "assets: {} root-relative asset reference(s) in the emitted files have no file under {static_dir}/ (they answer 404): {}",
             dangling.len(),
             dangling.iter().take(6).map(|d| d.url.as_str()).collect::<Vec<_>>().join(", ")
         ));
@@ -521,41 +654,6 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         ));
     }
 
-    if !custom.is_empty() {
-        let decls: String = custom
-            .iter()
-            .map(|t| format!("      '{t}': React.DetailedHTMLProps<React.HTMLAttributes<HTMLElement>, HTMLElement>\n"))
-            .collect();
-        put(
-            &mut files,
-            "src/types/custom-elements.d.ts",
-            format!(
-                "// Custom elements rendered by the captured pages, declared so TSX accepts them.\nimport type React from 'react'\n\ndeclare module 'react' {{\n  namespace JSX {{\n    interface IntrinsicElements {{\n{decls}    }}\n  }}\n}}\n"
-            ),
-        );
-    }
-
-    // Project scaffolding.
-    put(&mut files, "package.json", template::PACKAGE_JSON);
-    put(&mut files, "bun.lock", template::BUN_LOCK);
-    put(&mut files, "tsconfig.json", template::TSCONFIG);
-    put(&mut files, "vite.config.ts", template::VITE_CONFIG);
-    put(&mut files, ".bun-version", template::BUN_VERSION);
-    put(&mut files, ".gitignore", template::GITIGNORE);
-    put(
-        &mut files,
-        "scripts/generate-route-tree.ts",
-        template::ROUTE_TREE_SCRIPT,
-    );
-    put(&mut files, "src/router.tsx", template::ROUTER);
-    put(&mut files, "src/lib/document.ts", template::DOCUMENT_TS);
-    put(&mut files, "src/styles/app.css", app_css);
-    put(
-        &mut files,
-        "src/routes/__root.tsx",
-        template::root_route(&style_imports),
-    );
-
     gaps.extend([
         "behavior: no original script runs. Controls that were recognized are Base UI compositions with the state the captured bundle showed; every other interactive behavior (animation, scroll effects, forms, analytics) is absent".into(),
         "motion: entrance, scroll and state animations are not translated (milestone: src/semantic/motion)".into(),
@@ -565,7 +663,8 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         "text: copy is inline in the page and component sources; no content or translation layer".into(),
     ]);
     let report = ProjectReport {
-        schema_version: 1,
+        schema_version: 2,
+        framework: opts.framework,
         capture: capture_dir.display().to_string(),
         viewport_policy: opts
             .viewport
@@ -583,11 +682,9 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         styles,
         ui_primitives: ui.into_iter().collect(),
         files: files.len(),
-        verify: vec![
-            "bun install --frozen-lockfile",
-            "bun run check",
-            "bun run build",
-        ],
+        verify,
+        start,
+        rendered_html,
         gaps,
     };
     put(
@@ -718,6 +815,11 @@ fn markdown(r: &ProjectReport) -> String {
         r.routes.len(),
         r.skipped_routes.len(),
         r.files
+    );
+    let _ = writeln!(
+        o,
+        "- framework: {}; start: `{}`; rendered HTML: `{}`",
+        r.framework, r.start, r.rendered_html
     );
     let _ = writeln!(
         o,
