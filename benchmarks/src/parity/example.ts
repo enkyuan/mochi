@@ -8,7 +8,7 @@
 // Needs Playwright + a Chromium binary (see docs/parity.md); otherwise it exits 3 and says why.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
-import { launch, loadPlaywright, runState } from './driver';
+import { environment, launch, loadPlaywright, runState } from './driver';
 import { diffRuns, statusOf } from './pair';
 import { write } from './run';
 import type { StateSpec } from './state';
@@ -73,7 +73,7 @@ export async function runExample(out?: string, log: (m: string) => void = consol
     const c = await runState(browser, { origin: O, label: 'cand' }, s, { allowedOrigins: [O], fulfill: cand });
     return diffRuns(ref, c, { siteOrigins: [O] });
   };
-  if (out) mkdirSync(out, { recursive: true });
+  if (out) { mkdirSync(out, { recursive: true }); write(join(out, 'run.json'), await environment(browser)); }
   const outcome: ExampleOutcome = { candidate: {}, variants: {} };
   for (const spec of STATES) {
     const r = await pair(spec, serve('candidate'));
