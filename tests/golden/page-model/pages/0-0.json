@@ -1,0 +1,169 @@
+{
+  "schema": "mochi.page-model/1",
+  "url": "https://example.test/plans",
+  "title": "Plans fixture",
+  "viewport": {
+    "width": 200,
+    "height": 200
+  },
+  "nodes": [
+    {
+      "kind": "element",
+      "id": 0,
+      "parent": null,
+      "tag": "html",
+      "attrs": {},
+      "style": {},
+      "bounds": {
+        "x": 0.5,
+        "y": 0.0,
+        "width": 100.0,
+        "height": 10.0
+      },
+      "role": null,
+      "role_source": null,
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 1,
+      "parent": 0,
+      "tag": "head",
+      "attrs": {},
+      "style": {},
+      "bounds": {
+        "x": 3.5,
+        "y": 7.0,
+        "width": 101.0,
+        "height": 12.0
+      },
+      "role": null,
+      "role_source": null,
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 2,
+      "parent": 0,
+      "tag": "body",
+      "attrs": {},
+      "style": {},
+      "bounds": {
+        "x": 6.5,
+        "y": 14.0,
+        "width": 102.0,
+        "height": 14.0
+      },
+      "role": null,
+      "role_source": null,
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 3,
+      "parent": 2,
+      "tag": "main",
+      "attrs": {
+        "style": "display: block; font-size: 16px"
+      },
+      "style": {
+        "display": "block",
+        "font-size": "16px"
+      },
+      "bounds": {
+        "x": 9.5,
+        "y": 21.0,
+        "width": 103.0,
+        "height": 16.0
+      },
+      "role": "main",
+      "role_source": "implicit",
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 4,
+      "parent": 3,
+      "tag": "h1",
+      "attrs": {
+        "style": "color: rgb(1, 2, 3)"
+      },
+      "style": {
+        "color": "rgb(1, 2, 3)"
+      },
+      "bounds": {
+        "x": 12.5,
+        "y": 28.0,
+        "width": 104.0,
+        "height": 18.0
+      },
+      "role": "heading",
+      "role_source": "implicit",
+      "name": "Plans",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 5,
+      "parent": 4,
+      "text": "Plans"
+    },
+    {
+      "kind": "element",
+      "id": 6,
+      "parent": 3,
+      "tag": "button",
+      "attrs": {
+        "aria-label": "Close",
+        "style": "pointer-events: none"
+      },
+      "style": {
+        "pointer-events": "none"
+      },
+      "bounds": {
+        "x": 18.5,
+        "y": 42.0,
+        "width": 106.0,
+        "height": 22.0
+      },
+      "role": "button",
+      "role_source": "implicit",
+      "name": "Close",
+      "name_source": "aria_label"
+    },
+    {
+      "kind": "text",
+      "id": 7,
+      "parent": 6,
+      "text": "x"
+    },
+    {
+      "kind": "element",
+      "id": 8,
+      "parent": 3,
+      "tag": "input",
+      "attrs": {
+        "placeholder": "Email",
+        "style": "opacity: 0.5",
+        "type": "text"
+      },
+      "style": {
+        "opacity": "0.5"
+      },
+      "bounds": {
+        "x": 24.5,
+        "y": 56.0,
+        "width": 108.0,
+        "height": 26.0
+      },
+      "role": "textbox",
+      "role_source": "implicit",
+      "name": "Email",
+      "name_source": "placeholder"
+    }
+  ]
+}

@@ -1,10 +1,12 @@
 //! `mochi semantic`: analyze one captured page and write the report and, with
-//! `--emit`, the Base UI based TSX project fragment. Never changes the default
-//! export output; the output directory must not exist.
-use super::{analyze_page, emit, report};
+//! `--emit`, the Base UI based TSX project fragment; with `--page-model`, the page model of
+//! every captured page. Never changes the default export output; the output directory must
+//! not exist.
+use super::{analyze_page, emit, ir::Doc, report};
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args as ClapArgs;
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, ClapArgs)]
 pub struct Args {
@@ -16,7 +18,8 @@ pub struct Args {
     /// Page index in the capture manifest.
     #[arg(long, default_value_t = 0)]
     pub page: usize,
-    /// Viewport of the page evidence to use, e.g. `1440x900` (default: the widest captured).
+    /// Viewport of the page evidence to use, e.g. `1440x900` (default: the widest captured; with
+    /// --page-model, every captured viewport).
     #[arg(long)]
     pub viewport: Option<String>,
     /// Do not read the original script bundles (DOM and ARIA evidence only).
@@ -46,32 +49,45 @@ pub struct Args {
     /// report (`structure.json`, `structure.md`) to --out.
     #[arg(long, conflicts_with_all = ["emit", "assemble", "no_js"])]
     pub structure_diff: Option<PathBuf>,
+    /// Instead of emitting anything: write the page model (`mochi.page-model/1`) of every
+    /// captured page and viewport to --out, as `pages/<evidence file name>` and `index.json`.
+    #[arg(long, conflicts_with_all = ["emit", "assemble", "no_js", "structure_diff"])]
+    pub page_model: bool,
     /// With --assemble: keep the captured class names and import the captured stylesheets
     /// instead of translating each element's styles into Tailwind utilities.
     #[arg(long, requires = "assemble")]
     pub captured_css: bool,
-    /// With --assemble or --structure-diff: use at most this many routes.
+    /// With --assemble, --structure-diff or --page-model: use at most this many routes.
     #[arg(long)]
     pub routes: Option<usize>,
 }
 
-fn page_evidence(args: &Args) -> Result<PathBuf> {
-    let manifest: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(args.capture.join("manifest.json"))
-            .context("reading capture manifest.json")?,
+fn manifest_pages(capture: &Path) -> Result<Vec<serde_json::Value>> {
+    let mut manifest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(capture.join("manifest.json")).context("reading capture manifest.json")?,
     )?;
-    let pages = manifest["pages"]
-        .as_array()
-        .context("manifest has no pages")?;
-    let page = pages
-        .get(args.page)
-        .with_context(|| format!("no page {} in the manifest", args.page))?;
-    let evidence: Vec<&str> = page["source_evidence"]
+    match manifest["pages"].take() {
+        serde_json::Value::Array(pages) => Ok(pages),
+        _ => bail!("manifest has no pages"),
+    }
+}
+
+/// The evidence files of one manifest page, one per captured viewport.
+fn evidence_files(page: &serde_json::Value) -> Result<Vec<&str>> {
+    Ok(page["source_evidence"]
         .as_array()
         .context("page has no source_evidence")?
         .iter()
         .filter_map(|e| e.as_str())
-        .collect();
+        .collect())
+}
+
+fn page_evidence(args: &Args) -> Result<PathBuf> {
+    let pages = manifest_pages(&args.capture)?;
+    let page = pages
+        .get(args.page)
+        .with_context(|| format!("no page {} in the manifest", args.page))?;
+    let evidence = evidence_files(page)?;
     let size = |p: &str| -> Option<(u32, u32)> {
         let stem = p.rsplit('/').next()?.strip_suffix(".json")?;
         let (w, h) = stem.rsplit_once('-')?.1.split_once('x')?;
@@ -91,7 +107,7 @@ fn page_evidence(args: &Args) -> Result<PathBuf> {
 }
 
 fn ensure_safe(path: &str) -> Result<()> {
-    use std::path::{Component, Path};
+    use std::path::Component;
     if path.is_empty()
         || !Path::new(path)
             .components()
@@ -143,6 +159,71 @@ fn write_project(args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// One page model per manifest page and evidence file, under `pages/`, and `index.json` naming
+/// each one's page, URL, viewport and evidence. Everything is built before anything is written.
+fn write_page_models(args: &Args) -> Result<()> {
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut index = Vec::new();
+    let mut schema = None;
+    let pages = manifest_pages(&args.capture)?;
+    for (page, entry) in pages
+        .iter()
+        .enumerate()
+        .take(args.routes.unwrap_or(usize::MAX))
+    {
+        for evidence in evidence_files(entry)? {
+            if let Some(v) = &args.viewport
+                && !evidence.ends_with(&format!("-{v}.json"))
+            {
+                continue;
+            }
+            let name = evidence.rsplit('/').next().unwrap_or(evidence);
+            ensure_safe(name)?;
+            let file = format!("pages/{name}");
+            let capture = crate::evidence::load(&args.capture, Path::new(evidence))
+                .with_context(|| format!("loading {evidence}"))?;
+            let model = Doc::from_capture(&capture)?.page_model();
+            schema = Some(model.schema);
+            index.push(serde_json::json!({
+                "page": page,
+                "url": model.url,
+                "viewport": model.viewport,
+                "evidence": evidence,
+                "file": file,
+            }));
+            let bytes = serde_json::to_vec_pretty(&model)?;
+            ensure!(
+                files.insert(file, bytes).is_none(),
+                "two evidence files are named {name}"
+            );
+        }
+    }
+    let Some(schema) = schema else {
+        bail!(
+            "no page evidence in the capture{}",
+            args.viewport
+                .as_ref()
+                .map(|v| format!(" for viewport {v}"))
+                .unwrap_or_default()
+        );
+    };
+    let count = index.len();
+    files.insert(
+        "index.json".into(),
+        serde_json::to_vec_pretty(&serde_json::json!({"schema": schema, "pages": index}))?,
+    );
+    for (path, bytes) in &files {
+        let target = args.out.join(path);
+        std::fs::create_dir_all(target.parent().unwrap())?;
+        std::fs::write(target, bytes)?;
+    }
+    println!(
+        "Wrote {count} page model(s). Index: {}",
+        args.out.join("index.json").display()
+    );
+    Ok(())
+}
+
 pub fn run(args: Args) -> Result<()> {
     ensure!(
         !args.out.exists(),
@@ -151,6 +232,9 @@ pub fn run(args: Args) -> Result<()> {
     );
     if args.assemble {
         return write_project(&args);
+    }
+    if args.page_model {
+        return write_page_models(&args);
     }
     if let Some(ssr) = &args.structure_diff {
         let routes = super::project::compare_structure(
