@@ -75,6 +75,14 @@ a follow-up after those pull requests merge: `AGENT_SURFACE.md` to `agent-surfac
 | [reports/2026-11-10-parity-semantic-final-outputs.md](reports/2026-11-10-parity-semantic-final-outputs.md) | Parity of the semantic assemble outputs of the three example sites |
 | [reports/2026-11-11-workspace-audit.md](reports/2026-11-11-workspace-audit.md) | Audit of the `.mochi/` workspace and the layout/prune plan |
 | [reports/2026-11-11-orchestration-handoff.md](reports/2026-11-11-orchestration-handoff.md) | Handoff: state of the PRs, sessions, workstreams and pending decisions at the end of 2026-11-11 |
+| [reports/2026-11-25-next-spike.md](reports/2026-11-25-next-spike.md) | Next.js App Router spike: measured answers for the Next writer |
+| [reports/2026-11-25-astro-probe.md](reports/2026-11-25-astro-probe.md) | Astro scaffold probe: the pinned tuple and the syntax rules |
+| [reports/2026-11-25-sveltekit-probe.md](reports/2026-11-25-sveltekit-probe.md) | SvelteKit scaffold and the Svelte markup-hazard probe |
+| [reports/2026-11-25-stylex-spike.md](reports/2026-11-25-stylex-spike.md) | StyleX build spike on the TanStack Start template |
+| [agent-surface/log/agent-schema.md](agent-surface/log/agent-schema.md) | Work log of the `agent-schema` package |
+| [agent-surface/log/agent-policy.md](agent-surface/log/agent-policy.md) | Work log of the `agent-policy` package |
+| [agent-surface/log/agent-flows.md](agent-surface/log/agent-flows.md) | Work log of the `agent-flows` package |
+| [agent-surface/log/agent-fixtures.md](agent-surface/log/agent-fixtures.md) | Work log of the agent fixture shops |
 
 ## Overlaps worth knowing about
 
