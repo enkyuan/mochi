@@ -8,7 +8,7 @@ use headless_chrome::{
 use mochi::{crawl, evidence, export, project};
 use serde_json::{Value, json};
 use std::{
-    io::Cursor,
+    io::{Cursor, Write},
     path::Path,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -42,18 +42,25 @@ impl Drop for Process {
         let _ = self.0.wait();
     }
 }
-fn run(root: &Path, args: &[&str]) {
-    let result = Command::new("bun")
+fn run(program: &str, root: &Path, args: &[&str]) {
+    let result = Command::new(program)
         .args(args)
         .current_dir(root)
         .output()
         .unwrap();
     assert!(
         result.status.success(),
-        "bun {args:?}\n{}\n{}",
+        "{program} {args:?}\n{}\n{}",
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
+}
+/// Serve `app` on a free loopback port; returns its origin and the task to abort.
+async fn serve(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (origin, server)
 }
 fn evaluate(tab: &headless_chrome::Tab, script: &str) -> Value {
     let params: Runtime::Evaluate = serde_json::from_value(
@@ -184,9 +191,7 @@ async fn generated_project_installs_builds_and_matches_owned_reference_states() 
             }),
         )
         .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (origin, server) = serve(app).await;
     let work = tempfile::tempdir().unwrap();
     let source = work.path().join("capture");
     let generated = std::env::var_os("MOCHI_EXPORT_ARTIFACT")
@@ -201,7 +206,7 @@ async fn generated_project_installs_builds_and_matches_owned_reference_states() 
         mochi::interpret::with_provider(&source,&ControlledUnknown,mochi::interpret::Limits{max_requests:100,max_input_tokens:6_553_600,max_cost_microusd:1_000_000,input_price_microusd_per_million:42_000,deadline_seconds:60,max_retries:0}).unwrap();
         let report=export::tanstack_start_with_interpretation(&source,&generated).unwrap();assert_eq!(report.routes,3);assert!(report.components>=3);assert!(report.layouts>=1);
         let annotations=report.interpretation.as_ref().unwrap();assert!(!annotations.auto_applied);assert!(!annotations.components.is_empty());assert_eq!(annotations.provider_origins,vec![mochi::interpret::Origin::ControlledFixture]);
-        run(&generated,&["install","--frozen-lockfile","--ignore-scripts"]);run(&generated,&["run","build"]);run(&generated,&["run","check"]);
+        run("bun",&generated,&["install","--frozen-lockfile","--ignore-scripts"]);run("bun",&generated,&["run","build"]);run("bun",&generated,&["run","check"]);
         let socket=std::net::TcpListener::bind("127.0.0.1:0").unwrap();let port=socket.local_addr().unwrap().port();drop(socket);
         let log=std::fs::File::create(generated.join("production-test.log")).unwrap();
         let process=Command::new("bun").arg(".output/server/index.mjs").env("PORT",port.to_string()).env("HOST","127.0.0.1").current_dir(&generated).stdout(Stdio::from(log.try_clone().unwrap())).stderr(Stdio::from(log)).spawn().unwrap();let mut process=Process(process);
@@ -261,7 +266,7 @@ async fn generated_project_installs_builds_and_matches_owned_reference_states() 
         let added = generated.join("src/routes/[_]notes/release[.]v1/index.tsx");
         std::fs::create_dir_all(added.parent().unwrap()).unwrap();
         std::fs::write(&added, "import {createFileRoute} from '@tanstack/react-router'; export const Route=createFileRoute('/_notes/release.v1/')({component:()=> <main>Added physical route</main>});").unwrap();
-        process.0.kill().unwrap();process.0.wait().unwrap();run(&generated,&["run","build"]);run(&generated,&["run","check"]);
+        process.0.kill().unwrap();process.0.wait().unwrap();run("bun",&generated,&["run","build"]);run("bun",&generated,&["run","check"]);
         let edited=Command::new("bun").arg(".output/server/index.mjs").env("PORT",port.to_string()).env("HOST","127.0.0.1").current_dir(&generated).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();let _edited=Process(edited);
         let deadline=Instant::now()+Duration::from_secs(20);loop {if let Ok(response)=client.get(format!("{local}{ONE}")).send() && response.text().unwrap().contains("Edited component prop"){break;}assert!(Instant::now()<deadline);std::thread::sleep(Duration::from_millis(100));}
         for (width,height) in [(1440,900),(375,812)] {
@@ -277,4 +282,177 @@ async fn generated_project_installs_builds_and_matches_owned_reference_states() 
     }).await.unwrap();
     server.abort();
     println!("Qualified emitted project at {}", artifact.display());
+}
+
+/// `tests/fixtures/site` is the one static site every browser-side check captures at job time
+/// (`mochi serve tests/fixtures/site`, then `mochi clone --source-evidence`): three routes with a
+/// prefix pair (`/pricing`, `/pricing/faq/`), the markup of `tests/fixtures/semantic` with its
+/// links pointed at those routes, a font under `/_next/`, an image under `/_astro/` and JSON-LD
+/// whose text holds `</script>`. No capture of it is committed, so nothing can drift from the
+/// capture schema or from a browser version.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires Chrome; cargo test --test export_browser -- --ignored"]
+async fn fixture_site_is_captured_and_every_supported_primitive_gets_a_component() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let site = fixtures.join("site").canonicalize().unwrap();
+    // The site must be servable on its own, so it holds byte copies of the files it shares
+    // with the offline fixtures; this keeps the two from drifting apart.
+    for (copy, original) in [
+        (
+            "_next/static/media/fixture-font.woff2",
+            "fixture-font.woff2",
+        ),
+        ("assets/dialog-react.js", "semantic/dialog-react.js"),
+        ("assets/nav-hover.js", "semantic/nav-hover.js"),
+        ("assets/accordion-index.js", "semantic/accordion-index.js"),
+    ] {
+        assert_eq!(
+            std::fs::read(site.join(copy)).unwrap(),
+            std::fs::read(fixtures.join(original)).unwrap(),
+            "{copy}"
+        );
+    }
+    let (origin, server) = serve(mochi::serve::router(site.clone())).await;
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path().to_owned();
+    tokio::task::spawn_blocking(move || {
+        // The capturer resolves Chrome the same way (src/crawl.rs): MOCHI_CHROME, else the
+        // installed browser. Written to stderr directly so a passing run shows it too.
+        let chrome = LaunchOptions::default_builder()
+            .path(std::env::var_os("MOCHI_CHROME").map(Into::into))
+            .build()
+            .unwrap();
+        let version = Browser::new(chrome).unwrap().get_version().unwrap();
+        writeln!(
+            std::io::stderr(),
+            "Fixture site captured with {}",
+            version.product
+        )
+        .unwrap();
+
+        let source = root.join("capture");
+        let report = crawl::clone_with_evidence(
+            &format!("{origin}/"),
+            &source,
+            &crawl::Options {
+                max_pages: 3,
+                extract: false,
+                keep_trackers: false,
+                ignore_robots: false,
+            },
+            &crawl::PipelineOptions::default(),
+            &evidence::CaptureOptions {
+                viewports: vec!["375x812".parse().unwrap(), "1440x900".parse().unwrap()],
+            },
+        )
+        .unwrap();
+        assert_eq!(report.saved_pages, 3);
+        assert_eq!(report.failures, Vec::<Value>::new());
+        let read = |path: &Path| -> Value {
+            let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        let manifest = read(&source.join("manifest.json"));
+        assert_eq!(manifest["skipped"], json!([]));
+        let captured: Vec<(&str, usize)> = manifest["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|page| {
+                (
+                    page["url"].as_str().unwrap().strip_prefix(&origin).unwrap(),
+                    page["source_evidence"].as_array().unwrap().len(),
+                )
+            })
+            .collect();
+        assert_eq!(captured, [("/", 2), ("/pricing", 2), ("/pricing/faq", 2)]);
+        let model = evidence::inspect(&source).unwrap();
+        assert_eq!((model.captures.len(), model.complete), (6, 6));
+        for asset in [
+            "_next/static/media/fixture-font.woff2",
+            "_astro/reference.png",
+        ] {
+            assert_eq!(
+                std::fs::read(source.join("site").join(asset)).unwrap(),
+                std::fs::read(site.join(asset)).unwrap(),
+                "{asset}"
+            );
+        }
+
+        run(
+            env!("CARGO_BIN_EXE_mochi"),
+            &root,
+            &[
+                "semantic",
+                "capture",
+                "--out",
+                "semantic",
+                "--assemble",
+                "--captured-css",
+            ],
+        );
+        let project = root.join("semantic/project");
+        let reports = project.join(".mochi/semantic");
+        let assembled = read(&reports.join("project.report.json"));
+        assert_eq!(assembled["skipped_routes"], json!([]));
+        let routes = assembled["routes"].as_array().unwrap();
+        let paths: Vec<&Value> = routes.iter().map(|route| &route["plan"]["path"]).collect();
+        assert_eq!(paths, ["/", "/pricing", "/pricing/faq"]);
+        // `emit::patterns::supported` is private. Its verdict is in the reports: a recognized
+        // pattern is either built or skipped with the emitter's own "no composition emitter".
+        let name = |value: &Value| value["primitive"].as_str().unwrap().to_owned();
+        let (mut recognized, mut built, mut no_emitter) =
+            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        for route in routes {
+            let ns = route["plan"]["ns"].as_str().unwrap();
+            let page = read(&reports.join(format!("{ns}.report.json")));
+            recognized.extend(page["matches"].as_array().unwrap().iter().map(name));
+            let primitive_of: BTreeMap<&str, String> = page["emitted"]["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|component| (component["file"].as_str().unwrap(), name(component)))
+                .collect();
+            for file in route["components"].as_array().unwrap() {
+                let file = file.as_str().unwrap();
+                assert!(project.join(file).is_file(), "{file} is not written");
+                built.insert(primitive_of[file].clone());
+            }
+            let skipped = page["emitted"]["skipped"].as_array().unwrap().iter();
+            no_emitter.extend(
+                skipped
+                    .filter(|skip| {
+                        let reason = skip["reason"].as_str().unwrap();
+                        reason.starts_with("no composition emitter")
+                    })
+                    .map(name),
+            );
+        }
+        let known: BTreeSet<String> = mochi::semantic::patterns::RULES
+            .iter()
+            .map(|rule| name(&json!({"primitive": rule.primitive})))
+            .collect();
+        assert_eq!(
+            recognized, known,
+            "every primitive the rule table knows needs an instance on the fixture site"
+        );
+        let unbuilt: Vec<&String> = known
+            .iter()
+            .filter(|primitive| built.contains(*primitive) == no_emitter.contains(*primitive))
+            .collect();
+        assert_eq!(
+            unbuilt,
+            Vec::<&String>::new(),
+            "a supported primitive has no component (or an unsupported one has)"
+        );
+        writeln!(
+            std::io::stderr(),
+            "Fixture site components: {built:?}; no emitter yet: {no_emitter:?}"
+        )
+        .unwrap();
+    })
+    .await
+    .unwrap();
+    server.abort();
 }

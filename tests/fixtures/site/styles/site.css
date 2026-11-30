@@ -1,0 +1,116 @@
+@font-face {
+  font-family: Fixture;
+  src: url("/_next/static/media/fixture-font.woff2") format("woff2");
+  font-display: swap;
+}
+
+:root {
+  --ink: #1d2b3a;
+  --panel: #eef2f6;
+  --line: #c9d2dc;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: #fff;
+  color: var(--ink);
+  font: 16px/1.5 Arial, sans-serif;
+}
+
+header,
+footer {
+  padding: 16px 24px;
+  background: var(--panel);
+}
+
+main {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+h1 {
+  margin: 0 0 16px;
+  font-family: Fixture, Arial, sans-serif;
+  font-size: 32px;
+}
+
+.links {
+  display: flex;
+  gap: 16px;
+  padding: 8px 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.nav-link {
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+
+.nav-trigger {
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--line);
+  background: #fff;
+}
+
+.nav-sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  padding: 24px;
+  background: #fff;
+  visibility: hidden;
+}
+
+.nav-sheet--open {
+  visibility: visible;
+}
+
+/* The fixture runs no component code: collapsed panels stay as the markup leaves them. */
+section[inert],
+[role="tabpanel"][inert],
+[role="alertdialog"][inert],
+.plans [inert] {
+  display: none;
+}
+
+.faq {
+  margin: 16px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.faq li {
+  border-bottom: 1px solid var(--line);
+}
+
+[role="tablist"] {
+  display: flex;
+  gap: 16px;
+}
+
+[role="tab"][aria-selected="true"] {
+  font-weight: 700;
+}
+
+@media (max-width: 767px) {
+  main {
+    padding: 16px;
+  }
+
+  h1 {
+    font-size: 24px;
+  }
+
+  .links {
+    flex-wrap: wrap;
+  }
+}
