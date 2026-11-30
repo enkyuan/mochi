@@ -1,0 +1,17 @@
+{
+  "source": "<p><b>a</b><span> </span><i>b</i> <span>\n</span><u>c</u></p>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><p><b>a</b><span></span><i>b</i> <span></span><u>c</u></p><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

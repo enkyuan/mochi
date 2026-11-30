@@ -1,0 +1,1083 @@
+{
+  "schema": "mochi.page-model/1",
+  "url": "https://shop.example.test/",
+  "title": "Fixture shop",
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "nodes": [
+    {
+      "kind": "element",
+      "id": 0,
+      "parent": null,
+      "tag": "html",
+      "attrs": {
+        "lang": "en"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": null,
+      "role_source": null,
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 1,
+      "parent": 0,
+      "tag": "body",
+      "attrs": {
+        "class": "page"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": null,
+      "role_source": null,
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 2,
+      "parent": 1,
+      "tag": "header",
+      "attrs": {
+        "class": "top",
+        "data-fixture": "header"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "banner",
+      "role_source": "implicit",
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 3,
+      "parent": 2,
+      "tag": "a",
+      "attrs": {
+        "aria-label": "Fixture shop home",
+        "data-fixture": "home",
+        "href": "/"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "link",
+      "role_source": "implicit",
+      "name": "Fixture shop home",
+      "name_source": "aria_label"
+    },
+    {
+      "kind": "element",
+      "id": 4,
+      "parent": 3,
+      "tag": "img",
+      "attrs": {
+        "alt": "",
+        "data-fixture": "logo",
+        "src": "/logo.svg"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "presentation",
+      "role_source": "implicit",
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 5,
+      "parent": 2,
+      "tag": "nav",
+      "attrs": {
+        "data-fixture": "nav"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "navigation",
+      "role_source": "implicit",
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 6,
+      "parent": 5,
+      "tag": "ul",
+      "attrs": {
+        "data-fixture": "nav-list"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "list",
+      "role_source": "implicit",
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 7,
+      "parent": 6,
+      "tag": "li",
+      "attrs": {
+        "data-fixture": "nav-li-shop"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "listitem",
+      "role_source": "implicit",
+      "name": "Shop",
+      "name_source": "content"
+    },
+    {
+      "kind": "element",
+      "id": 8,
+      "parent": 7,
+      "tag": "a",
+      "attrs": {
+        "data-fixture": "nav-shop",
+        "href": "/shop"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "link",
+      "role_source": "implicit",
+      "name": "Shop",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 9,
+      "parent": 8,
+      "text": "Shop"
+    },
+    {
+      "kind": "element",
+      "id": 10,
+      "parent": 6,
+      "tag": "li",
+      "attrs": {
+        "data-fixture": "nav-li-pricing"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "listitem",
+      "role_source": "implicit",
+      "name": "Pricing",
+      "name_source": "content"
+    },
+    {
+      "kind": "element",
+      "id": 11,
+      "parent": 10,
+      "tag": "a",
+      "attrs": {
+        "data-fixture": "nav-pricing",
+        "href": "/pricing"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "link",
+      "role_source": "implicit",
+      "name": "Pricing",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 12,
+      "parent": 11,
+      "text": "Pricing"
+    },
+    {
+      "kind": "element",
+      "id": 13,
+      "parent": 6,
+      "tag": "li",
+      "attrs": {
+        "data-fixture": "nav-li-about"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "listitem",
+      "role_source": "implicit",
+      "name": "About",
+      "name_source": "content"
+    },
+    {
+      "kind": "element",
+      "id": 14,
+      "parent": 13,
+      "tag": "a",
+      "attrs": {
+        "data-fixture": "nav-about",
+        "href": "/about"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "link",
+      "role_source": "implicit",
+      "name": "About",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 15,
+      "parent": 14,
+      "text": "About"
+    },
+    {
+      "kind": "element",
+      "id": 16,
+      "parent": 1,
+      "tag": "main",
+      "attrs": {
+        "data-fixture": "main"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "main",
+      "role_source": "implicit",
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 17,
+      "parent": 16,
+      "tag": "h1",
+      "attrs": {
+        "data-fixture": "title"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "heading",
+      "role_source": "implicit",
+      "name": "Spring catalog",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 18,
+      "parent": 17,
+      "text": "Spring catalog"
+    },
+    {
+      "kind": "element",
+      "id": 19,
+      "parent": 16,
+      "tag": "p",
+      "attrs": {
+        "data-fixture": "intro"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": null,
+      "role_source": null,
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "text",
+      "id": 20,
+      "parent": 19,
+      "text": "Hand-picked goods for the season."
+    },
+    {
+      "kind": "element",
+      "id": 21,
+      "parent": 16,
+      "tag": "section",
+      "attrs": {
+        "class": "new",
+        "data-fixture": "new"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": null,
+      "role_source": null,
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 22,
+      "parent": 21,
+      "tag": "h2",
+      "attrs": {
+        "data-fixture": "new-title"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "heading",
+      "role_source": "implicit",
+      "name": "New this week",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 23,
+      "parent": 22,
+      "text": "New this week"
+    },
+    {
+      "kind": "element",
+      "id": 24,
+      "parent": 21,
+      "tag": "p",
+      "attrs": {
+        "data-fixture": "new-body"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": null,
+      "role_source": null,
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "text",
+      "id": 25,
+      "parent": 24,
+      "text": "Fresh arrivals from the workshop."
+    },
+    {
+      "kind": "element",
+      "id": 26,
+      "parent": 21,
+      "tag": "ul",
+      "attrs": {
+        "data-fixture": "new-list"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "list",
+      "role_source": "implicit",
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 27,
+      "parent": 26,
+      "tag": "li",
+      "attrs": {
+        "data-fixture": "new-li-candles"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "listitem",
+      "role_source": "implicit",
+      "name": "Candles",
+      "name_source": "content"
+    },
+    {
+      "kind": "element",
+      "id": 28,
+      "parent": 27,
+      "tag": "a",
+      "attrs": {
+        "data-fixture": "new-candles",
+        "href": "/c/candles"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "link",
+      "role_source": "implicit",
+      "name": "Candles",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 29,
+      "parent": 28,
+      "text": "Candles"
+    },
+    {
+      "kind": "element",
+      "id": 30,
+      "parent": 26,
+      "tag": "li",
+      "attrs": {
+        "data-fixture": "new-li-bowls"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "listitem",
+      "role_source": "implicit",
+      "name": "Bowls",
+      "name_source": "content"
+    },
+    {
+      "kind": "element",
+      "id": 31,
+      "parent": 30,
+      "tag": "a",
+      "attrs": {
+        "data-fixture": "new-bowls",
+        "href": "/c/bowls"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "link",
+      "role_source": "implicit",
+      "name": "Bowls",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 32,
+      "parent": 31,
+      "text": "Bowls"
+    },
+    {
+      "kind": "element",
+      "id": 33,
+      "parent": 21,
+      "tag": "a",
+      "attrs": {
+        "data-fixture": "new-browse",
+        "href": "/new"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "link",
+      "role_source": "implicit",
+      "name": "Browse new arrivals",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 34,
+      "parent": 33,
+      "text": "Browse new arrivals"
+    },
+    {
+      "kind": "element",
+      "id": 35,
+      "parent": 16,
+      "tag": "section",
+      "attrs": {
+        "aria-label": "Featured",
+        "data-fixture": "featured"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "region",
+      "role_source": "implicit",
+      "name": "Featured",
+      "name_source": "aria_label"
+    },
+    {
+      "kind": "element",
+      "id": 36,
+      "parent": 35,
+      "tag": "article",
+      "attrs": {
+        "class": "card",
+        "data-fixture": "card-apron"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "article",
+      "role_source": "implicit",
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 37,
+      "parent": 36,
+      "tag": "h2",
+      "attrs": {
+        "data-fixture": "card-apron-title"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "heading",
+      "role_source": "implicit",
+      "name": "Linen apron",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 38,
+      "parent": 37,
+      "text": "Linen apron"
+    },
+    {
+      "kind": "element",
+      "id": 39,
+      "parent": 36,
+      "tag": "p",
+      "attrs": {
+        "data-fixture": "card-apron-body"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": null,
+      "role_source": null,
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "text",
+      "id": 40,
+      "parent": 39,
+      "text": "Washed linen, two pockets."
+    },
+    {
+      "kind": "element",
+      "id": 41,
+      "parent": 36,
+      "tag": "a",
+      "attrs": {
+        "class": "more",
+        "data-fixture": "card-apron-more",
+        "href": "/p/apron"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "link",
+      "role_source": "implicit",
+      "name": "Learn more",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 42,
+      "parent": 41,
+      "text": "Learn more"
+    },
+    {
+      "kind": "element",
+      "id": 43,
+      "parent": 36,
+      "tag": "button",
+      "attrs": {
+        "class": "add",
+        "data-fixture": "card-apron-add",
+        "type": "button"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "button",
+      "role_source": "implicit",
+      "name": "Add to cart",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 44,
+      "parent": 43,
+      "text": "Add to cart"
+    },
+    {
+      "kind": "element",
+      "id": 45,
+      "parent": 35,
+      "tag": "article",
+      "attrs": {
+        "class": "card",
+        "data-fixture": "card-tray"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "article",
+      "role_source": "implicit",
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 46,
+      "parent": 45,
+      "tag": "h2",
+      "attrs": {
+        "data-fixture": "card-tray-title"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "heading",
+      "role_source": "implicit",
+      "name": "Oak tray",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 47,
+      "parent": 46,
+      "text": "Oak tray"
+    },
+    {
+      "kind": "element",
+      "id": 48,
+      "parent": 45,
+      "tag": "p",
+      "attrs": {
+        "data-fixture": "card-tray-body"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": null,
+      "role_source": null,
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "text",
+      "id": 49,
+      "parent": 48,
+      "text": "Oiled oak, carved by hand."
+    },
+    {
+      "kind": "element",
+      "id": 50,
+      "parent": 45,
+      "tag": "a",
+      "attrs": {
+        "class": "more",
+        "data-fixture": "card-tray-more",
+        "href": "/p/tray"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "link",
+      "role_source": "implicit",
+      "name": "Learn more",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 51,
+      "parent": 50,
+      "text": "Learn more"
+    },
+    {
+      "kind": "element",
+      "id": 52,
+      "parent": 45,
+      "tag": "button",
+      "attrs": {
+        "class": "add",
+        "data-fixture": "card-tray-add",
+        "type": "button"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "button",
+      "role_source": "implicit",
+      "name": "Add to cart",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 53,
+      "parent": 52,
+      "text": "Add to cart"
+    },
+    {
+      "kind": "element",
+      "id": 54,
+      "parent": 16,
+      "tag": "form",
+      "attrs": {
+        "action": "/subscribe",
+        "aria-label": "Newsletter",
+        "data-fixture": "newsletter",
+        "method": "post"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "form",
+      "role_source": "implicit",
+      "name": "Newsletter",
+      "name_source": "aria_label"
+    },
+    {
+      "kind": "element",
+      "id": 55,
+      "parent": 54,
+      "tag": "label",
+      "attrs": {
+        "data-fixture": "email-label",
+        "for": "email"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": null,
+      "role_source": null,
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "text",
+      "id": 56,
+      "parent": 55,
+      "text": "Email"
+    },
+    {
+      "kind": "element",
+      "id": 57,
+      "parent": 54,
+      "tag": "input",
+      "attrs": {
+        "autocomplete": "email",
+        "data-fixture": "email",
+        "id": "email",
+        "name": "email",
+        "type": "email"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "textbox",
+      "role_source": "implicit",
+      "name": "Email",
+      "name_source": "native_label"
+    },
+    {
+      "kind": "element",
+      "id": 58,
+      "parent": 54,
+      "tag": "button",
+      "attrs": {
+        "data-fixture": "subscribe",
+        "type": "submit"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "button",
+      "role_source": "implicit",
+      "name": "Subscribe",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 59,
+      "parent": 58,
+      "text": "Subscribe"
+    },
+    {
+      "kind": "element",
+      "id": 60,
+      "parent": 1,
+      "tag": "footer",
+      "attrs": {
+        "data-fixture": "footer"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "contentinfo",
+      "role_source": "implicit",
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 61,
+      "parent": 60,
+      "tag": "nav",
+      "attrs": {
+        "data-fixture": "footer-nav"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "navigation",
+      "role_source": "implicit",
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 62,
+      "parent": 61,
+      "tag": "a",
+      "attrs": {
+        "data-fixture": "terms",
+        "href": "/terms"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "link",
+      "role_source": "implicit",
+      "name": "Terms",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 63,
+      "parent": 62,
+      "text": "Terms"
+    },
+    {
+      "kind": "element",
+      "id": 64,
+      "parent": 61,
+      "tag": "a",
+      "attrs": {
+        "data-fixture": "privacy",
+        "href": "/privacy"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "link",
+      "role_source": "implicit",
+      "name": "Privacy",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 65,
+      "parent": 64,
+      "text": "Privacy"
+    },
+    {
+      "kind": "element",
+      "id": 66,
+      "parent": 60,
+      "tag": "p",
+      "attrs": {
+        "data-fixture": "copyright"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": null,
+      "role_source": null,
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "text",
+      "id": 67,
+      "parent": 66,
+      "text": "Fixture shop, a synthetic page."
+    }
+  ]
+}

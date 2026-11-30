@@ -1,5 +1,6 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use mochi::semantic::project::Framework;
 use mochi::{
     analysis, authored, clean, crawl, edit, evidence, export, interpret, lift, parity, project,
     serve, trackers, util,
@@ -168,9 +169,15 @@ enum Command {
         /// Protect this project root (repeatable), e.g. the canonical build of a site.
         #[arg(long, value_name = "PATH")]
         keep: Vec<PathBuf>,
-        /// Keep only the newest built project per site family; see docs/WORKSPACE.md.
+        /// Keep only the newest built project per site family; see docs/workspace.md.
         #[arg(long)]
         keep_latest: bool,
+        /// Also prune old run output (`generated/parity-runs`, `runs/logs`), keeping the newest groups.
+        #[arg(long)]
+        runs: bool,
+        /// With --runs: how many of the newest run groups to keep (default 20, at least 1).
+        #[arg(long, value_name = "N", requires = "runs", value_parser = clap::value_parser!(u64).range(1..))]
+        keep_runs: Option<u64>,
     },
     /// Recognize Base UI patterns and repeated components in one captured page; with --emit, write typed TSX.
     Semantic(mochi::semantic::cli::Args),
@@ -198,10 +205,6 @@ enum Command {
     },
     /// Remove recognized analytics tags and script loaders.
     StripTrackers { site: PathBuf },
-}
-#[derive(Clone, clap::ValueEnum)]
-enum Framework {
-    TanstackStart,
 }
 #[derive(Clone, clap::ValueEnum)]
 enum InterpreterProvider {
@@ -274,6 +277,8 @@ fn main() -> Result<()> {
             cargo,
             keep,
             keep_latest,
+            runs,
+            keep_runs,
         } => {
             let options = clean::Options {
                 apply,
@@ -281,6 +286,8 @@ fn main() -> Result<()> {
                 cargo,
                 keep,
                 keep_latest,
+                runs,
+                keep_runs: keep_runs.map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
             };
             clean::run(&workspace, &options, &mut std::io::stdout().lock())?;
         }
@@ -449,13 +456,17 @@ fn main() -> Result<()> {
         Command::Export {
             site,
             out,
-            framework: Framework::TanstackStart,
+            framework,
             authored_spec,
             compatibility,
             interpretation,
             recover_client_routes,
             no_recover_client,
         } => {
+            anyhow::ensure!(
+                framework == Framework::TanstackStart,
+                "mochi export writes only tanstack-start projects; --framework {framework} is not implemented"
+            );
             if let Some(specification) = authored_spec {
                 let report = authored::generate(&site, &specification, &out)?;
                 println!(

@@ -136,6 +136,13 @@ pub struct Bounds {
     pub width: f64,
     pub height: f64,
 }
+/// Scroll offset of a container as distance from its scroll start, in CSS pixels: never negative,
+/// also for right-to-left and reversed-flex containers whose `scrollLeft`/`scrollTop` count down.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Scroll {
+    pub left: f64,
+    pub top: f64,
+}
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Control {
     pub value: Option<String>,
@@ -154,6 +161,9 @@ pub enum Content {
         pseudo: BTreeMap<String, usize>,
         control: Option<Control>,
         bounds: Bounds,
+        /// How far a scrolled container is from its scroll start, recorded only when non-zero.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scroll: Option<Scroll>,
     },
     Text {
         value: String,
@@ -426,7 +436,14 @@ impl Capture {
                     pseudo,
                     control,
                     bounds,
+                    scroll,
                 } => {
+                    ensure!(
+                        scroll.as_ref().is_none_or(|s| [s.left, s.top]
+                            .iter()
+                            .all(|v| v.is_finite() && *v >= 0.0)),
+                        "invalid source scroll offset"
+                    );
                     ensure!(
                         !tag.is_empty() && tag.len() <= 128 && namespace.len() <= 1024,
                         "invalid source element"
@@ -968,6 +985,285 @@ pub struct Report {
     pub schema_version: u32,
     pub captures: Vec<PageSummary>,
     pub complete: usize,
+    /// The scrolled-state files beside the captures, when any were collected.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scrolled: Vec<ScrolledSummary>,
+}
+
+/// Properties of one element that differ between load and the bottom: `property -> (load, end)`.
+pub type ChangedProperties = BTreeMap<String, (String, String)>;
+
+/// Largest scrolled-state file; `scripts/tokens/collect-scrolled-state.mjs` refuses to write one.
+pub const MAX_SCROLLED_BYTES: u64 = 8 * 1024 * 1024;
+
+/// A scrolled-state file (`scripts/tokens/collect-scrolled-state.js` documents the format):
+/// `reconstruction/scrolled/<snapshot file name>` from the live site, or
+/// `reconstruction/scrolled/replay/<snapshot file name>` from `mochi serve`. Readers prefer the
+/// live file. `source`, `completeness` and `trace` are absent from files written before the
+/// collector recorded them; such a file is of source "unknown".
+#[derive(Debug, Deserialize)]
+pub struct ScrolledState {
+    pub version: u32,
+    pub viewport: String,
+    pub scroll_height: f64,
+    pub elements: usize,
+    /// `[path, tag, first class, {property: [at load, at the bottom]}]`.
+    pub changed: Vec<(String, String, String, ChangedProperties)>,
+    #[serde(default)]
+    pub shown: Vec<String>,
+    #[serde(default)]
+    pub source: Option<ScrolledSource>,
+    #[serde(default)]
+    pub completeness: Option<ScrollCompleteness>,
+    #[serde(default)]
+    pub trace: Option<ScrollTrace>,
+}
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrolledOrigin {
+    Live,
+    Replay,
+    Unknown,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScrolledSource {
+    pub kind: ScrolledOrigin,
+    pub origin: String,
+    pub capture_manifest_sha256: Option<String>,
+    #[serde(default)]
+    pub snapshot_sha256: Option<String>,
+    pub collected_at: String,
+    pub gap_seconds: Option<f64>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScrollCompleteness {
+    pub reached_scroll_y: f64,
+    pub scroll_height: f64,
+    pub steps: u64,
+    pub truncated: bool,
+}
+#[derive(Debug, Deserialize)]
+pub struct ScrollTrace {
+    pub wheel: f64,
+    pub entries: Vec<TraceEntry>,
+}
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceKind {
+    /// Changed at the bottom and still changed back at the top.
+    Once,
+    /// Changed at the bottom, back to its load value at the top.
+    Reversible,
+    /// Changed on the way, back to its load value at the bottom.
+    Transient,
+    /// Changed before the scroll started: driven by time, not by the scroll.
+    Animated,
+}
+#[derive(Debug, Deserialize)]
+pub struct TraceEntry {
+    pub path: String,
+    pub first: Option<f64>,
+    pub kind: TraceKind,
+    pub flips: Vec<(f64, String, bool)>,
+    pub classes: Vec<(String, String, f64, String)>,
+    pub attributes: Vec<(String, f64, String)>,
+    pub inline: BTreeMap<String, (String, String)>,
+    pub writers: Vec<String>,
+    pub owner: Option<(String, String)>,
+}
+/// What a scrolled-state file is checked against: the snapshot it is stored for and the capture.
+pub struct ScrolledAgainst<'a> {
+    /// Stored under `reconstruction/scrolled/replay/` rather than `reconstruction/scrolled/`.
+    pub replay: bool,
+    /// The snapshot's URL and viewport.
+    pub url: &'a str,
+    pub viewport: (u32, u32),
+    /// SHA-256 of the snapshot file's bytes.
+    pub snapshot_sha256: &'a str,
+    /// SHA-256 of the capture's `manifest.json`, `None` when the capture has none.
+    pub manifest_sha256: Option<&'a str>,
+}
+impl ScrolledState {
+    pub fn origin(&self) -> ScrolledOrigin {
+        self.source
+            .as_ref()
+            .map_or(ScrolledOrigin::Unknown, |s| s.kind)
+    }
+
+    /// Parse a scrolled-state file and check it against the snapshot it is stored for. Both
+    /// `mochi check-evidence` and the style reader (`Corpus::load`) use this, so both refuse
+    /// another format version (named before anything else of the file is read) or
+    /// viewport, stored in the place of the other origin, a truncated scroll, and, for a file
+    /// that records its source, one measured for another capture manifest or snapshot, at an
+    /// origin that is not the snapshot's (live) or not loopback (replay), or whose completeness
+    /// misses its bottom. The byte and element bounds are check-evidence's (`scrolled_inventory`).
+    pub fn read(bytes: &[u8], against: &ScrolledAgainst) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct Version {
+            version: u32,
+        }
+        let Version { version } = serde_json::from_slice(bytes).context("parse")?;
+        ensure!(
+            version == 3,
+            "scrolled-state format version {version} (this build reads 3: measure the page again with scripts/tokens/collect-scrolled-state.mjs)"
+        );
+        let state: Self = serde_json::from_slice(bytes).context("parse")?;
+        state.check(against)?;
+        Ok(state)
+    }
+
+    fn check(&self, against: &ScrolledAgainst) -> Result<()> {
+        let (width, height) = against.viewport;
+        ensure!(
+            self.viewport == format!("{width}x{height}"),
+            "scrolled state viewport disagrees with its snapshot"
+        );
+        let origin = self.origin();
+        ensure!(
+            (origin == ScrolledOrigin::Replay) == against.replay,
+            "a {origin:?} scrolled state is stored as {}",
+            if against.replay { "replay" } else { "live" }
+        );
+        let (source, completeness) = match (&self.source, &self.completeness) {
+            (None, None) => return Ok(()),
+            (Some(source), Some(completeness)) => (source, completeness),
+            _ => anyhow::bail!(
+                "scrolled state records a source without completeness, or the reverse"
+            ),
+        };
+        ensure!(
+            !completeness.truncated,
+            "truncated scroll: the scroll did not reach the end; measure the page again"
+        );
+        // Provenance: a file left from another capture, or from before a recapture, is not used.
+        let (Some(manifest), Some(snapshot)) =
+            (&source.capture_manifest_sha256, &source.snapshot_sha256)
+        else {
+            anyhow::bail!(
+                "scrolled state does not name the capture manifest and snapshot it was measured for (collect it with --capture)"
+            );
+        };
+        ensure!(
+            Some(manifest.as_str()) == against.manifest_sha256,
+            "scrolled state was measured for another capture manifest (recaptured since?)"
+        );
+        ensure!(
+            snapshot == against.snapshot_sha256,
+            "scrolled state was measured for another snapshot"
+        );
+        let measured = url::Url::parse(&source.origin).context("scrolled state origin")?;
+        match origin {
+            ScrolledOrigin::Live => ensure!(
+                measured.origin() == http_url(against.url)?.origin(),
+                "a live scrolled state was measured at {}, not at its snapshot's origin",
+                source.origin
+            ),
+            ScrolledOrigin::Replay => ensure!(
+                measured.scheme() == "http"
+                    && matches!(
+                        measured.host_str(),
+                        Some("127.0.0.1" | "localhost" | "[::1]")
+                    ),
+                "a replay scrolled state was measured at {}, not at a loopback mochi serve",
+                source.origin
+            ),
+            ScrolledOrigin::Unknown => {}
+        }
+        // The collector's own test for the bottom (`ramp` in collect-scrolled-state.mjs).
+        ensure!(
+            completeness.scroll_height == self.scroll_height
+                && completeness.reached_scroll_y >= 0.0
+                && completeness.reached_scroll_y + f64::from(height)
+                    >= completeness.scroll_height - 2.0
+                && (completeness.steps > 0 || completeness.reached_scroll_y == 0.0),
+            "scrolled state completeness misses its bottom: scrollY {} of {} in {} steps, scroll height {}",
+            completeness.reached_scroll_y,
+            completeness.scroll_height,
+            completeness.steps,
+            self.scroll_height
+        );
+        Ok(())
+    }
+}
+#[derive(Debug, Serialize)]
+pub struct ScrolledSummary {
+    pub file: String,
+    pub source: ScrolledOrigin,
+    pub changed: usize,
+    pub shown: usize,
+    pub trace_entries: Option<usize>,
+}
+
+/// Validate the scrolled-state files of a capture (`ScrolledState::read`) against the snapshot
+/// each is named after and the capture's `manifest.json` digest.
+fn scrolled_inventory(
+    root: &Path,
+    captures: &[PageSummary],
+    manifest_sha256: Option<&str>,
+) -> Result<Vec<ScrolledSummary>> {
+    let mut out = Vec::new();
+    for (dir, replay) in [
+        ("reconstruction/scrolled", false),
+        ("reconstruction/scrolled/replay", true),
+    ] {
+        let directory = util::checked_path(root, &root.join(dir))?;
+        if !directory.is_dir() {
+            continue;
+        }
+        let mut files = Vec::new();
+        for entry in directory.read_dir()? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "json") {
+                files.push(path);
+                ensure!(files.len() <= 1000, "scrolled-state file limit exceeded");
+            }
+        }
+        files.sort();
+        for path in files {
+            let path = util::checked_path(root, &path)?;
+            let name = path.file_name().context("scrolled-state file name")?;
+            let file = path
+                .strip_prefix(root)?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let snapshot = Path::new("reconstruction/pages").join(name);
+            let capture = captures
+                .iter()
+                .find(|c| Path::new(&c.snapshot) == snapshot)
+                .with_context(|| format!("{file}: scrolled state has no snapshot"))?;
+            let bytes = bounded_read(&path, MAX_SCROLLED_BYTES)
+                .with_context(|| format!("{file}: scrolled state"))?;
+            let against = ScrolledAgainst {
+                replay,
+                url: &capture.url,
+                viewport: (capture.viewport.width, capture.viewport.height),
+                snapshot_sha256: &capture.sha256,
+                manifest_sha256,
+            };
+            let state = ScrolledState::read(&bytes, &against)
+                .map_err(|e| anyhow::anyhow!("{file}: {e:#}"))?;
+            ensure!(
+                state.elements <= MAX_NODES
+                    && state.changed.len() <= state.elements
+                    && state.shown.len() <= state.elements
+                    && state
+                        .trace
+                        .as_ref()
+                        .is_none_or(|t| t.entries.len() <= state.elements),
+                "{file}: scrolled-state element limit exceeded"
+            );
+            out.push(ScrolledSummary {
+                file,
+                source: state.origin(),
+                changed: state.changed.len(),
+                shown: state.shown.len(),
+                trace_entries: state.trace.as_ref().map(|t| t.entries.len()),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Validate all source captures and atomically refresh the offline summary.
@@ -1054,6 +1350,7 @@ pub(crate) fn inventory(root: &Path) -> Result<Report> {
     }
     // The clone inventory also anchors whole pages, not only individual viewports.
     let clone_manifest = util::checked_path(&root, &root.join("manifest.json"))?;
+    let mut manifest_sha256 = None;
     if clone_manifest.exists() {
         #[derive(Deserialize)]
         struct CloneManifest {
@@ -1063,8 +1360,9 @@ pub(crate) fn inventory(root: &Path) -> Result<Report> {
         struct PageInventory {
             source_evidence: Vec<String>,
         }
-        let inventory: CloneManifest =
-            serde_json::from_slice(&bounded_read(&clone_manifest, MAX_BYTES)?)?;
+        let bytes = bounded_read(&clone_manifest, MAX_BYTES)?;
+        manifest_sha256 = Some(fingerprint(&bytes));
+        let inventory: CloneManifest = serde_json::from_slice(&bytes)?;
         let expected: BTreeSet<_> = inventory
             .pages
             .into_iter()
@@ -1080,6 +1378,7 @@ pub(crate) fn inventory(root: &Path) -> Result<Report> {
         schema_version: 1,
         captures: Vec::new(),
         complete: 0,
+        scrolled: Vec::new(),
     };
     let mut nodes = 0;
     for (path, (url, viewport)) in paths {
@@ -1106,5 +1405,6 @@ pub(crate) fn inventory(root: &Path) -> Result<Report> {
             issues,
         });
     }
+    report.scrolled = scrolled_inventory(&root, &report.captures, manifest_sha256.as_deref())?;
     Ok(report)
 }

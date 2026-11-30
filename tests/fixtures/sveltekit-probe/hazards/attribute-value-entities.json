@@ -1,0 +1,17 @@
+{
+  "source": "<a href=\"/search?q=a&amp;lang=en&copy=1&region=us\" title=\"&quot;quoted&quot; &lt;tag&gt; &amp;amp; caf&eacute;\">x</a>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><a href=\"/search?q=a&amp;lang=en&amp;copy=1&amp;region=us\" title=\"&quot;quoted&quot; &lt;tag> &amp;amp; café\">x</a><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

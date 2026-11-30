@@ -1,43 +1,67 @@
 // Headless driver: runs one StateSpec against one origin with Playwright + a Chromium
 // binary and returns the collector output. It does not spawn servers; point it at an
 // already running `mochi serve <capture>` (original) and generated app (candidate).
-// Playwright is resolved at run time (MOCHI_PLAYWRIGHT, local node_modules, gstack)
-// so this package gains no dependency. Without a Chromium binary, use the Browser
-// pane path in docs/PARITY.md instead.
+// Playwright is the exact-pinned playwright-core devDependency and the browser is the headless
+// shell of that version (`bunx playwright-core install chromium-headless-shell` in benchmarks/).
+// MOCHI_PLAYWRIGHT and MOCHI_CHROME override them; environment() records the run as unpinned under
+// MOCHI_CHROME, or when the playwright-core that loaded is not the version package.json pins.
+// Without a Chromium binary, use the Browser
+// pane path in docs/parity.md instead.
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { arch, cpus, homedir, platform, release } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import type { Mutation } from './mutations';
 import type { Descriptor, SideRun, StateSpec, Step } from './state';
 
 export const COLLECT_JS = resolve(import.meta.dir, '../../../scripts/parity/collect.js');
 const SETTLE_MS = 600;
 
-export function loadPlaywright(): any {
-  const candidates = [process.env.MOCHI_PLAYWRIGHT, resolve(import.meta.dir, '../../node_modules'), join(homedir(), '.claude/skills/gstack/node_modules')].filter(Boolean) as string[];
+const LAUNCH_ARGS = ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--force-color-profile=srgb', '--font-render-hinting=none', '--disable-lcd-text'];
+
+function playwrightRequire(): NodeJS.Require {
+  const candidates = [process.env.MOCHI_PLAYWRIGHT, resolve(import.meta.dir, '../../node_modules')].filter(Boolean) as string[];
   const errors: string[] = [];
   for (const dir of candidates) {
-    try { return createRequire(join(dir, 'noop.js'))('playwright-core'); } catch (e) { errors.push(`${dir}: ${(e as Error).message.split('\n')[0]}`); }
+    const req = createRequire(join(dir, 'noop.js'));
+    try { req.resolve('playwright-core/package.json'); return req; } catch (e) { errors.push(`${dir}: ${(e as Error).message.split('\n')[0]}`); }
   }
-  throw new Error('playwright-core not found. Set MOCHI_PLAYWRIGHT to a node_modules directory containing it.\n' + errors.join('\n'));
+  throw new Error('playwright-core not found. Run `bun install` in benchmarks/, or set MOCHI_PLAYWRIGHT to a node_modules directory containing it (the run is unpinned if its version differs from the package.json pin).\n' + errors.join('\n'));
 }
-export function findChromium(): string | undefined {
+export function loadPlaywright(): any { return playwrightRequire()('playwright-core'); }
+/**
+ * MOCHI_CHROME, else the headless shell of exactly the revision the resolved playwright-core installs: never another cached one.
+ * PLAYWRIGHT_BROWSERS_PATH is read as Playwright's registry reads it: `0` is `.local-browsers` inside the package, a relative
+ * path is resolved against INIT_CWD or the working directory. Not mirrored, and failing closed with the error below: the
+ * npm_config_ spellings of that variable, XDG_CACHE_HOME, and browsers.json `revisionOverrides` (none for this shell in the pinned version).
+ */
+export function findChromium(): string {
   if (process.env.MOCHI_CHROME) return process.env.MOCHI_CHROME;
-  const cache = join(homedir(), 'Library/Caches/ms-playwright'), linux = join(homedir(), '.cache/ms-playwright');
-  for (const root of [cache, linux]) {
-    if (!existsSync(root)) continue;
-    const shells = readdirSync(root).filter(n => n.startsWith('chromium_headless_shell-')).sort().reverse();
-    for (const s of shells) {
-      const base = join(root, s);
-      for (const sub of readdirSync(base)) {
-        const exe = join(base, sub, 'chrome-headless-shell');
-        if (existsSync(exe)) return exe;
-      }
+  const req = playwrightRequire(), pkg = dirname(req.resolve('playwright-core/package.json')), browsersPath = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  const { revision } = JSON.parse(readFileSync(join(pkg, 'browsers.json'), 'utf8')).browsers.find((b: { name: string }) => b.name === 'chromium-headless-shell');
+  const roots = browsersPath ? [resolve(process.env.INIT_CWD || process.cwd(), browsersPath === '0' ? join(pkg, '.local-browsers') : browsersPath)] : [join(homedir(), 'Library/Caches/ms-playwright'), join(homedir(), '.cache/ms-playwright')];
+  for (const root of roots) {
+    const base = join(root, `chromium_headless_shell-${revision}`);
+    if (!existsSync(base)) continue;
+    for (const sub of readdirSync(base)) {
+      const exe = join(base, sub, 'chrome-headless-shell');
+      if (existsSync(exe)) return exe;
     }
   }
-  return undefined; // let Playwright use its own default resolution
+  throw new Error(`chromium_headless_shell-${revision}, the browser playwright-core ${req('playwright-core/package.json').version} is pinned to, is not installed under ${roots.join(' or ')}. Run \`bunx playwright-core install chromium-headless-shell\` in benchmarks/, or set MOCHI_CHROME (the run is then unpinned).`);
+}
+/**
+ * What rendered a run. `envKey` hashes the fields that can change layout or pixels; runs with different keys were
+ * not measured on the same renderer. `pinned` is false under MOCHI_CHROME or a playwright-core other than the package.json pin.
+ * `executableSha256` covers the executable file only: the libraries and data files shipped beside it (and, under MOCHI_CHROME
+ * pointing into an app bundle, the framework behind the launcher) and the installed fonts are not in the key.
+ */
+export async function environment(browser: any) {
+  const playwright: string = playwrightRequire()('playwright-core/package.json').version;
+  const rendering = { os: `${platform()} ${release()}`, arch: arch(), playwright, chromium: (await browser.version()) as string, executableSha256: createHash('sha256').update(readFileSync(findChromium())).digest('hex'), launchArgs: LAUNCH_ARGS };
+  const pin = JSON.parse(readFileSync(resolve(import.meta.dir, '../../package.json'), 'utf8')).devDependencies['playwright-core'];
+  return { env: { ...rendering, cpus: cpus().length, bun: Bun.version, pinned: !process.env.MOCHI_CHROME && playwright === pin }, envKey: createHash('sha256').update(JSON.stringify(rendering)).digest('hex') };
 }
 
 export interface Side { origin: string; label: string }
@@ -58,11 +82,20 @@ export interface RunOptions {
   fulfill?: (url: URL) => { status: number; contentType: string; body: Buffer | string } | null;
 }
 
+/** Abort every request outside `allowedOrigins` (data: and blob: URLs pass) and add its host to `blocked`; with `fulfill`, allowed origins are served from memory. */
+export async function guardOrigins(page: any, allowedOrigins: string[], blocked: Set<string>, fulfill?: RunOptions['fulfill']) {
+  await page.route('**/*', (route: any) => {
+    const u = new URL(route.request().url());
+    if (fulfill && allowedOrigins.includes(u.origin)) { const f = fulfill(u); return f ? route.fulfill(f) : route.fulfill({ status: 404, body: '' }); }
+    if (u.protocol === 'data:' || u.protocol === 'blob:' || allowedOrigins.includes(u.origin)) return route.continue();
+    blocked.add(u.host); return route.abort();
+  });
+}
+
 const desc = (d: Descriptor) => `${d.tag}${d.role ? '[' + d.role + ']' : ''} "${d.name || d.text}" #${d.nth}`;
 
 export async function launch(pw: any) {
-  const executablePath = findChromium();
-  return pw.chromium.launch({ executablePath, args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--force-color-profile=srgb', '--font-render-hinting=none', '--disable-lcd-text'] });
+  return pw.chromium.launch({ executablePath: findChromium(), args: LAUNCH_ARGS });
 }
 
 /** (Re)install the collector; a click that navigates resets page globals. */
@@ -89,7 +122,7 @@ async function settle(page: any, extraMs = 0): Promise<boolean> {
   return false;
 }
 
-async function scrollTo(page: any, y: number): Promise<number> {
+export async function scrollTo(page: any, y: number): Promise<number> {
   // Wheel events first, so wheel-driven handlers and smooth scrollers see a user-like scroll.
   // Smooth scrollers overshoot or lag by a few pixels, and the two sides need not do so equally,
   // so the position is then forced to the exact target; both sides must end at the same offset.
@@ -133,12 +166,7 @@ export async function runState(browser: any, side: Side, spec: StateSpec, opt: R
     errors.push('console: ' + m.text().slice(0, 200));
   });
   page.on('response', (r: any) => { const u = new URL(r.url()); if (opt.allowedOrigins.includes(u.origin) && r.status() >= 400) errors.push(`http ${r.status()}: ${u.pathname}`); });
-  await page.route('**/*', (route: any) => {
-    const u = new URL(route.request().url());
-    if (opt.fulfill && opt.allowedOrigins.includes(u.origin)) { const f = opt.fulfill(u); return f ? route.fulfill(f) : route.fulfill({ status: 404, body: '' }); }
-    if (u.protocol === 'data:' || u.protocol === 'blob:' || opt.allowedOrigins.includes(u.origin)) return route.continue();
-    blocked.add(u.host); return route.abort();
-  });
+  await guardOrigins(page, opt.allowedOrigins, blocked, opt.fulfill);
   if (opt.forceWebglReadback) {
     await page.addInitScript(() => {
       const orig = HTMLCanvasElement.prototype.getContext;

@@ -31,6 +31,45 @@ pub struct EmittedComponent {
     /// Other matches rendered by the same component (identical repeated usage).
     pub also_matches: Vec<usize>,
     pub gaps: Vec<String>,
+    /// The component's own emitted source calls a hook or sets an event handler. This says
+    /// nothing about hydration: a composition that only renders `ui` wrappers is false here,
+    /// yet its Base UI parts (tab switching, disclosure toggles) still need client code, so
+    /// false does not mean it can ship without JavaScript.
+    #[serde(skip)]
+    pub interactive: bool,
+}
+
+/// A composition the page calls with arguments: where the call goes, what it passes and which
+/// captured nodes the page leaves out because the component renders them. Each writer spells
+/// the call; `PageBody.{jsx,hooks,imports}` are the TanStack page's spelling of the same list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placement {
+    pub match_id: usize,
+    /// The component's name, as in [`EmittedComponent::name`].
+    pub component: String,
+    /// The captured node the call replaces.
+    pub node: crate::semantic::ir::NodeId,
+    /// Arguments in call order.
+    pub props: Vec<(String, PropValue)>,
+    /// Captured nodes the page drops (a dialog's popup, which the component portals).
+    pub removes: Vec<crate::semantic::ir::NodeId>,
+}
+
+/// An argument of a [`Placement`]. Neither kind is a function: no page state cell is passed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PropValue {
+    /// A TypeScript expression built from the capture (`{ products: null }`).
+    Literal(String),
+    /// A value the framework supplies at run time; each writer spells it.
+    Intrinsic(Intrinsic),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Intrinsic {
+    /// The current route's path. Only the TanStack page binds it to the router hook (D12); under
+    /// document loads (D05) the Next.js and Astro writers pass the captured route path as a
+    /// literal, so their views hold no page hook.
+    RoutePathname,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -47,12 +86,17 @@ pub struct GroupComponent {
 pub struct PageBody {
     /// Children of `<body>` as TSX (indented for a fragment inside `return ( .. )`).
     pub jsx: String,
-    /// Hook statements the page component needs (`useState`, `useRouterState`).
+    /// Hook statements the page component needs: TanStack's binding of each intrinsic the
+    /// placements pass (`useRouterState` for the route pathname).
     pub hooks: Vec<String>,
     /// Import lines the body and hooks need (components, hooks, types).
     pub imports: Vec<String>,
     /// Components rendered in place, by name.
     pub placed: Vec<String>,
+    /// Compositions the page calls with arguments, in the order they were committed. Seeded
+    /// compositions and repeated-structure components take none and are not listed.
+    #[serde(skip)]
+    pub placements: Vec<Placement>,
     /// Patterns whose component exists but could not be put in the page, with the reason.
     pub unplaced: Vec<(usize, String)>,
     /// Elements of the body.

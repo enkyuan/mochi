@@ -1,0 +1,16 @@
+{
+  "source": "<p>hello {name}</p>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "error": "name is not defined"
+  },
+  "css": null,
+  "check": []
+}

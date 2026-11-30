@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scroll fixture, a wheel handler that holds the page</title>
+<link rel="stylesheet" href="/scroll/reveal.css">
+</head>
+<body><div class="track" style="height: 1300px">
+<p class="block" style="top: 0">Held by its wheel handler</p>
+</div>
+<script>
+  // Every wheel event is cancelled and the page scrolls by ?by= px instead. By default it does
+  // not move at all, like a smooth scroller that ignores the collector's wheel; with a small step
+  // it creeps, and needs more wheel steps than the collector's budget allows. With ?grow it
+  // scrolls natively and grows by 1000px shortly after its bottom is first reached.
+  const params = new URLSearchParams(location.search);
+  if (params.has('grow')) {
+    const track = document.querySelector('.track');
+    const grow = () => {
+      if (scrollY + innerHeight < document.documentElement.scrollHeight - 2) return;
+      removeEventListener('scroll', grow);
+      setTimeout(() => { track.style.height = '2300px'; }, 200);
+    };
+    addEventListener('scroll', grow, { passive: true });
+  } else {
+    const by = Number(params.get('by') || 0);
+    addEventListener('wheel', (e) => { e.preventDefault(); scrollBy(0, by); }, { passive: false });
+  }
+</script>
+</body>
+</html>

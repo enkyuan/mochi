@@ -1,0 +1,1396 @@
+{
+  "rows": [
+    {
+      "id": "runtime.frozen-install",
+      "phase": "setup",
+      "assumed": "`bun install --frozen-lockfile` succeeds from the committed lockfile and leaves it unchanged.",
+      "expected": {
+        "exit": 0,
+        "lockfileUnchanged": true
+      },
+      "decision": "Template source: package.json and bun.lock are shipped as committed; the template test of astro-12 can compare lockfile bytes."
+    },
+    {
+      "id": "runtime.installed",
+      "phase": "setup",
+      "assumed": "astro 7.4.13 declares Node >=22.23.4 and vite ^8.3.8, @astrojs/check peers TypeScript ^5 or ^6, and every pin installs at exactly its version.",
+      "expected": {
+        "pinsInstalledExactly": true,
+        "astroDeclares": {
+          "node": ">=22.23.4",
+          "vite": "^8.3.8",
+          "typescript": "^5.0.0 || ^6.0.0"
+        },
+        "vite": "8.3.8"
+      },
+      "decision": "Separate manifest (condition 2): the tuple resolves vite 8.3.8 and TypeScript 6.0.3, which the shared manifest (vite 8.3.6, TypeScript 7.0.2) cannot hold. astro-06 records the Vite difference between targets."
+    },
+    {
+      "id": "runtime.bun",
+      "phase": "clean",
+      "assumed": "Assumed, not run: `bun --bun astro check` and `bun --bun astro build` work under Bun 1.4.4 although Astro declares only a Node engine.",
+      "expected": {
+        "check": 0,
+        "build": 0,
+        "configLoadedBy": "bun 1.4.4",
+        "pagesRenderedBy": "bun 1.4.4"
+      },
+      "decision": "Runtime: the template scripts are `bun --bun astro ...`; Node is not added to the verify list (astro-04) or to the CI job (astro-12). The row also proves the runtime, because inside a filesystem sandbox `bun --bun` silently runs the `node` on PATH."
+    },
+    {
+      "id": "runtime.node",
+      "phase": "node",
+      "assumed": "The same project checks and builds under Node >=22.23.4 with the same HTML.",
+      "expected": {
+        "check": 0,
+        "build": 0,
+        "configLoadedBy": "node",
+        "pagesRenderedBy": "node",
+        "sameHtmlAsBun": true
+      },
+      "decision": "Runtime fallback: Node is a working second runtime, so the brief's fallback (Node for Astro) stays available without a template change; it is not required."
+    },
+    {
+      "id": "types.generated-files",
+      "phase": "clean",
+      "assumed": "A generated composition, its data module and the ui wrappers, written for the TanStack template (TypeScript 7.0.2), pass `astro check` under TypeScript 6.0.3 with the explicit tsconfig.",
+      "expected": {
+        "result": {
+          "files": 20,
+          "errors": 0,
+          "warnings": 0,
+          "hints": 1
+        },
+        "diagnostics": [
+          "src/components/tabs/latest-models-tabs.tsx - warning ts(6133): 'LatestModelsTabsValue' is declared but its value is never read."
+        ]
+      },
+      "decision": "Components are reused byte-for-byte (astro-09). The one diagnostic is a hint (an unused type import), which the default failing severity ignores; the verify list does not raise the severity."
+    },
+    {
+      "id": "types.tsconfig-strict",
+      "phase": "clean",
+      "assumed": "Extending `astro/tsconfigs/strict` (verbatimModuleSyntax, isolatedModules, allowJs) might reject generated files.",
+      "expected": {
+        "exit": 0,
+        "result": {
+          "files": 20,
+          "errors": 0,
+          "warnings": 0,
+          "hints": 1
+        }
+      },
+      "decision": "tsconfig: the preset is not needed and rejects nothing here; the template keeps explicit options, the TanStack tsconfig minus the Vite and Node types plus `jsxImportSource` and the `.astro/types.d.ts` include."
+    },
+    {
+      "id": "types.attr-unknown",
+      "phase": "check-rows",
+      "assumed": "An unknown unhyphenated attribute on a known element is a type error.",
+      "expected": {
+        "errors": 1,
+        "codes": [
+          "2322"
+        ],
+        "rejected": [
+          "foo"
+        ]
+      },
+      "decision": "Unknown names: an unhyphenated name outside Astro's types cannot be written directly (astro-03)."
+    },
+    {
+      "id": "types.attr-spread",
+      "phase": "check-rows",
+      "assumed": "The same unknown names type-check through an object spread.",
+      "expected": {
+        "errors": 0,
+        "codes": [],
+        "rejected": []
+      },
+      "decision": "Unknown names: the object spread used in TSX is also the escape in `.astro`; `element_props` keeps its shape."
+    },
+    {
+      "id": "types.attr-hyphenated",
+      "phase": "check-rows",
+      "assumed": "Hyphenated names (`foo-bar`, `data-*`, `aria-*`) are accepted on any element.",
+      "expected": {
+        "errors": 0,
+        "codes": [],
+        "rejected": []
+      },
+      "decision": "Unknown names: only unhyphenated ones need the spread."
+    },
+    {
+      "id": "types.custom-element",
+      "phase": "check-rows",
+      "assumed": "A custom element takes any attribute, including `slot` on its child.",
+      "expected": {
+        "errors": 0,
+        "codes": [],
+        "rejected": []
+      },
+      "decision": "No custom-elements.d.ts for `.astro` pages; astro-04 writes it only when a `.tsx` file holds a custom element."
+    },
+    {
+      "id": "types.html-names",
+      "phase": "check-rows",
+      "assumed": "Captured HTML names type-check: `class`, `for`, `tabindex=\"0\"`, `maxlength`, `autocomplete`, a string `style` with a custom property, bare `inert` and `checked`.",
+      "expected": {
+        "errors": 0,
+        "codes": [],
+        "rejected": []
+      },
+      "decision": "Attribute names: the Astro arm of `attr_name` returns the captured name; inline style is the kept declarations as a string; numeric attributes stay strings (no numeric braces)."
+    },
+    {
+      "id": "types.react-names",
+      "phase": "check-rows",
+      "assumed": "React names (`className`, `htmlFor`, `tabIndex`) are type errors in `.astro`.",
+      "expected": {
+        "errors": 2,
+        "codes": [
+          "2322"
+        ],
+        "rejected": [
+          "className",
+          "htmlFor",
+          "tabIndex"
+        ]
+      },
+      "decision": "Attribute names: the `className=` literal and the React name table (jsx.rs:357, :1041) branch on the syntax."
+    },
+    {
+      "id": "types.svg-names",
+      "phase": "check-rows",
+      "assumed": "SVG takes case-sensitive names in camelCase (`viewBox`, `preserveAspectRatio`) and presentation attributes in kebab-case (`stroke-width`, `fill-rule`).",
+      "expected": {
+        "errors": 0,
+        "codes": [],
+        "rejected": []
+      },
+      "decision": "SVG names: written as captured; no camelCase conversion of presentation attributes on the Astro arm."
+    },
+    {
+      "id": "types.svg-viewbox-lower",
+      "phase": "check-rows",
+      "assumed": "A lowercased `viewbox` is a type error.",
+      "expected": {
+        "errors": 1,
+        "codes": [
+          "2322"
+        ],
+        "rejected": [
+          "viewbox"
+        ]
+      },
+      "decision": "SVG names: a case-sensitive name must be written in its SVG spelling, so the name table for the Astro arm comes from astro-jsx.d.ts (astro-03)."
+    },
+    {
+      "id": "types.svg-camel-presentation",
+      "phase": "check-rows",
+      "assumed": "React's camelCase presentation names (`strokeWidth`) are type errors.",
+      "expected": {
+        "errors": 1,
+        "codes": [
+          "2322"
+        ],
+        "rejected": [
+          "strokeWidth"
+        ]
+      },
+      "decision": "SVG names: the React SVG table is not reused for `.astro`."
+    },
+    {
+      "id": "types.alpine",
+      "phase": "check-rows",
+      "assumed": "Directive-like names of other libraries (`@click`, `:class`, `x-on:click`) are not type errors.",
+      "expected": {
+        "errors": 0,
+        "codes": [],
+        "rejected": []
+      },
+      "decision": "Directive-like names are written directly; the spread is kept for Astro's own directive prefixes."
+    },
+    {
+      "id": "compiler.self-closing",
+      "phase": "clean",
+      "assumed": "Unknown: whether the compiler expands a self-closed non-void element (`<div />`, `<span />`, `<core-tabs />`, `<textarea />`, `<path />`) or leaves a start tag that swallows what follows.",
+      "expected": {
+        "div": "<div class=\"x\"></div><i>after</i>",
+        "span": "<span class=\"x\"></span><i>after</i>",
+        "custom": "<core-tabs class=\"x\"></core-tabs><i>after</i>",
+        "textarea": "<textarea name=\"t\"></textarea><i>after</i>",
+        "path": "<svg viewBox=\"0 0 1 1\"><path d=\"M0 0h1\"></path><circle r=\"1\"></circle></svg><i>after</i>"
+      },
+      "decision": "Non-void empty elements keep the self-closing form of the TSX arm; the self-closing rule (jsx.rs:1381-1389) does not branch."
+    },
+    {
+      "id": "compiler.slot-inline",
+      "phase": "clean",
+      "assumed": "A literal `<slot>` reaches the output only with `is:inline`.",
+      "expected": "<core-tabs><slot name=\"tab\">fallback</slot></core-tabs>",
+      "decision": "A captured `<slot>` element is written with `is:inline` (astro-03)."
+    },
+    {
+      "id": "compiler.slot-plain",
+      "phase": "clean",
+      "assumed": "Without `is:inline` the compiler takes `<slot>` as its own slot and renders only the fallback.",
+      "expected": "<core-tabs>fallback</core-tabs>",
+      "decision": "Same decision as compiler.slot-inline: omitting `is:inline` loses the element."
+    },
+    {
+      "id": "compiler.slot-attr-plain",
+      "phase": "clean",
+      "assumed": "A `slot` attribute on a child of a plain element is an ordinary attribute.",
+      "expected": "<div><p slot=\"x\">plain parent</p></div>",
+      "decision": "`slot` needs handling only on a direct child of a component."
+    },
+    {
+      "id": "compiler.slot-attr-layout",
+      "phase": "clean",
+      "assumed": "A `slot` attribute on a direct child of a component assigns the child to a named slot; on a nested element it is an ordinary attribute.",
+      "expected": "<div class=\"shell\"><div><p slot=\"x\">nested</p></div><p>default</p></div>",
+      "decision": "A direct child of a component must not carry a plain `slot` attribute: the child is dropped when the component has no slot of that name."
+    },
+    {
+      "id": "compiler.slot-attr-layout-spread",
+      "phase": "clean",
+      "assumed": "Unknown: whether writing `slot` through a spread keeps the child in the default slot.",
+      "expected": "<div class=\"shell\"><p slot=\"x\">direct child through a spread</p></div>",
+      "decision": "`slot` on a direct child of a component goes through an object spread: the child stays where it is and keeps the attribute (settles the astro-03 slot rule)."
+    },
+    {
+      "id": "compiler.attr-xlink",
+      "phase": "clean",
+      "assumed": "A namespaced SVG name (`xlink:href`) is not read as a directive.",
+      "expected": "<svg viewBox=\"0 0 1 1\"><use xlink:href=\"#a\"></use></svg>",
+      "decision": "Namespaced names are written directly."
+    },
+    {
+      "id": "compiler.attr-spread-directive",
+      "phase": "clean",
+      "assumed": "Assumed by astro-03: a name that collides with a directive (`set:html`) can be carried through a spread.",
+      "expected": {
+        "html": "<div>child</div>",
+        "buildWarns": true
+      },
+      "decision": "Changes astro-03: `set:` names cannot be carried at all. The spread drops the attribute and the build warns, so the writer drops the attribute itself and reports a gap."
+    },
+    {
+      "id": "compiler.attr-spread-directives",
+      "phase": "clean",
+      "assumed": "Assumed by astro-03: every directive prefix (`client:`, `is:`, `class:list`, `define:`, `transition:`, `server:`, `set:`) is inert through a spread.",
+      "expected": "<div client:load=\"1\" is:inline=\"1\" class=\"a b\" define:vars=\"1\" transition:name=\"x\" server:defer=\"1\">child</div>",
+      "decision": "Directive prefixes: `client:`, `is:`, `define:`, `transition:` and `server:` names go through a spread and reach the output unchanged. `class:list` is rewritten to `class` and `set:text` is dropped, so those are reported as gaps."
+    },
+    {
+      "id": "compiler.attr-at",
+      "phase": "check-rows",
+      "assumed": "`@click` reaches the output unchanged.",
+      "expected": "<button @click=\"open = true\">a</button>",
+      "decision": "Directive-like names of other libraries are written directly (with types.alpine)."
+    },
+    {
+      "id": "compiler.attr-colon",
+      "phase": "check-rows",
+      "assumed": "`:class` reaches the output unchanged, braces in its value included.",
+      "expected": "<div :class=\"{ on: open }\">b</div>",
+      "decision": "Same decision as compiler.attr-at."
+    },
+    {
+      "id": "compiler.attr-x-on",
+      "phase": "check-rows",
+      "assumed": "`x-on:click` reaches the output unchanged.",
+      "expected": "<button x-on:click=\"open = false\">c</button>",
+      "decision": "Same decision as compiler.attr-at."
+    },
+    {
+      "id": "text.amp",
+      "phase": "clean",
+      "assumed": "A bare `&` in template text is passed through; an expression and `&amp;` both give `&amp;`.",
+      "expected": {
+        "raw": "<p>a & b</p>",
+        "expr": "<p>a &amp; b</p>",
+        "entity": "<p>a &amp; b</p>"
+      },
+      "decision": "Text rule: `&amp;` and an expression are equivalent; a bare `&` is passed through unescaped, so safety depends on what follows it (see text.copy)."
+    },
+    {
+      "id": "text.copy",
+      "phase": "clean",
+      "assumed": "A legacy reference without a semicolon (`&copy 2024`) written raw is passed through and decoded by the browser.",
+      "expected": {
+        "raw": "<p>&copy 2024</p>",
+        "expr": "<p>&amp;copy 2024</p>",
+        "entity": "<p>&amp;copy 2024</p>"
+      },
+      "decision": "Text rule fixed: every `&` in template text is written as `&amp;`. The TSX rule, which escapes `&` only before a terminated reference (`entity_at`, jsx.rs:341), is not enough for `.astro`, so `jsx_text` branches."
+    },
+    {
+      "id": "text.ampamp",
+      "phase": "clean",
+      "assumed": "Text that is literally `&amp;` written raw is decoded to `&`.",
+      "expected": {
+        "raw": "<p>&amp;</p>",
+        "expr": "<p>&amp;amp;</p>",
+        "entity": "<p>&amp;amp;</p>"
+      },
+      "decision": "Same rule as text.copy: the `&` of literal reference text is written as `&amp;`."
+    },
+    {
+      "id": "text.braces",
+      "phase": "clean",
+      "assumed": "Braces written as `{'{'}` and `{'}'}`, or as numeric references, give literal braces.",
+      "expected": {
+        "expr": "<p>{x}</p>",
+        "entity": "<p>&#123;x&#125;</p>"
+      },
+      "decision": "Braces keep the TSX form; no branch."
+    },
+    {
+      "id": "text.brace-raw",
+      "phase": "check-rows",
+      "assumed": "Unknown: whether a raw brace in template text is taken as text.",
+      "expected": {
+        "open": {
+          "buildExit": 1,
+          "error": "Unterminated regular expression",
+          "html": null
+        },
+        "close": {
+          "buildExit": 1,
+          "error": "Unexpected token",
+          "html": null
+        }
+      },
+      "decision": "Both braces are always escaped: a raw `{` or `}` fails the whole build, not one page."
+    },
+    {
+      "id": "text.lt",
+      "phase": "clean",
+      "assumed": "`{'<'}` and `{'>'}` give `&lt;` and `&gt;`.",
+      "expected": {
+        "expr": "<p>a &lt; b &gt; c</p>",
+        "entity": "<p>a &lt; b &gt; c</p>"
+      },
+      "decision": "Angle brackets keep the TSX form; no branch."
+    },
+    {
+      "id": "text.nbsp",
+      "phase": "clean",
+      "assumed": "A no-break space written as the character reaches the output as the character.",
+      "expected": {
+        "raw": "<p>a b</p>",
+        "expr": "<p>a b</p>",
+        "entity": "<p>a&nbsp;b</p>"
+      },
+      "decision": "No-break space needs no reference and no expression."
+    },
+    {
+      "id": "text.pre",
+      "phase": "clean",
+      "assumed": "`pre` text written as one expression directly between the tags is reproduced exactly, escaped.",
+      "expected": {
+        "expr": "<pre>line1\n  line2 &amp; &lt;b&gt;\n</pre>",
+        "raw": "<pre>line1\n  line2\n</pre>"
+      },
+      "decision": "Verbatim text is one expression directly between the tags (with whitespace.verbatim)."
+    },
+    {
+      "id": "text.textarea",
+      "phase": "clean",
+      "assumed": "A `textarea` child expression becomes its text content.",
+      "expected": {
+        "expr": "<textarea name=\"t\">line1\n  line2</textarea>"
+      },
+      "decision": "A captured `textarea` default is written as its child expression, laid out like `pre`."
+    },
+    {
+      "id": "text.prelead",
+      "phase": "clean",
+      "assumed": "Unknown: whether `pre` text that begins with a line break keeps it. An HTML parser drops one line break directly after the `pre` start tag, and React's server renderer writes a second one to compensate.",
+      "expected": {
+        "single": "<pre>\nline1\n</pre>",
+        "doubled": "<pre>\n\nline1\n</pre>"
+      },
+      "decision": "Changes astro-03: Astro writes the text as given, so the browser drops the first line break. Verbatim text that begins with a line break is written with that line break doubled (the `doubled` form gives back the captured text)."
+    },
+    {
+      "id": "text.arealead",
+      "phase": "clean",
+      "assumed": "Unknown: the same question for a `textarea` default value.",
+      "expected": {
+        "single": "<textarea name=\"u\">\nline1</textarea>",
+        "doubled": "<textarea name=\"v\">\n\nline1</textarea>"
+      },
+      "decision": "Same decision as text.prelead: a `textarea` default that begins with a line break is written with it doubled."
+    },
+    {
+      "id": "attr.amp",
+      "phase": "clean",
+      "assumed": "A quoted value keeps `&` as written; an expression value is escaped.",
+      "expected": {
+        "raw": "<a href=\"/x?a=1&b=2\" title=\"a &amp; b\">x</a>",
+        "expr": "<a href=\"/x?a=1&amp;b=2\" title=\"a &amp; b\">x</a>"
+      },
+      "decision": "Value rule: see attr.copy. A bare `&` before a space is escaped by the compiler, before a name it is not."
+    },
+    {
+      "id": "attr.copy",
+      "phase": "clean",
+      "assumed": "A quoted value holding `&copy 2024` is passed through and decoded by the browser.",
+      "expected": {
+        "raw": "<a href=\"/x?a=1&copy=2\" title=\"&copy 2024\">x</a>",
+        "expr": "<a href=\"/x?a=1&amp;copy=2\" title=\"&amp;copy 2024\">x</a>"
+      },
+      "decision": "Value rule fixed: a value containing `&` is written as an expression (`name={'...'}`), which escapes it. The Astro arm of `attr_value` adds `&` to the TSX conditions (jsx.rs:421)."
+    },
+    {
+      "id": "attr.ampamp",
+      "phase": "clean",
+      "assumed": "A quoted value that is literally `&amp;` is decoded to `&`.",
+      "expected": {
+        "raw": "<a title=\"&amp;\">x</a>",
+        "expr": "<a title=\"&amp;amp;\">x</a>"
+      },
+      "decision": "Same rule as attr.copy."
+    },
+    {
+      "id": "attr.quote",
+      "phase": "clean",
+      "assumed": "A double quote in a value survives as `&quot;` in both forms.",
+      "expected": {
+        "raw": "<a title=\"say &quot;hi&quot;\">x</a>",
+        "expr": "<a title=\"say &quot;hi&quot;\">x</a>"
+      },
+      "decision": "A value containing `\"` stays an expression, as in TSX."
+    },
+    {
+      "id": "attr.newline",
+      "phase": "clean",
+      "assumed": "A newline in a value survives in both forms.",
+      "expected": {
+        "raw": "<a title=\"line1\nline2\">x</a>",
+        "expr": "<a title=\"line1\nline2\">x</a>"
+      },
+      "decision": "Newline needs no Astro rule; it stays in the expression set only because the TSX arm has it."
+    },
+    {
+      "id": "attr.brace",
+      "phase": "clean",
+      "assumed": "A brace inside a quoted value is literal text, not an expression.",
+      "expected": {
+        "raw": "<a title=\"a{b}c\">x</a>",
+        "expr": "<a title=\"a{b}c\">x</a>"
+      },
+      "decision": "Braces need no Astro rule in values; same remark as attr.newline."
+    },
+    {
+      "id": "attr.lt",
+      "phase": "clean",
+      "assumed": "`<` in a value survives in both forms.",
+      "expected": {
+        "raw": "<a title=\"a&lt;b&gt;c\">x</a>",
+        "expr": "<a title=\"a<b>c\">x</a>"
+      },
+      "decision": "`<` needs no rule in values; astro-03 may drop it from the expression set."
+    },
+    {
+      "id": "whitespace.jsx-cases",
+      "phase": "clean",
+      "assumed": "The emitter's layout (one node per line, `{' '}` for a boundary space) means the same in `.astro` as in TSX.",
+      "expected": {
+        "inline-gap": {
+          "astro": "<a href=\"/a\">One</a> <a href=\"/b\">Two</a>",
+          "reactInAstro": "<a href=\"/a\">One</a> <a href=\"/b\">Two</a>"
+        },
+        "text-then-inline": {
+          "astro": "Hello <b>bold</b> world",
+          "reactInAstro": "Hello<!-- --> <b>bold</b> <!-- -->world"
+        },
+        "adjacent-inline": {
+          "astro": "<span>a</span><span>b</span>",
+          "reactInAstro": "<span>a</span><span>b</span>"
+        },
+        "lead-trail": {
+          "astro": " lead and trail ",
+          "reactInAstro": " <!-- -->lead and trail<!-- --> "
+        },
+        "text-br": {
+          "astro": "first line<br>second line",
+          "reactInAstro": "first line<br/>second line"
+        },
+        "multiline-text": {
+          "astro": "two words on two lines",
+          "reactInAstro": "two words on two lines"
+        }
+      },
+      "decision": "`text_with_boundaries` and the whitespace-only text rule (jsx.rs:208, :1309) do not branch."
+    },
+    {
+      "id": "whitespace.verbatim",
+      "phase": "clean",
+      "assumed": "A `pre` whose text is an expression on its own indented line renders as in TSX.",
+      "expected": {
+        "pre": {
+          "astro": "\n        line1\n  line2\n\n      ",
+          "reactInAstro": "line1\n  line2\n"
+        }
+      },
+      "decision": "Changes the layout of verbatim text on the Astro arm (jsx.rs:1297): the line breaks and indentation around the expression reach the output inside `pre`, so the expression is written directly between the tags."
+    },
+    {
+      "id": "whitespace.uncompressed",
+      "phase": "variants",
+      "assumed": "The whitespace rows hold whatever `compressHTML` is set to.",
+      "expected": {
+        "inline-gap": "\n        <a href=\"/a\">One</a>\n         \n        <a href=\"/b\">Two</a>\n      ",
+        "text-then-inline": "\n        Hello \n        <b>bold</b>\n         world\n      ",
+        "adjacent-inline": "\n        <span>a</span>\n        <span>b</span>\n      ",
+        "lead-trail": "\n         lead and trail \n      ",
+        "text-br": "\n        first line\n        <br>\n        second line\n      ",
+        "multiline-text": "\n        two words\n        on two lines\n      "
+      },
+      "decision": "The template must leave `compressHTML` on (the default): with it off every line break of the layout reaches the output and adjacent inline elements gain a space. The template test of astro-12 asserts it is not turned off."
+    },
+    {
+      "id": "head.jsonld",
+      "phase": "clean",
+      "assumed": "`set:html` does not escape: a JSON string holding `</script>` ends the element unless `<` is written as `\\u003c`.",
+      "expected": {
+        "escapedText": "{\"@context\":\"https://schema.org\",\"@type\":\"WebPage\",\"name\":\"a \\u003c/script>\\u003cp id=\\\"leak\\\">leak\\u003c/p> b\"}",
+        "leakedElements": 1
+      },
+      "decision": "JSON-LD is written through `set:html` with every `<` as `\\u003c` (astro-05)."
+    },
+    {
+      "id": "islands.wrapper",
+      "phase": "clean",
+      "assumed": "A hydrated component is wrapped in one `astro-island` element that carries its props as an attribute.",
+      "expected": {
+        "count": 5,
+        "attributeNames": [
+          "await-children",
+          "client",
+          "component-export",
+          "component-url",
+          "opts",
+          "prefix",
+          "props",
+          "renderer-url",
+          "ssr",
+          "uid"
+        ],
+        "client": [
+          "load",
+          "idle",
+          "load",
+          "load",
+          "load"
+        ],
+        "props": [
+          "{}",
+          "{}",
+          "{}",
+          "{}",
+          "{&quot;label&quot;:[0,&quot;hydrated&quot;]}"
+        ]
+      },
+      "decision": "Island props must be serializable (astro-09); the structure walk treats `astro-island` as transparent (astro-08)."
+    },
+    {
+      "id": "islands.injected-siblings",
+      "phase": "clean",
+      "assumed": "Unknown: where the hydration runtime is written.",
+      "expected": {
+        "island-load": [
+          "style",
+          "script",
+          "script",
+          "astro-island"
+        ],
+        "island-idle": [
+          "script",
+          "astro-island"
+        ],
+        "island-tabs": [
+          "astro-island"
+        ],
+        "island-portal": [
+          "astro-island"
+        ],
+        "island-children": [
+          "astro-island"
+        ]
+      },
+      "decision": "One directive for every island: the first island of a page is preceded, in the body, by one `style` and two `script` elements, and each further directive kind adds one `script` before its first use. Counts and structure walks expect them there, not in the head."
+    },
+    {
+      "id": "islands.no-directive",
+      "phase": "clean",
+      "assumed": "A React component with no directive renders static HTML with no wrapper.",
+      "expected": {
+        "wrappers": 0,
+        "children": [
+          "div"
+        ]
+      },
+      "decision": "Repeated-structure components are used with no directive (astro-09)."
+    },
+    {
+      "id": "islands.children-from-astro",
+      "phase": "clean",
+      "assumed": "Children passed from `.astro` into a hydrated component are wrapped in an extra element.",
+      "expected": {
+        "hydrated": [
+          "astro-slot"
+        ],
+        "static": [
+          "p"
+        ]
+      },
+      "decision": "No children are passed from `.astro` into an island (astro-09): they would sit inside an `astro-slot` element. A static component takes them with no wrapper."
+    },
+    {
+      "id": "islands.use-id",
+      "phase": "clean",
+      "assumed": "`useId` values could collide between islands, each being its own React root.",
+      "expected": {
+        "distinctIslandPrefixes": 5,
+        "distinctIdPrefixes": 7,
+        "renderedComponents": 7
+      },
+      "decision": "Ids do not collide: every rendered component gets its own prefix. They differ from the TanStack build's, so astro-10 compares id references by the element they resolve to."
+    },
+    {
+      "id": "islands.portal-server-html",
+      "phase": "clean",
+      "assumed": "A Base UI dialog popup (a portal) is absent from the server HTML; its trigger is present.",
+      "expected": {
+        "popupInServerHtml": 0,
+        "triggerInServerHtml": 1
+      },
+      "decision": "No Astro handling: the popup exists only after hydration, as on the TanStack target."
+    },
+    {
+      "id": "islands.script-elements",
+      "phase": "clean",
+      "assumed": "A page with no hydrated component has no script element, even when it renders React components.",
+      "expected": {
+        "/": 3,
+        "/pay": 0,
+        "/text": 0,
+        "/whitespace (static React)": 0
+      },
+      "decision": "The zero-script assertion of W2 for routes without interactive components can be exact."
+    },
+    {
+      "id": "tailwind.compiled",
+      "phase": "clean",
+      "assumed": "Tailwind 4.3.5 through `@tailwindcss/vite` scans `.astro` and `.tsx` and gives one linked stylesheet.",
+      "expected": {
+        "stylesheetFiles": 1,
+        "linkedFromIslandPage": 1,
+        "inlineStyleElements": 0,
+        "astroClass": true,
+        "tsxClass": true,
+        "authoredRule": true
+      },
+      "decision": "Styles: one CSS entry imported in the page frontmatter and the Vite plugin, no integration package (astro-06)."
+    },
+    {
+      "id": "assets.default",
+      "phase": "clean",
+      "assumed": "A file under `public/_astro/` lands in `dist/_astro/`, the directory Astro writes its own assets to.",
+      "expected": {
+        "publicFileAt": [
+          "_astro/probe-asset.txt"
+        ],
+        "generatedBeside": true
+      },
+      "decision": "A capture that serves `/_astro/` shares a directory with generated assets unless `build.assets` is renamed (astro-07)."
+    },
+    {
+      "id": "assets.renamed",
+      "phase": "variants",
+      "assumed": "With `build.assets` renamed, generated assets leave `_astro/` and the public file stays.",
+      "expected": {
+        "publicFileAt": [
+          "_astro/probe-asset.txt"
+        ],
+        "generatedUnder": [
+          "_mochi"
+        ],
+        "filesUnderAstroDir": 1
+      },
+      "decision": "`build.assets` is set to a name absent from `public/` when the capture serves `/_astro/` (astro-07)."
+    },
+    {
+      "id": "serving.layout.directory",
+      "phase": "variants",
+      "assumed": "`build.format: directory` writes `<route>/index.html` for every route.",
+      "expected": {
+        "html": [
+          "a/b/index.html",
+          "a/index.html",
+          "models/index.html",
+          "pay/index.html"
+        ],
+        "pathname": {
+          "/pay": "/pay/",
+          "/a": "/a/",
+          "/a/b": "/a/b/",
+          "/models": "/models/"
+        },
+        "answeredByFileOrDirectoryIndexOnly": {
+          "/pay": true,
+          "/pay/": true,
+          "/a": true,
+          "/a/": true,
+          "/a/b": true,
+          "/a/b/": true,
+          "/models": true,
+          "/models/": true
+        }
+      },
+      "decision": "D10 for Astro: `directory` (the default) is the format. It is the only one a file server that maps a directory to its index (`mochi serve`, src/serve.rs) can serve in full, and `Astro.url.pathname` then always ends in a slash, so the pathname prop is the literal captured path (astro-09)."
+    },
+    {
+      "id": "serving.layout.file",
+      "phase": "variants",
+      "assumed": "`build.format: file` writes `<route>.html`.",
+      "expected": {
+        "html": [
+          "a.html",
+          "a/b.html",
+          "models.html",
+          "pay.html"
+        ],
+        "pathname": {
+          "/pay": "/pay.html",
+          "/a": "/a.html",
+          "/a/b": "/a/b.html",
+          "/models": "/models.html"
+        },
+        "answeredByFileOrDirectoryIndexOnly": {
+          "/pay": false,
+          "/pay/": false,
+          "/a": false,
+          "/a/": false,
+          "/a/b": false,
+          "/a/b/": false,
+          "/models": false,
+          "/models/": false
+        }
+      },
+      "decision": "Not used: `Astro.url.pathname` becomes `/pay.html` and a plain file server answers neither `/pay` nor `/pay/`."
+    },
+    {
+      "id": "serving.layout.preserve",
+      "phase": "variants",
+      "assumed": "`build.format: preserve` follows the page file shape, so a captured trailing slash can be encoded as `index.astro`.",
+      "expected": {
+        "html": [
+          "a.html",
+          "a/b.html",
+          "models/index.html",
+          "pay.html"
+        ],
+        "pathname": {
+          "/pay": "/pay.html",
+          "/a": "/a.html",
+          "/a/b": "/a/b.html",
+          "/models": "/models/"
+        },
+        "answeredByFileOrDirectoryIndexOnly": {
+          "/pay": false,
+          "/pay/": false,
+          "/a": false,
+          "/a/": false,
+          "/a/b": false,
+          "/a/b/": false,
+          "/models": true,
+          "/models/": true
+        }
+      },
+      "decision": "Not used: the slash is encoded in the layout only, a plain file server answers only the index pages, and `astro preview` does not tell the two forms apart (serving.preview.preserve)."
+    },
+    {
+      "id": "serving.preview.directory",
+      "phase": "preview",
+      "assumed": "Assumed: `astro preview` answers the form that matches the layout and redirects or refuses the other.",
+      "expected": {
+        "/pay": {
+          "status": 200,
+          "location": null,
+          "route": "pay"
+        },
+        "/pay/": {
+          "status": 200,
+          "location": null,
+          "route": "pay"
+        },
+        "/a": {
+          "status": 200,
+          "location": null,
+          "route": "a"
+        },
+        "/a/": {
+          "status": 200,
+          "location": null,
+          "route": "a"
+        },
+        "/a/b": {
+          "status": 200,
+          "location": null,
+          "route": "a/b"
+        },
+        "/a/b/": {
+          "status": 200,
+          "location": null,
+          "route": "a/b"
+        },
+        "/models": {
+          "status": 200,
+          "location": null,
+          "route": "models/index"
+        },
+        "/models/": {
+          "status": 200,
+          "location": null,
+          "route": "models/index"
+        },
+        "/missing": {
+          "status": 404,
+          "location": null,
+          "route": null
+        }
+      },
+      "decision": "D10: with the default `trailingSlash`, a captured trailing-slash distinction is not reproduced; both forms answer 200 and the writer records a gap for a capture that redirects one to the other."
+    },
+    {
+      "id": "serving.preview.file",
+      "phase": "preview",
+      "assumed": "Assumed: under `file`, `/pay/` is not answered.",
+      "expected": {
+        "/pay": {
+          "status": 200,
+          "location": null,
+          "route": "pay"
+        },
+        "/pay/": {
+          "status": 200,
+          "location": null,
+          "route": "pay"
+        },
+        "/a": {
+          "status": 200,
+          "location": null,
+          "route": "a"
+        },
+        "/a/": {
+          "status": 200,
+          "location": null,
+          "route": "a"
+        },
+        "/a/b": {
+          "status": 200,
+          "location": null,
+          "route": "a/b"
+        },
+        "/a/b/": {
+          "status": 200,
+          "location": null,
+          "route": "a/b"
+        },
+        "/models": {
+          "status": 200,
+          "location": null,
+          "route": "models/index"
+        },
+        "/models/": {
+          "status": 200,
+          "location": null,
+          "route": "models/index"
+        },
+        "/missing": {
+          "status": 404,
+          "location": null,
+          "route": null
+        }
+      },
+      "decision": "Same decision as serving.preview.directory: the format does not change which forms are answered."
+    },
+    {
+      "id": "serving.preview.preserve",
+      "phase": "preview",
+      "assumed": "Assumed: under `preserve`, each route answers only in its captured form.",
+      "expected": {
+        "/pay": {
+          "status": 200,
+          "location": null,
+          "route": "pay"
+        },
+        "/pay/": {
+          "status": 200,
+          "location": null,
+          "route": "pay"
+        },
+        "/a": {
+          "status": 200,
+          "location": null,
+          "route": "a"
+        },
+        "/a/": {
+          "status": 200,
+          "location": null,
+          "route": "a"
+        },
+        "/a/b": {
+          "status": 200,
+          "location": null,
+          "route": "a/b"
+        },
+        "/a/b/": {
+          "status": 200,
+          "location": null,
+          "route": "a/b"
+        },
+        "/models": {
+          "status": 200,
+          "location": null,
+          "route": "models/index"
+        },
+        "/models/": {
+          "status": 200,
+          "location": null,
+          "route": "models/index"
+        },
+        "/missing": {
+          "status": 404,
+          "location": null,
+          "route": null
+        }
+      },
+      "decision": "Same decision as serving.preview.directory: `preserve` buys no per-route distinction."
+    },
+    {
+      "id": "serving.preview.slash-always",
+      "phase": "preview",
+      "assumed": "Unknown: what `trailingSlash: always` changes in preview.",
+      "expected": {
+        "/pay": {
+          "status": 404,
+          "location": null,
+          "route": null
+        },
+        "/pay/": {
+          "status": 200,
+          "location": null,
+          "route": "pay"
+        },
+        "/a": {
+          "status": 404,
+          "location": null,
+          "route": null
+        },
+        "/a/": {
+          "status": 200,
+          "location": null,
+          "route": "a"
+        },
+        "/a/b": {
+          "status": 404,
+          "location": null,
+          "route": null
+        },
+        "/a/b/": {
+          "status": 200,
+          "location": null,
+          "route": "a/b"
+        },
+        "/models": {
+          "status": 404,
+          "location": null,
+          "route": null
+        },
+        "/models/": {
+          "status": 200,
+          "location": null,
+          "route": "models/index"
+        },
+        "/missing": {
+          "status": 404,
+          "location": null,
+          "route": null
+        }
+      },
+      "decision": "D10: a project-wide slash policy is available (`trailingSlash`), a per-route one is not; it is set only when every captured route agrees."
+    },
+    {
+      "id": "serving.preview.slash-never",
+      "phase": "preview",
+      "assumed": "Unknown: what `trailingSlash: never` changes in preview.",
+      "expected": {
+        "/pay": {
+          "status": 200,
+          "location": null,
+          "route": "pay"
+        },
+        "/pay/": {
+          "status": 404,
+          "location": null,
+          "route": null
+        },
+        "/a": {
+          "status": 200,
+          "location": null,
+          "route": "a"
+        },
+        "/a/": {
+          "status": 404,
+          "location": null,
+          "route": null
+        },
+        "/a/b": {
+          "status": 200,
+          "location": null,
+          "route": "a/b"
+        },
+        "/a/b/": {
+          "status": 404,
+          "location": null,
+          "route": null
+        },
+        "/models": {
+          "status": 200,
+          "location": null,
+          "route": "models/index"
+        },
+        "/models/": {
+          "status": 404,
+          "location": null,
+          "route": null
+        },
+        "/missing": {
+          "status": 404,
+          "location": null,
+          "route": null
+        }
+      },
+      "decision": "Same decision as serving.preview.slash-always."
+    },
+    {
+      "id": "serving.preview.lifecycle",
+      "phase": "preview",
+      "assumed": "`astro preview` is a foreground server that ends with the process that started it.",
+      "expected": {
+        "reportedAs": "background",
+        "secondStartRefused": true,
+        "servesAfterLauncherKilled": true,
+        "stoppedByStopCommand": true
+      },
+      "decision": "Serve command for browser runs (astro-08 item 6): the harness serves `dist` itself (`mochi serve`). Started without a terminal, `astro preview` detaches, allows one server per project and is ended only by `astro preview stop`."
+    },
+    {
+      "id": "scale.page",
+      "phase": "scale",
+      "assumed": "`astro check` and `astro build` accept one page of about 5,000 elements.",
+      "expected": {
+        "elements": 5011,
+        "checkExit": 0,
+        "buildExit": 0
+      },
+      "decision": "No page splitting or check exclusion at this size; times and memory are in the dated note."
+    },
+    {
+      "id": "dom.text",
+      "phase": "browser",
+      "assumed": "In a browser every expression and `&amp;` form shows the captured characters; the raw forms of `&copy 2024` and `&amp;` do not.",
+      "expected": {
+        "amp": {
+          "raw": "a & b",
+          "expr": "a & b",
+          "entity": "a & b"
+        },
+        "copy": {
+          "raw": "© 2024",
+          "expr": "&copy 2024",
+          "entity": "&copy 2024"
+        },
+        "ampamp": {
+          "raw": "&",
+          "expr": "&amp;",
+          "entity": "&amp;"
+        },
+        "braces": {
+          "expr": "{x}",
+          "entity": "{x}"
+        },
+        "lt": {
+          "expr": "a < b > c",
+          "entity": "a < b > c"
+        },
+        "nbsp": {
+          "raw": "a b",
+          "expr": "a b",
+          "entity": "a b"
+        },
+        "pre": {
+          "expr": "line1\n  line2 & <b>\n",
+          "raw": "line1\n  line2\n"
+        },
+        "textarea": {
+          "expr": "line1\n  line2"
+        },
+        "prelead": {
+          "single": "line1\n",
+          "doubled": "\nline1\n"
+        },
+        "arealead": {
+          "single": "line1",
+          "doubled": "\nline1"
+        }
+      },
+      "decision": "Confirms the text rule of text.copy in a browser."
+    },
+    {
+      "id": "dom.attr",
+      "phase": "browser",
+      "assumed": "In a browser every expression form gives the captured value; the raw form of `&copy 2024` does not.",
+      "expected": {
+        "amp": {
+          "raw": {
+            "title": "a & b",
+            "href": "/x?a=1&b=2"
+          },
+          "expr": {
+            "title": "a & b",
+            "href": "/x?a=1&b=2"
+          }
+        },
+        "copy": {
+          "raw": {
+            "title": "© 2024",
+            "href": "/x?a=1&copy=2"
+          },
+          "expr": {
+            "title": "&copy 2024",
+            "href": "/x?a=1&copy=2"
+          }
+        },
+        "ampamp": {
+          "raw": {
+            "title": "&",
+            "href": null
+          },
+          "expr": {
+            "title": "&amp;",
+            "href": null
+          }
+        },
+        "quote": {
+          "raw": {
+            "title": "say \"hi\"",
+            "href": null
+          },
+          "expr": {
+            "title": "say \"hi\"",
+            "href": null
+          }
+        },
+        "newline": {
+          "raw": {
+            "title": "line1\nline2",
+            "href": null
+          },
+          "expr": {
+            "title": "line1\nline2",
+            "href": null
+          }
+        },
+        "brace": {
+          "raw": {
+            "title": "a{b}c",
+            "href": null
+          },
+          "expr": {
+            "title": "a{b}c",
+            "href": null
+          }
+        },
+        "lt": {
+          "raw": {
+            "title": "a<b>c",
+            "href": null
+          },
+          "expr": {
+            "title": "a<b>c",
+            "href": null
+          }
+        }
+      },
+      "decision": "Confirms the value rule of attr.copy in a browser."
+    },
+    {
+      "id": "dom.jsonld",
+      "phase": "browser",
+      "assumed": "The escaped JSON-LD parses back to the same value in one script element; the raw one does not and leaks an element.",
+      "expected": {
+        "escapedParsesToTheValue": true,
+        "rawParsesToTheValue": false,
+        "leakedElements": 1
+      },
+      "decision": "Confirms head.jsonld in a browser."
+    },
+    {
+      "id": "dom.whitespace.jsx-cases",
+      "phase": "browser",
+      "assumed": "Each `{' '}` case built by Astro is DOM-equal to React's `renderToStaticMarkup` of the same TSX.",
+      "expected": {
+        "inline-gap": {
+          "astroEqualsReact": true,
+          "reactInAstroEqualsReact": true,
+          "astroText": "One Two",
+          "reactText": "One Two"
+        },
+        "text-then-inline": {
+          "astroEqualsReact": true,
+          "reactInAstroEqualsReact": true,
+          "astroText": "Hello bold world",
+          "reactText": "Hello bold world"
+        },
+        "adjacent-inline": {
+          "astroEqualsReact": true,
+          "reactInAstroEqualsReact": true,
+          "astroText": "ab",
+          "reactText": "ab"
+        },
+        "lead-trail": {
+          "astroEqualsReact": true,
+          "reactInAstroEqualsReact": true,
+          "astroText": " lead and trail ",
+          "reactText": " lead and trail "
+        },
+        "text-br": {
+          "astroEqualsReact": true,
+          "reactInAstroEqualsReact": true,
+          "astroText": "first linesecond line",
+          "reactText": "first linesecond line"
+        },
+        "multiline-text": {
+          "astroEqualsReact": true,
+          "reactInAstroEqualsReact": true,
+          "astroText": "two words on two lines",
+          "reactText": "two words on two lines"
+        }
+      },
+      "decision": "Confirms whitespace.jsx-cases against React itself: no whitespace branch for collapsed text."
+    },
+    {
+      "id": "dom.whitespace.verbatim",
+      "phase": "browser",
+      "assumed": "The `pre` case is DOM-equal to React's rendering.",
+      "expected": {
+        "pre": {
+          "astroEqualsReact": false,
+          "reactInAstroEqualsReact": true,
+          "astroText": "        line1\n  line2\n\n      ",
+          "reactText": "line1\n  line2\n"
+        }
+      },
+      "decision": "Confirms whitespace.verbatim: the indented layout is not equal, the TSX rendered by Astro is."
+    },
+    {
+      "id": "dom.islands.collapsible",
+      "phase": "browser",
+      "assumed": "`client:load` and `client:idle` both hydrate a Base UI Collapsible; with no directive the trigger does nothing.",
+      "expected": {
+        "client:load": {
+          "before": "false",
+          "after": "true",
+          "panelVisible": true,
+          "controlsResolves": true
+        },
+        "client:idle": {
+          "before": "false",
+          "after": "true",
+          "panelVisible": true,
+          "controlsResolves": true
+        },
+        "no directive": {
+          "before": "false",
+          "after": "false",
+          "panelVisible": false,
+          "controlsResolves": false
+        }
+      },
+      "decision": "Hydration directive: `client:load` on every interactive composition. Both work; `client:idle` adds a script and waits for an idle callback with no upper bound, and a click before hydration is lost."
+    },
+    {
+      "id": "dom.islands.tabs",
+      "phase": "browser",
+      "assumed": "Generated tabs whose triggers are links select on click inside an island.",
+      "expected": [
+        "false",
+        "true",
+        "false"
+      ],
+      "decision": "Uncontrolled tabs need no wrapper island; only controlled tabs get one (D12)."
+    },
+    {
+      "id": "dom.islands.portal",
+      "phase": "browser",
+      "assumed": "After hydration the kept-mounted dialog popup is under `body`, outside the island, inert until the trigger is clicked.",
+      "expected": {
+        "afterHydration": {
+          "mounted": true,
+          "insideIsland": false,
+          "parentIsBody": true,
+          "inert": true
+        },
+        "afterClick": {
+          "expanded": "true",
+          "inert": false
+        }
+      },
+      "decision": "Portals work from an island with no Astro handling; styles that reach the popup through its captured ancestors are the same shared gap as on TanStack."
+    },
+    {
+      "id": "dom.islands.child-position",
+      "phase": "browser",
+      "assumed": "A child-position selector across an island wrapper does not reach the component root.",
+      "expected": {
+        "firstIslandOnPage": {
+          "firstChild": "style",
+          "componentRootOutline": "none"
+        },
+        "laterIsland": {
+          "firstChild": "script",
+          "componentRootOutline": "none"
+        },
+        "noDirective": {
+          "firstChild": "div",
+          "componentRootOutline": "dashed"
+        }
+      },
+      "decision": "A translated selector that depends on child position across a wrapper is a reported gap: `> :first-child` matches the injected `style` or `script`, or the `astro-island`, never the component root (astro-10 counts them)."
+    },
+    {
+      "id": "dom.islands.wrapper-display",
+      "phase": "browser",
+      "assumed": "`astro-island` and `astro-slot` are `display: contents`.",
+      "expected": [
+        "astro-island:contents",
+        "astro-slot:contents"
+      ],
+      "decision": "The wrappers are box-less: parity names and counts them without a box (astro-10)."
+    },
+    {
+      "id": "dom.islands.console-errors",
+      "phase": "browser",
+      "assumed": "Hydrating the islands logs no console error and no page error.",
+      "expected": [],
+      "decision": "Zero hydration signals is the baseline W2 asserts."
+    }
+  ]
+}

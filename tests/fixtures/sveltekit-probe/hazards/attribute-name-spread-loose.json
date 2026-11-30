@@ -1,0 +1,17 @@
+{
+  "source": "<script lang=\"ts\">\n  const loose: Record<string, unknown> = { 'xml:lang': 'en', 'aria-hidden': 'yes', hidden: 'until-found', foo: 'bar' }\n  const checked: Record<string, unknown> = { type: 'checkbox', checked: 'checked' }\n</script>\n\n<div {...loose}>x</div>\n<input {...checked} />\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><div xml:lang=\"en\" aria-hidden=\"yes\" hidden=\"until-found\" foo=\"bar\">x</div> <input type=\"checkbox\" checked=\"\"/><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

@@ -500,6 +500,12 @@ fn clone_internal(
     }
     tab.deregister_response_handling_all()?;
     drop(tab);
+    // Provenance for collectors that run after the clone (scripts/tokens/collect-scrolled-state.mjs):
+    // the engine that took the snapshots and when the last page was captured, in Unix milliseconds.
+    let browser_version = browser.get_version().ok().map(|v| v.product);
+    let captured_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
     drop(browser);
     ensure!(!pages.is_empty(), "no pages loaded: {skipped:?}");
     let assets = assets
@@ -529,7 +535,7 @@ fn clone_internal(
     std::fs::write(
         out.join("manifest.json"),
         serde_json::to_vec_pretty(
-            &json!({"source":base,"render_backend":if software_gpu{"swiftshader"}else{"default"},"hide_scrollbars":source.is_some(),"pages":metadata,"assets_fetched":report.assets_fetched,"cache_revalidations":report.cache_revalidations,"failures":report.failures,"skipped":skipped,"external_hosts":*external.lock().map_err(|_|anyhow::anyhow!("capture lock poisoned"))?}),
+            &json!({"source":base,"render_backend":if software_gpu{"swiftshader"}else{"default"},"hide_scrollbars":source.is_some(),"browser":browser_version,"capturedAt":captured_at,"pages":metadata,"assets_fetched":report.assets_fetched,"cache_revalidations":report.cache_revalidations,"failures":report.failures,"skipped":skipped,"external_hosts":*external.lock().map_err(|_|anyhow::anyhow!("capture lock poisoned"))?}),
         )?,
     )?;
     ensure!(

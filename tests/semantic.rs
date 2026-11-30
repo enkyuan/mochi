@@ -1121,7 +1121,7 @@ fn a_structural_menu_popup_is_not_also_a_popover() {
 
 #[test]
 fn assembling_natural_gives_a_complete_project_without_a_recovered_bundle() {
-    let root = Path::new(".mochi/trials/20261108-normalized/natural/capture");
+    let root = Path::new(".mochi/evidence/trials/20261108-normalized/natural/capture");
     if !root.join("manifest.json").exists() {
         eprintln!("skipping: {} not present", root.display());
         return;
@@ -1129,6 +1129,7 @@ fn assembling_natural_gives_a_complete_project_without_a_recovered_bundle() {
     let project = mochi::semantic::project::assemble(
         root,
         &mochi::semantic::project::Options {
+            framework: mochi::semantic::project::Framework::TanstackStart,
             viewport: Some("1440x900"),
             routes: None,
             tokens: false,
@@ -1570,7 +1571,7 @@ fn assembling_garden_and_microsoft_keeps_child_routes_apart_and_runs_nothing_fro
             3,
         ),
     ] {
-        let root = Path::new(".mochi/trials").join(dir);
+        let root = Path::new(".mochi/evidence/trials").join(dir);
         if !root.join("manifest.json").exists() {
             eprintln!("skipping: {} not present", root.display());
             continue;
@@ -1578,6 +1579,7 @@ fn assembling_garden_and_microsoft_keeps_child_routes_apart_and_runs_nothing_fro
         let project = mochi::semantic::project::assemble(
             &root,
             &mochi::semantic::project::Options {
+                framework: mochi::semantic::project::Framework::TanstackStart,
                 viewport: None,
                 routes: None,
                 tokens: false,
@@ -1633,7 +1635,7 @@ fn percent_decode(s: &str) -> String {
 // ---- real captures (skipped when the workspace evidence is absent) ----------------------
 
 fn capture(dir: &str) -> Option<PageAnalysis> {
-    let root = Path::new(".mochi/trials").join(dir);
+    let root = Path::new(".mochi/evidence/trials").join(dir);
     if !root.join("manifest.json").exists() {
         eprintln!("skipping: {} not present", root.display());
         return None;
@@ -1744,7 +1746,12 @@ fn golden_write() -> bool {
 /// Compare `files` with the directory `tests/golden/tanstack/<set>`: the same paths, the same
 /// bytes. Every path that differs is named.
 fn golden(set: &str, files: &Files) {
-    let dir = Path::new(GOLDEN).join(set);
+    golden_dir(Path::new(GOLDEN).join(set), files);
+}
+
+/// [`golden`] for any directory of committed files.
+fn golden_dir(dir: std::path::PathBuf, files: &Files) {
+    let set = dir.display().to_string();
     if golden_write() {
         let _ = std::fs::remove_dir_all(&dir);
         for (path, bytes) in files {
@@ -2006,10 +2013,11 @@ fn golden_capture(root: &Path) {
 
 /// The assembled project of [`golden_capture`], with captured class names and no tokens run.
 fn golden_project() -> Files {
-    use mochi::semantic::project::{Options, StyleSource, assemble};
+    use mochi::semantic::project::{Framework, Options, StyleSource, assemble};
     let dir = tempfile::tempdir().unwrap();
     golden_capture(dir.path());
     let options = Options {
+        framework: Framework::TanstackStart,
         viewport: None,
         routes: None,
         tokens: false,
@@ -2034,6 +2042,59 @@ fn golden_assembled_project_of_the_fixture_capture() {
     let files = golden_project();
     assert!(files == golden_project(), "two assemblies differ");
     golden("assemble", &files);
+}
+
+/// SHA-256 of `project.report.json` and `.md` in tests/golden/tanstack/assemble at 4cdbd12, the
+/// last schema-1 report, before it named its framework, start command and rendered HTML.
+const PROJECT_REPORT_V1: [(&str, &str); 2] = [
+    (
+        ".mochi/semantic/project.report.json",
+        "a5deb4aba4521f33b740c96edfa5c941a59a734c8a146ef0bd9c2defc1586c11",
+    ),
+    (
+        ".mochi/semantic/project.report.md",
+        "dd9dcc52c712dc9397fc80efc8852fec36a14a39debb7188e85dc39bd5e7686f",
+    ),
+];
+
+/// The framework parameter changed nothing in the project but its report: take out the three
+/// new keys and the version bump and the schema-1 bytes come back.
+#[test]
+fn golden_project_report_is_schema_1_plus_the_framework_keys() {
+    use sha2::{Digest, Sha256};
+    let files = golden_project();
+    let text = |path: &str| String::from_utf8(files[path].clone()).unwrap();
+    let json = text(PROJECT_REPORT_V1[0].0);
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(report["schema_version"], 2);
+    assert_eq!(report["framework"], "tanstack-start");
+    assert_eq!(report["start"], "bun run start");
+    assert_eq!(report["rendered_html"], ".output/server/_ssr/ssr.mjs");
+    // In the pretty output a top-level key is a line indented by exactly two spaces.
+    let added = |line: &str| {
+        ["framework", "start", "rendered_html"]
+            .iter()
+            .any(|key| line.starts_with(&format!("  \"{key}\": ")))
+    };
+    let v1_json: String = json
+        .split_inclusive('\n')
+        .filter(|line| !added(line))
+        .map(|line| match line {
+            "  \"schema_version\": 2,\n" => "  \"schema_version\": 1,\n",
+            other => other,
+        })
+        .collect();
+    let v1_md: String = text(PROJECT_REPORT_V1[1].0)
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("- framework: "))
+        .collect();
+    for ((path, want), got) in PROJECT_REPORT_V1.iter().zip([v1_json, v1_md]) {
+        assert_eq!(
+            format!("{:x}", Sha256::digest(got.as_bytes())),
+            *want,
+            "{path} without the framework keys is not the schema-1 report:\n{got}"
+        );
+    }
 }
 
 #[test]
@@ -2145,4 +2206,778 @@ fn golden_coupling_counts_do_not_rise() {
         ledger.display(),
         risen.join("\n")
     );
+}
+
+// ---- page placements --------------------------------------------------------------------------
+
+/// A tab set whose selected tab is a state variable of the bundle (a controlled tab set), its
+/// capture showing the second tab selected.
+const INSTALL_TABS_HTML: &str = r#"<body><div class="install"><div role="tablist" class="install-tabs" aria-label="Install method">
+<button role="tab" class="install-tab" aria-selected="false">npm</button>
+<button role="tab" class="install-tab" aria-selected="true">bun</button></div>
+<pre class="install-code">bun add x</pre></div></body>"#;
+const INSTALL_TABS_JS: &str = r#"function Install(){const[m,s]=x.useState("npm");return n.jsxs("div",{className:"install",children:[n.jsx("div",{role:"tablist",className:"install-tabs","aria-label":"Install method",children:["npm","bun"].map(k=>n.jsx("button",{role:"tab",className:"install-tab","aria-selected":m===k,onClick:()=>s(k),children:k},k))}),n.jsx("pre",{className:"install-code",children:m})]})}"#;
+
+fn install_tabs_analysis() -> PageAnalysis {
+    PageAnalysis::from_parts(
+        "install-tabs.html",
+        Doc::from_html(INSTALL_TABS_HTML),
+        vec![js::extract("install-tabs.js", INSTALL_TABS_JS)],
+    )
+}
+
+/// A dialog that holds an accordion in the same bundle function, whose links close the dialog
+/// and collapse the open group: the dialog hands the accordion `onNavigate`, its links call it.
+const NAV_GROUPS_HTML: &str = r#"<body><header><button type="button" class="nav-trigger" aria-label="Open menu"></button></header>
+<div class="nav-sheet" role="dialog" aria-modal="true" aria-label="Navigation" inert><ul class="nav-groups">
+<li class="nav-group"><button type="button" class="nav-head" aria-expanded="false" aria-controls="g0">Docs</button><section class="nav-panel" id="g0" aria-label="Docs" inert><a class="nav-link" href="/docs">Guide</a></section></li>
+<li class="nav-group"><button type="button" class="nav-head" aria-expanded="false" aria-controls="g1">Blog</button><section class="nav-panel" id="g1" aria-label="Blog" inert><a class="nav-link" href="/blog">Posts</a></section></li>
+</ul></div></body>"#;
+const NAV_GROUPS_JS: &str = r#"function Nav(){const[open,setOpen]=x.useState(!1);const[g,setG]=x.useState(null);const toggle=()=>{setOpen(u=>!u)};const close=()=>{setOpen(!1);setG(null)};return n.jsxs("div",{children:[n.jsx("button",{type:"button",className:"nav-trigger",onClick:toggle,"aria-label":open?"Close menu":"Open menu"}),n.jsx("div",{className:"nav-sheet",role:"dialog","aria-modal":"true","aria-label":"Navigation",...!open&&{inert:!0},children:n.jsx("ul",{className:"nav-groups",children:["Docs","Blog"].map((k,i)=>{const a=i===g;return n.jsxs("li",{className:"nav-group",children:[n.jsx("button",{type:"button",className:"nav-head","aria-expanded":a,"aria-controls":"g"+i,onClick:()=>setG(i),children:k}),n.jsx("section",{className:"nav-panel",id:"g"+i,inert:!a,children:n.jsx("a",{className:"nav-link",href:"/x",onClick:close,children:"x"})})]},k)})})})]})}"#;
+
+/// The golden cases plus the pages the placement and `interactive` tests need: the controlled
+/// tab set, the dialog holding an accordion, the route dialog whose reset depends on a member
+/// the page cannot supply, two route dialogs side by side, one nested in the other's popup,
+/// and a static page.
+fn page_cases() -> Vec<(&'static str, PageAnalysis)> {
+    let html = fixture("dialog.html");
+    let route = golden_route_dialog();
+    // The fixture dialog under other names: a second, distinct composition.
+    let second = |s: &str| {
+        s.replace("Nav(", "Search(")
+            .replace("nav-", "search-")
+            .replace("Navigation", "Search")
+            .replace(" menu", " search")
+    };
+    let second_html = second(&html);
+    let inner = second_html
+        .trim_start_matches("<body>")
+        .trim_end()
+        .trim_end_matches("</body>");
+    let both = format!("{route}{}", second(&route));
+    let page = |html: &str, source: &str| {
+        PageAnalysis::from_parts(
+            "dialog.html",
+            Doc::from_html(html),
+            vec![js::extract("dialog.js", source)],
+        )
+    };
+    let mut cases = golden_cases();
+    cases.extend([
+        ("install-tabs", install_tabs_analysis()),
+        ("nav-groups", page(NAV_GROUPS_HTML, NAV_GROUPS_JS)),
+        (
+            "dialog-search",
+            page(&html, &route.replace("pathname:p", "search:p")),
+        ),
+        (
+            "two-dialogs",
+            page(&html.replace("</body>", &format!("{inner}</body>")), &both),
+        ),
+        (
+            "nested-dialogs",
+            page(&html.replace("<p>Links</p>", inner), &both),
+        ),
+        (
+            "static",
+            PageAnalysis::from_parts(
+                "static",
+                Doc::from_html("<body><main><h1>Plain</h1><p>Text</p></main></body>"),
+                Vec::new(),
+            ),
+        ),
+    ]);
+    cases
+}
+
+/// D12: a controlled tab set keeps its state in the composition. Tabs.Root starts at the tab the
+/// capture shows selected, the page holds no state cell for it and calls it with no props, and
+/// the composition still spreads Root's props after `defaultValue`, so a parent can own
+/// `value`/`onValueChange` without a change to the component.
+#[test]
+fn a_controlled_tab_set_owns_its_state_and_starts_at_the_captured_tab() {
+    let a = install_tabs_analysis();
+    let m = a
+        .recognition
+        .matches
+        .iter()
+        .find(|m| m.primitive == Primitive::Tabs)
+        .unwrap();
+    assert!(
+        matches!(&m.state, StateModel::Controlled { observed, .. } if observed.as_deref() == Some("bun")),
+        "the fixture must be a controlled tab set: {:?}",
+        m.state
+    );
+    let e = emit::emit(
+        &a,
+        &EmitOptions {
+            page: true,
+            ..Default::default()
+        },
+    );
+    let c = e
+        .components
+        .iter()
+        .find(|c| c.primitive == Primitive::Tabs)
+        .unwrap_or_else(|| panic!("{:?}", e.skipped));
+    let src = &e.files[&c.file];
+    assert!(
+        src.contains("defaultValue = 'bun', children, ...props }"),
+        "{src}"
+    );
+    assert!(
+        src.contains("defaultValue={defaultValue} {...props}>"),
+        "{src}"
+    );
+    assert!(!src.contains("onValueChange"), "{src}");
+    let page = e.page.unwrap();
+    assert!(page.hooks.is_empty(), "{:?}", page.hooks);
+    assert!(page.jsx.contains("<InstallTabs />"), "{}", page.jsx);
+    assert!(page.unplaced.is_empty(), "{:?}", page.unplaced);
+    assert_eq!(
+        page.imports,
+        ["import { InstallTabs } from '@/components/install-tabs'"]
+    );
+}
+
+/// The page's placements are the calls that take arguments, and only those: each placed dialog
+/// (with the route pathname as an intrinsic when it closes on a route change) and hover
+/// navigation (a literal). A dialog the page cannot supply, one inside another component's
+/// content, a seeded composition (the controlled tab set included, D12) and a static page have
+/// none. The page binds each distinct intrinsic once. The goldens hold the TanStack spelling
+/// derived from these records byte for byte.
+#[test]
+fn page_placements_are_the_calls_that_take_page_props() {
+    use emit::{Intrinsic, Placement, PropValue};
+    let pathname = || {
+        vec![(
+            "pathname".to_owned(),
+            PropValue::Intrinsic(Intrinsic::RoutePathname),
+        )]
+    };
+    for (case, a) in page_cases() {
+        let (e, _) = golden_emit(&a, &emit::OriginalClasses);
+        let page = e.page.as_ref().unwrap();
+        let part = |match_id: usize, name: &str| -> Vec<usize> {
+            a.recognition.matches[match_id]
+                .parts
+                .iter()
+                .filter(|p| p.part == name)
+                .map(|p| p.node)
+                .collect()
+        };
+        // The k-th dialog composition, called at its trigger with its popup left out.
+        let dialog = |k: usize, component: &str, props: Vec<(String, PropValue)>| {
+            let c = e
+                .components
+                .iter()
+                .filter(|c| c.primitive == Primitive::Dialog)
+                .nth(k)
+                .unwrap();
+            Placement {
+                match_id: c.match_id,
+                component: component.into(),
+                node: part(c.match_id, "Trigger")[0],
+                props,
+                removes: part(c.match_id, "Popup"),
+            }
+        };
+        let want: Vec<Placement> = match case {
+            "dialog-route" | "nested-dialogs" => vec![dialog(0, "NavSheet", pathname())],
+            "dialog" | "nav-groups" => vec![dialog(0, "NavSheet", Vec::new())],
+            "two-dialogs" => vec![
+                dialog(0, "NavSheet", pathname()),
+                dialog(1, "SearchSheet", pathname()),
+            ],
+            "nav-hover" => {
+                let m = e
+                    .components
+                    .iter()
+                    .find(|c| c.primitive == Primitive::NavigationMenu)
+                    .unwrap();
+                vec![Placement {
+                    match_id: m.match_id,
+                    component: m.name.clone(),
+                    node: part(m.match_id, "Root")[0],
+                    props: vec![(
+                        "dropdowns".into(),
+                        PropValue::Literal("{ products: null, features: null }".into()),
+                    )],
+                    removes: Vec::new(),
+                }]
+            }
+            _ => Vec::new(),
+        };
+        assert_eq!(page.placements, want, "{case}");
+        let reasons: Vec<&str> = page.unplaced.iter().map(|(_, r)| r.as_str()).collect();
+        match case {
+            "dialog-search" => assert_eq!(
+                reasons,
+                ["`NavSheet` requires prop `search`, which the page cannot supply"]
+            ),
+            "nested-dialogs" => assert_eq!(
+                reasons,
+                ["`SearchSheet` sits inside another component's content, which renders it"]
+            ),
+            _ => {}
+        }
+        // Every placed call is in the body, and the page has one hook per distinct intrinsic.
+        for p in &page.placements {
+            assert!(page.placed.contains(&p.component), "{case}: {p:?}");
+            assert!(page.jsx.contains(&format!("<{}", p.component)), "{case}");
+        }
+        let mut intrinsics: Vec<Intrinsic> = Vec::new();
+        for (_, value) in page.placements.iter().flat_map(|p| &p.props) {
+            if let PropValue::Intrinsic(i) = value
+                && !intrinsics.contains(i)
+            {
+                intrinsics.push(*i);
+            }
+        }
+        assert_eq!(
+            page.hooks.len(),
+            intrinsics.len(),
+            "{case}: {:?}",
+            page.hooks
+        );
+    }
+}
+
+/// `interactive` is true for exactly the compositions whose emitted source calls a hook or sets
+/// an event handler, found by scanning the source with comments left out. Runs on every page
+/// case (the accordion inside a dialog covers the disclosure's `onNavigate` links without the
+/// corpus) and, when present, the first page of each saved capture.
+#[test]
+fn interactive_marks_exactly_the_compositions_with_a_hook_or_a_handler() {
+    let hook = regex::Regex::new(r"\buse[A-Z]\w*\s*[(<]").unwrap();
+    let handler = regex::Regex::new(r"\son[A-Z]\w*=\{").unwrap();
+    let mut cases = page_cases();
+    for dir in [
+        "20261108-normalized/natural/capture",
+        "20261108-normalized/infinitegarden/capture",
+        "20261108-microsoft-ai/capture-modules",
+    ] {
+        if let Some(a) = capture(dir) {
+            cases.push(("capture", a));
+        }
+    }
+    let (mut interactive, mut total, mut disclosures) = (0, 0, 0);
+    for (case, a) in cases {
+        let (e, _) = golden_emit(&a, &emit::OriginalClasses);
+        for c in &e.components {
+            let code: String = e.files[&c.file]
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let scanned = hook.is_match(&code) || handler.is_match(&code);
+            assert_eq!(c.interactive, scanned, "{case}: {}\n{code}", c.name);
+            if case == "nav-groups" && c.primitive == Primitive::Accordion {
+                assert!(code.contains("onClick={onNavigate}"), "{code}");
+                disclosures += 1;
+            }
+            interactive += usize::from(scanned);
+            total += 1;
+        }
+    }
+    eprintln!("interactive compositions: {interactive} of {total}");
+    // The fixture must keep reaching the disclosure's handler branch: if nav-groups stops
+    // producing that accordion, the flag on the branch goes unchecked.
+    assert_eq!(
+        disclosures, 1,
+        "nav-groups must emit one accordion whose links call onNavigate"
+    );
+    assert!(
+        interactive > 0 && interactive < total,
+        "the scan must see both kinds"
+    );
+}
+
+// ---- page model -----------------------------------------------------------------------------
+//
+// `mochi semantic --page-model` over a capture built from the fixtures: route 0 is controls.html
+// plus a password field, each further route one `hidden-*.html` fixture, every route at two
+// viewports. HTML has no computed style, so an element's inline `style` declarations are written
+// as its computed style: that is how each hidden-state fixture carries the fact it is about.
+
+/// A value that must never leave the capture.
+const PASSWORD: &str = "pw-canary-7f3a";
+
+/// The hidden-state fixtures and the raw fact each one's `#case` element carries:
+/// (`attrs` or `style`, key, captured value).
+const HIDDEN_FACTS: [(&str, &str, &str, &str); 9] = [
+    ("hidden-attribute.html", "attrs", "hidden", ""),
+    ("hidden-display.html", "style", "display", "none"),
+    ("hidden-opacity.html", "style", "opacity", "0"),
+    ("hidden-visibility.html", "style", "visibility", "hidden"),
+    ("hidden-inert.html", "attrs", "inert", ""),
+    ("hidden-clip-path.html", "style", "clip-path", "inset(50%)"),
+    (
+        "hidden-transform.html",
+        "style",
+        "transform",
+        "matrix(1, 0, 0, 1, 0, 0)",
+    ),
+    ("hidden-aria.html", "attrs", "aria-hidden", "true"),
+    (
+        "hidden-pointer-events.html",
+        "style",
+        "pointer-events",
+        "none",
+    ),
+];
+
+/// Capture nodes of `html` whose `style` index names the element's inline declarations in the
+/// returned table (index 0: none).
+fn styled_capture_nodes(html: &str) -> (serde_json::Value, Vec<BTreeMap<String, String>>) {
+    let doc = Doc::from_html(html);
+    let mut nodes = capture_nodes(&doc);
+    let mut styles = vec![BTreeMap::new()];
+    for n in &doc.nodes {
+        let Some(inline) = n.attr("style") else {
+            continue;
+        };
+        let declared = inline
+            .split(';')
+            .filter_map(|d| d.split_once(':'))
+            .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+            .collect();
+        nodes[n.id]["style"] = styles.len().into();
+        styles.push(declared);
+    }
+    (nodes, styles)
+}
+
+fn page_model_capture(root: &Path) {
+    let password = format!(
+        r#"<form><label>Password <input type="password" name="pw" value="{PASSWORD}"></label></form>"#
+    );
+    let mut htmls = vec![(
+        "/controls".to_owned(),
+        format!("{}{password}", fixture("controls.html")),
+    )];
+    for (file, ..) in HIDDEN_FACTS {
+        htmls.push((
+            format!("/{}", file.trim_end_matches(".html")),
+            fixture(file),
+        ));
+    }
+    let mut tables = Vec::new();
+    let pages: Vec<source_fixture::Page> = htmls
+        .iter()
+        .map(|(path, html)| {
+            let (nodes, styles) = styled_capture_nodes(html);
+            tables.push(styles);
+            source_fixture::Page {
+                url: format!("https://example.test{path}"),
+                title: path.clone(),
+                nodes,
+                head: serde_json::json!({}),
+                site: Vec::new(),
+            }
+        })
+        .collect();
+    source_fixture::capture(root, &pages, 2, true);
+    for (route, styles) in tables.iter().enumerate() {
+        for view in 0..2 {
+            let file = root.join(format!("reconstruction/pages/{route}-{view}.json"));
+            let mut snapshot: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            snapshot["styles"] = serde_json::to_value(styles).unwrap();
+            std::fs::write(&file, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        }
+    }
+}
+
+/// Every file `mochi semantic --page-model` writes for [`page_model_capture`], by path.
+fn page_model_files(capture: &Path, out: &Path) -> Files {
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_mochi"))
+        .arg("semantic")
+        .arg(capture)
+        .arg("--page-model")
+        .arg("-o")
+        .arg(out)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    walkdir::WalkDir::new(out)
+        .into_iter()
+        .map(Result::unwrap)
+        .filter(|e| e.file_type().is_file())
+        .map(|e| {
+            let path = e.path().strip_prefix(out).unwrap().to_str().unwrap();
+            (path.to_owned(), std::fs::read(e.path()).unwrap())
+        })
+        .collect()
+}
+
+fn page_models() -> Files {
+    let dir = tempfile::tempdir().unwrap();
+    page_model_capture(&dir.path().join("capture"));
+    page_model_files(&dir.path().join("capture"), &dir.path().join("out"))
+}
+
+fn page_model(files: &Files, route: usize, view: usize) -> serde_json::Value {
+    serde_json::from_slice(&files[&format!("pages/{route}-{view}.json")]).unwrap()
+}
+
+#[test]
+fn page_model_two_runs_are_byte_identical_and_the_index_names_every_page_and_viewport() {
+    let dir = tempfile::tempdir().unwrap();
+    let capture = dir.path().join("capture");
+    page_model_capture(&capture);
+    let first = page_model_files(&capture, &dir.path().join("first"));
+    let second = page_model_files(&capture, &dir.path().join("second"));
+    assert_eq!(
+        first.keys().collect::<Vec<_>>(),
+        second.keys().collect::<Vec<_>>()
+    );
+    for (path, bytes) in &first {
+        assert!(*bytes == second[path], "{path} differs between two runs");
+    }
+    let index: serde_json::Value = serde_json::from_slice(&first["index.json"]).unwrap();
+    assert_eq!(index["schema"], "mochi.page-model/1");
+    let entries = index["pages"].as_array().unwrap();
+    assert_eq!(entries.len(), (1 + HIDDEN_FACTS.len()) * 2);
+    for entry in entries {
+        let file = entry["file"].as_str().unwrap();
+        let model: serde_json::Value = serde_json::from_slice(&first[file]).unwrap();
+        assert_eq!(model["schema"], "mochi.page-model/1");
+        assert_eq!(model["url"], entry["url"], "{file}");
+        assert_eq!(model["viewport"], entry["viewport"], "{file}");
+    }
+    assert_eq!(
+        first.len(),
+        entries.len() + 1,
+        "one file per entry and the index"
+    );
+}
+
+#[test]
+fn page_model_hidden_state_fixtures_each_carry_their_raw_fact_and_their_text() {
+    let files = page_models();
+    for (route, (file, field, key, value)) in HIDDEN_FACTS.iter().enumerate() {
+        for view in 0..2 {
+            let model = page_model(&files, route + 1, view);
+            let nodes = model["nodes"].as_array().unwrap();
+            let case = nodes
+                .iter()
+                .find(|n| n["attrs"]["id"] == "case")
+                .unwrap_or_else(|| panic!("{file}: no #case"));
+            assert_eq!(case[field][key], *value, "{file} at view {view}: {case}");
+            // The model judges nothing: the hidden text is there, for a rule to exclude later.
+            let under = |n: &serde_json::Value| {
+                let mut at = n["parent"].as_u64();
+                while let Some(p) = at {
+                    if Some(p) == case["id"].as_u64() {
+                        return true;
+                    }
+                    at = nodes[p as usize]["parent"].as_u64();
+                }
+                false
+            };
+            assert!(
+                nodes.iter().any(|n| n["kind"] == "text"
+                    && !n["text"].as_str().unwrap().trim().is_empty()
+                    && under(n)),
+                "{file}: the text under #case is missing"
+            );
+            let verdicts = ["hidden", "visible", "inert"];
+            assert!(
+                nodes
+                    .iter()
+                    .all(|n| verdicts.iter().all(|v| n.get(*v).is_none())),
+                "{file}: a node carries a visibility verdict"
+            );
+        }
+    }
+    // The fixed box keeps its position and its transformed ancestor; together they are the fact.
+    let model = page_model(&files, 7, 0);
+    let nodes = model["nodes"].as_array().unwrap();
+    let fixed = nodes
+        .iter()
+        .find(|n| n["style"]["position"] == "fixed")
+        .unwrap();
+    let parent = &nodes[fixed["parent"].as_u64().unwrap() as usize];
+    assert_eq!(parent["attrs"]["id"], "case");
+    assert_eq!(parent["style"]["overflow-x"], "hidden");
+}
+
+/// Roles, names and their sources on the controls page, written by hand from controls.html and
+/// the HTML-AAM / accname rules `semantic::ir` documents, in document order: (tag, role, role
+/// source, name, name source).
+type RoleRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+const CONTROLS_ROLES: [RoleRow; 30] = [
+    ("main", "main", "implicit", None, None),
+    ("div", "group", "explicit", Some("View"), Some("aria_label")),
+    (
+        "button",
+        "button",
+        "implicit",
+        Some("Grid"),
+        Some("content"),
+    ),
+    (
+        "button",
+        "button",
+        "implicit",
+        Some("List"),
+        Some("content"),
+    ),
+    (
+        "input",
+        "switch",
+        "explicit",
+        Some("Dark mode"),
+        Some("aria_label"),
+    ),
+    (
+        "input",
+        "checkbox",
+        "implicit",
+        Some("Agree"),
+        Some("native_label"),
+    ),
+    (
+        "div",
+        "radiogroup",
+        "explicit",
+        Some("Plan"),
+        Some("aria_label"),
+    ),
+    ("div", "radio", "explicit", Some("Free"), Some("content")),
+    ("div", "radio", "explicit", Some("Pro"), Some("content")),
+    (
+        "input",
+        "combobox",
+        "explicit",
+        Some("Search"),
+        Some("aria_label"),
+    ),
+    (
+        "ul",
+        "listbox",
+        "explicit",
+        Some("Results"),
+        Some("aria_label"),
+    ),
+    ("li", "option", "explicit", Some("One"), Some("content")),
+    (
+        "select",
+        "combobox",
+        "implicit",
+        Some("Country"),
+        Some("aria_label"),
+    ),
+    ("option", "option", "implicit", Some("NL"), Some("content")),
+    ("option", "option", "implicit", Some("US"), Some("content")),
+    (
+        "button",
+        "button",
+        "implicit",
+        Some("Actions"),
+        Some("content"),
+    ),
+    (
+        "div",
+        "menu",
+        "explicit",
+        Some("Actions"),
+        Some("aria_label"),
+    ),
+    (
+        "button",
+        "menuitem",
+        "explicit",
+        Some("Edit"),
+        Some("content"),
+    ),
+    (
+        "button",
+        "menuitem",
+        "explicit",
+        Some("Delete"),
+        Some("content"),
+    ),
+    (
+        "button",
+        "button",
+        "implicit",
+        Some("Info"),
+        Some("content"),
+    ),
+    ("div", "tooltip", "explicit", Some("More"), Some("content")),
+    (
+        "div",
+        "slider",
+        "explicit",
+        Some("Volume"),
+        Some("aria_label"),
+    ),
+    (
+        "input",
+        "textbox",
+        "implicit",
+        Some("Name"),
+        Some("aria_label"),
+    ),
+    (
+        "textarea",
+        "textbox",
+        "implicit",
+        Some("Bio"),
+        Some("aria_label"),
+    ),
+    (
+        "button",
+        "button",
+        "implicit",
+        Some("Save"),
+        Some("content"),
+    ),
+    ("a", "link", "implicit", Some("Link"), Some("content")),
+    ("form", "form", "implicit", None, None),
+    (
+        "input",
+        "textbox",
+        "implicit",
+        Some("Password"),
+        Some("native_label"),
+    ),
+    // hidden-inert.html (route 5): the button keeps its role and name; inert is a fact beside them.
+    ("main", "main", "implicit", None, None),
+    (
+        "button",
+        "button",
+        "implicit",
+        Some("Behind the open dialog"),
+        Some("content"),
+    ),
+];
+
+#[test]
+fn page_model_roles_and_names_equal_the_hand_written_table() {
+    let files = page_models();
+    let rows = |route: usize| {
+        page_model(&files, route, 0)["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| !n["role"].is_null())
+            .map(|n| {
+                (
+                    n["tag"].as_str().unwrap().to_owned(),
+                    n["role"].as_str().unwrap().to_owned(),
+                    n["role_source"].as_str().unwrap().to_owned(),
+                    n["name"].as_str().map(str::to_owned),
+                    n["name_source"].as_str().map(str::to_owned),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let want: Vec<_> = CONTROLS_ROLES
+        .iter()
+        .map(|(tag, role, source, name, name_source)| {
+            (
+                (*tag).to_owned(),
+                (*role).to_owned(),
+                (*source).to_owned(),
+                name.map(str::to_owned),
+                name_source.map(str::to_owned),
+            )
+        })
+        .collect();
+    let mut got = rows(0);
+    got.extend(rows(5));
+    assert_eq!(got, want);
+}
+
+#[test]
+fn page_model_never_holds_a_password_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let capture = dir.path().join("capture");
+    page_model_capture(&capture);
+    // The capture does hold it, so its absence below is the projection's doing.
+    let snapshot = std::fs::read_to_string(capture.join("reconstruction/pages/0-0.json")).unwrap();
+    assert!(snapshot.contains(PASSWORD));
+    let files = page_model_files(&capture, &dir.path().join("out"));
+    for (path, bytes) in &files {
+        assert!(
+            !String::from_utf8_lossy(bytes).contains(PASSWORD),
+            "{path} holds the password"
+        );
+    }
+    let model = page_model(&files, 0, 0);
+    let field = model["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["attrs"]["type"] == "password")
+        .unwrap();
+    assert_eq!(field["attrs"]["name"], "pw", "the field itself is kept");
+    assert!(field["attrs"].get("value").is_none());
+}
+
+/// The page model is the versioned agent contract, so one page of it is a byte golden under
+/// tests/golden/page-model/: renaming, dropping or adding a field fails here until
+/// PAGE_MODEL_SCHEMA moves on. Each element has bounds of its own, so the model must carry the
+/// captured rectangle; the title and viewport are the capture's.
+#[test]
+fn golden_page_model_of_one_synthetic_page() {
+    let html = r#"<main style="display: block; font-size: 16px"><h1 style="color: rgb(1, 2, 3)">Plans</h1><button aria-label="Close" style="pointer-events: none">x</button><input type="text" placeholder="Email" style="opacity: 0.5"></main>"#;
+    let (mut nodes, styles) = styled_capture_nodes(html);
+    let mut want_bounds = BTreeMap::new();
+    for (id, node) in nodes.as_array_mut().unwrap().iter_mut().enumerate() {
+        if node["kind"] == "element" {
+            let i = id as f64;
+            let bounds = serde_json::json!({
+                "x": 3.0 * i + 0.5, "y": 7.0 * i, "width": 100.0 + i, "height": 10.0 + 2.0 * i
+            });
+            node["bounds"] = bounds.clone();
+            want_bounds.insert(id as u64, bounds);
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let capture = dir.path().join("capture");
+    let page = source_fixture::Page {
+        url: "https://example.test/plans".to_owned(),
+        title: "Plans fixture".to_owned(),
+        nodes,
+        head: serde_json::json!({}),
+        site: Vec::new(),
+    };
+    source_fixture::capture(&capture, &[page], 1, true);
+    let file = capture.join("reconstruction/pages/0-0.json");
+    let mut snapshot: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    snapshot["styles"] = serde_json::to_value(&styles).unwrap();
+    std::fs::write(&file, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+    let files = page_model_files(&capture, &dir.path().join("out"));
+
+    // The raw facts, stated here too, so a rewritten golden cannot quietly lose them.
+    let model = page_model(&files, 0, 0);
+    assert_eq!(model["title"], "Plans fixture");
+    assert_eq!(
+        model["viewport"],
+        serde_json::json!({"width": 200, "height": 200})
+    );
+    let got_bounds: BTreeMap<u64, serde_json::Value> = model["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["kind"] == "element")
+        .map(|n| (n["id"].as_u64().unwrap(), n["bounds"].clone()))
+        .collect();
+    assert_eq!(got_bounds, want_bounds);
+    golden_dir("tests/golden/page-model".into(), &files);
 }

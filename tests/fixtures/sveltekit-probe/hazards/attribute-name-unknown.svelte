@@ -1,0 +1,11 @@
+<div foo="bar"></div>
+<div data-x="1"></div>
+<div aria-foo="x"></div>
+<div x-data="dropdown"></div>
+<div v-cloak></div>
+<div _ngcontent-ng-c123=""></div>
+<div ng-reflect-router-link="/x"></div>
+<div itemprop="name"></div>
+<div nonce="abc"></div>
+<div popover="auto"></div>
+<div inert></div>

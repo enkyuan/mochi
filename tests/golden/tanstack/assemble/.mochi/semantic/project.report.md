@@ -4,6 +4,7 @@
 - viewport: widest captured viewport per route
 - routes: 3 assembled, 0 skipped
 - files: 45
+- framework: tanstack-start; start: `bun run start`; rendered HTML: `.output/server/_ssr/ssr.mjs`
 - assets: 2 copied (31 bytes), 6 not copied
 - styles: none — no stylesheet is included: the pages render unstyled
 - ui primitives: ["Accordion", "Collapsible", "Dialog", "NavigationMenu", "Switch", "Tabs", "Toggle", "ToggleGroup"]

@@ -1,0 +1,7 @@
+@import 'tailwindcss';
+
+/* Child-position selector across an island wrapper: the first child of `.pos` is the
+   `astro-island` element when the component hydrates, not the element it renders. */
+.pos > :first-child {
+  outline-style: dashed;
+}

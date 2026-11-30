@@ -1,0 +1,37 @@
+{
+  "source": "<div class=\"\" id=\"\" data-x=\"\" title=\"\"></div>\n<a href=\"\" download=\"\">x</a>\n<img alt=\"\" src=\"/a.png\" />\n",
+  "server": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 2,
+        "code": "a11y_invalid_attribute",
+        "message": "'' is not a valid href attribute\nhttps://svelte.dev/e/a11y_invalid_attribute"
+      }
+    ]
+  },
+  "client": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 2,
+        "code": "a11y_invalid_attribute",
+        "message": "'' is not a valid href attribute\nhttps://svelte.dev/e/a11y_invalid_attribute"
+      }
+    ]
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><div id=\"\" data-x=\"\" title=\"\"></div> <a href=\"\" download=\"\">x</a> <img alt=\"\" src=\"/a.png\"/><!--]-->"
+  },
+  "css": null,
+  "check": [
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 2,
+      "code": "a11y_invalid_attribute",
+      "message": "'' is not a valid href attribute\nhttps://svelte.dev/e/a11y_invalid_attribute"
+    }
+  ]
+}
