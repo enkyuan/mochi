@@ -1,0 +1,9 @@
+/* The one CSS file the root route imports. In a build the StyleX plugin appends its
+   rules to the CSS asset this file produces. The token is read by a StyleX value. The
+   reset sits in a layer named before any StyleX layer, so every StyleX rule beats it. */
+@layer reset;
+:root { --spike-accent: rgb(200, 100, 50); }
+@layer reset {
+  body { margin: 0; }
+  p { letter-spacing: 1px; }
+}

@@ -1,0 +1,64 @@
+# Semantic project report
+
+- capture: `<capture>`
+- viewport: widest captured viewport per route
+- routes: 3 assembled, 0 skipped
+- files: 45
+- assets: 2 copied (31 bytes), 6 not copied
+- styles: none — no stylesheet is included: the pages render unstyled
+- ui primitives: ["Accordion", "Collapsible", "Dialog", "NavigationMenu", "Switch", "Tabs", "Toggle", "ToggleGroup"]
+- verify with: bun install --frozen-lockfile && bun run check && bun run build
+
+## Routes
+
+### `/` (HomePage)
+
+- evidence: `reconstruction/pages/0-0.json`
+- body elements 21: 20 inside components, 1 plain markup
+- controls 7: by primitive {Dialog: 1, NavigationMenu: 2, Tabs: 3}, 1 native links, 0 unrecognized
+- patterns recognized {Dialog: 1, NavigationMenu: 1, Tabs: 1}; not placed: []
+- repeated structures 0 (0 extracted), near-duplicate pairs 0
+- landmarks (total/in components): header 1/0, nav 1/1
+- graphics/embeds {}; forms {"button": 3}; scripts omitted 0; custom elements []
+- components: 3 compositions, 0 repeated-structure files
+
+### `/models` (ModelsPage)
+
+- evidence: `reconstruction/pages/1-0.json`
+- body elements 40: 17 inside components, 23 plain markup
+- controls 24: by primitive {Accordion: 3, Button: 1, Checkbox: 1, Combobox: 3, Field: 2, Menu: 3, RadioGroup: 2, Select: 3, Switch: 1, ToggleGroup: 2, Tooltip: 1}, 1 native links, 1 unrecognized
+- patterns recognized {Accordion: 1, Checkbox: 1, Combobox: 1, Field: 2, Menu: 1, RadioGroup: 1, Select: 1, Switch: 1, ToggleGroup: 1, Tooltip: 1}; not placed: []
+- repeated structures 1 (0 extracted), near-duplicate pairs 0
+- landmarks (total/in components): main 1/0, section 3/3
+- graphics/embeds {}; forms {"button": 10, "input": 4, "select": 1, "textarea": 1}; scripts omitted 0; custom elements []
+- components: 3 compositions, 0 repeated-structure files
+
+### `/models/x` (ModelsXPage)
+
+- evidence: `reconstruction/pages/2-0.json`
+- body elements 35: 19 inside components, 16 plain markup
+- controls 5: by primitive {Collapsible: 1, Toggle: 1}, 3 native links, 0 unrecognized
+- patterns recognized {Collapsible: 1, Toggle: 1}; not placed: []
+- repeated structures 1 (1 extracted), near-duplicate pairs 0
+- landmarks (total/in components): main 1/0, section 1/0
+- graphics/embeds {"svg": 1}; forms {"button": 2}; scripts omitted 0; custom elements ["core-tabs"]
+- components: 2 compositions, 1 repeated-structure files
+
+
+## Gaps
+
+- /: 4 link target(s) are same-origin paths that were not captured and answer 404 in this project: /a, /b, /c, /pricing
+- /models: 8 recognized pattern(s) have no composition emitter and render as plain markup (see the per-route report)
+- /models: 1 link target(s) are same-origin paths that were not captured and answer 404 in this project: /x
+- /models/x: 1 <p> element(s) contain block-level elements in the capture (built by script, which allows it); HTML cannot hold that (the parser closes the <p>, hydration fails), so each one rendered as plain markup is emitted as a `div` with role="paragraph" (author selectors on `p` no longer match it under --captured-css)
+- /models/x: 2 element(s) carry an inline `style` attribute in the capture (set by script as the captured state of the page): 1 emit it as a typed style object (positions, sizes, custom properties); animation-state declarations are left out because nothing runs the script that moves them on: {"opacity": 2, "transform": 1}
+- /models/x: 3 link target(s) are same-origin paths that were not captured and answer 404 in this project: /ana, /bo, /cy
+- styles: --no-tokens given; the project has no stylesheet
+- assets: 3 root-relative asset reference(s) in the emitted files have no file under public/ (they answer 404): /ana.png, /bo.png, /cy.png
+- assets: 6 referenced asset(s) were not copied (other hosts, missing from the mirror); see .mochi/provenance/assets.json
+- behavior: no original script runs. Controls that were recognized are Base UI compositions with the state the captured bundle showed; every other interactive behavior (animation, scroll effects, forms, analytics) is absent
+- motion: entrance, scroll and state animations are not translated (milestone: src/semantic/motion)
+- graphics: canvas, WebGL and video elements are markup only, with no drawing code or shaders (milestone: src/semantic/graphics, `mochi lift`)
+- responsive: each route renders the DOM of one evidence viewport; DOM that differs between viewports is not merged
+- layout: header, footer and other markup shared by routes is duplicated per route; no layout route is extracted
+- text: copy is inline in the page and component sources; no content or translation layer

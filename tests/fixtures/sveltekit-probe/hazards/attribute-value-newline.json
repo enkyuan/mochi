@@ -1,0 +1,17 @@
+{
+  "source": "<div class=\"a\n  b   c \" style=\"color: red;\n  background: blue\" title=\" padded\nvalue \"></div>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><div class=\"a b c\" style=\"color: red; background: blue\" title=\" padded\nvalue \"></div><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

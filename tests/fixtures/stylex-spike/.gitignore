@@ -1,0 +1,5 @@
+node_modules/
+.mochi/
+.output/
+.tanstack/
+src/routeTree.gen.ts

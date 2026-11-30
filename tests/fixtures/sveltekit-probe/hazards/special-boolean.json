@@ -1,0 +1,25 @@
+{
+  "source": "<details open><summary>s</summary>d</details>\n<dialog open>x</dialog>\n<input disabled readonly required />\n<button disabled=\"\">x</button>\n<div hidden></div>\n<div hidden=\"until-found\"></div>\n<div draggable=\"false\"></div>\n<div contenteditable=\"true\"></div>\n<div spellcheck=\"false\"></div>\n<div translate=\"no\"></div>\n<div inert></div>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><details open=\"\"><summary>s</summary>d</details> <dialog open=\"\">x</dialog> <input disabled=\"\" readonly=\"\" required=\"\"/> <button disabled=\"\">x</button> <div hidden=\"\"></div> <div hidden=\"until-found\"></div> <div draggable=\"false\"></div> <div contenteditable=\"true\"></div> <div spellcheck=\"false\"></div> <div translate=\"no\"></div> <div inert=\"\"></div><!--]-->"
+  },
+  "css": null,
+  "check": [
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 4,
+      "code": 2322,
+      "message": "Type 'string' is not assignable to type 'boolean | null | undefined'."
+    }
+  ]
+}

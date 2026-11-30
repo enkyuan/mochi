@@ -1,0 +1,17 @@
+{
+  "source": "<textarea value=\"from attribute\"></textarea>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><textarea>from attribute</textarea><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

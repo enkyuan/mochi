@@ -1,0 +1,54 @@
+{
+  "source": "<input autofocus /><button autofocus>x</button>\n",
+  "server": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 1,
+        "code": "a11y_autofocus",
+        "message": "Avoid using autofocus\nhttps://svelte.dev/e/a11y_autofocus"
+      },
+      {
+        "line": 1,
+        "code": "a11y_autofocus",
+        "message": "Avoid using autofocus\nhttps://svelte.dev/e/a11y_autofocus"
+      }
+    ]
+  },
+  "client": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 1,
+        "code": "a11y_autofocus",
+        "message": "Avoid using autofocus\nhttps://svelte.dev/e/a11y_autofocus"
+      },
+      {
+        "line": 1,
+        "code": "a11y_autofocus",
+        "message": "Avoid using autofocus\nhttps://svelte.dev/e/a11y_autofocus"
+      }
+    ]
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><input autofocus=\"\"/><button autofocus=\"\">x</button><!--]-->"
+  },
+  "css": null,
+  "check": [
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 1,
+      "code": "a11y_autofocus",
+      "message": "Avoid using autofocus\nhttps://svelte.dev/e/a11y_autofocus"
+    },
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 1,
+      "code": "a11y_autofocus",
+      "message": "Avoid using autofocus\nhttps://svelte.dev/e/a11y_autofocus"
+    }
+  ]
+}
