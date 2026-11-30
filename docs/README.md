@@ -80,6 +80,7 @@ a follow-up after those pull requests merge: `AGENT_SURFACE.md` to `agent-surfac
 | [reports/2026-11-25-sveltekit-probe.md](reports/2026-11-25-sveltekit-probe.md) | SvelteKit scaffold and the Svelte markup-hazard probe |
 | [reports/2026-11-25-stylex-spike.md](reports/2026-11-25-stylex-spike.md) | StyleX build spike on the TanStack Start template |
 | [reports/2026-11-29-motion-census.md](reports/2026-11-29-motion-census.md) | Motion and graphics census of the three example sites, with the commands behind each count |
+| [reports/2026-11-29-oracle-steps.md](reports/2026-11-29-oracle-steps.md) | Why parity oracle steps failed on the three example sites, by class, and step success after the fix |
 | [agent-surface/log/agent-schema.md](agent-surface/log/agent-schema.md) | Work log of the `agent-schema` package |
 | [agent-surface/log/agent-policy.md](agent-surface/log/agent-policy.md) | Work log of the `agent-policy` package |
 | [agent-surface/log/agent-flows.md](agent-surface/log/agent-flows.md) | Work log of the `agent-flows` package |

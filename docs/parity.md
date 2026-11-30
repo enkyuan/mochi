@@ -160,7 +160,16 @@ initial, reduced-motion initial, scroll down at 25/50/75/100 %, reverse scroll u
 75/50/25/0 % (the whole journey is replayed, with wheel events), reduced-motion bottom,
 12-step Tab sequence, click / Escape / toggle-twice per disclosure or popup trigger,
 click per tab, hover on a bounded set of controls, fixed-clock entrance states
-(t = 0/400/1200/3000 ms) and breakpoint boundaries. Detected-but-unscripted things
+(t = 0/400/1200/3000 ms) and breakpoint boundaries. A control the capture shows inert, without a
+box (`display:none` on it or an ancestor) or at negative page coordinates gets no one-step state,
+and neither does one inside a closed shadow root or a frame, which `find()` cannot search. Each is
+listed in a `one-step-unreachable` gap. Such a control is descheduled, not fixed: a prior step may
+reach it, or (for a boxless one) nothing may render it in the closed-world copy. A pointer
+step whose target the capture shows hidden below the first viewport carries `timeoutMs`
+(`REVEAL_TIMEOUT_MS`), because scrolling it into view is what reveals it. Steps are always real
+Playwright pointer actions; a failed one names the actionability check that failed (for example
+`[element is inert]` or `[<div> intercepts pointer events]`), or, when no check failed, the call-log
+line it stalled at (`[stalled: performing hover action]`). Detected-but-unscripted things
 (canvas/WebGL pixels, native or role dialogs without a derivable trigger, controls with roles
 such as switch/checkbox/combobox, forms, iframes, blocked third-party hosts, pointer-driven
 effects, height / container / orientation / touch / light-scheme media queries, CSS that was
@@ -313,8 +322,12 @@ as evidence for the scripted states only):
   `page.state.*` facts.
 - Menu calibration decides whether a click changes the original by comparing two separate page loads,
   so noise can make an inert menu look active (that can only produce a false calibration failure).
-- Descriptor resolution (inventory → runtime) matches name and role heuristically; shadow-root and iframe
-  text, `<button role="">`, and unusual accessible-name sources can still make a trigger unfindable. That
+- Descriptor resolution (inventory → runtime) matches name and role heuristically. `find()` walks the
+  document and open shadow roots in the capture's node order (an element, its light children, then its
+  shadow root's children), and the inventory counts `nth` in that order over the same nodes, so a
+  capture-derived descriptor names the element the capture recorded. Iframe and closed shadow-root
+  content is not searchable and gets no state; `<button role="">`, unusual accessible-name sources and
+  controls rendered by a blocked third-party script can still make a trigger unfindable. That
   yields `not_exercised`, never a pass.
 - `settled` is "unchanged for about 1.2 s with no finite animation running"; JS timers that fire later than
   that are not seen. Real-time states are therefore weaker evidence than fixed-clock states, and fixed-clock

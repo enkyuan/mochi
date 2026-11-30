@@ -4,8 +4,9 @@ import type { Collection } from './diff';
 export interface Descriptor { tag: string; role: string; name: string; text: string; nth: number }
 export type Step =
   | { op: 'scroll'; frac: number; y?: number } // wheel-driven scroll to a fraction of the reference's scrollable height; y is resolved at run time
-  | { op: 'click'; target: Descriptor }
-  | { op: 'hover'; target: Descriptor }
+  // timeoutMs: action timeout of this step when its target is revealed by scrolling (the default is 5000 ms)
+  | { op: 'click'; target: Descriptor; timeoutMs?: number }
+  | { op: 'hover'; target: Descriptor; timeoutMs?: number }
   | { op: 'focus'; target: Descriptor }
   | { op: 'press'; key: string }
   | { op: 'tabs'; count: number } // press Tab count times and record the focus order
