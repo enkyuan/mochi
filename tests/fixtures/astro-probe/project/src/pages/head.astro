@@ -1,0 +1,19 @@
+---
+// JSON-LD whose text holds a closing script tag. `set:html` does not escape, so the raw string
+// ends the element early; writing `<` as a JSON unicode escape keeps one script element whose
+// text parses back to the same value.
+const data = { '@context': 'https://schema.org', '@type': 'WebPage', name: 'a </script><p id="leak">leak</p> b' }
+const raw = JSON.stringify(data)
+const escaped = raw.replaceAll('<', '\\u003c')
+---
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Head rows</title>
+    <script type="application/ld+json" data-probe="jsonld-escaped" set:html={escaped} />
+  </head>
+  <body>
+    <section data-probe="jsonld-raw"><script type="application/ld+json" set:html={raw} /></section>
+    <p id="expected" data-json={raw}>JSON-LD rows</p>
+  </body>
+</html>

@@ -1,0 +1,46 @@
+{
+  "components": [
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/nav-sheet.tsx",
+      "gaps": [
+        "no heading inside the dialog: Dialog.Title is not bound; the accessible name comes from aria-label",
+        "no backdrop element in the captured DOM; Dialog.Backdrop is not emitted",
+        "the popup is mounted while closed (keepMounted, `inert`, not `hidden`) in a portal: Base UI wraps it in one extra `div` under <body> that the capture does not have; its styles are the closed-state ones baked from the capture, so the open look is not generated",
+        "trigger children (the icon) are emitted as captured in the closed state; whether the bundle renders different children when open is not analyzed",
+        "provided by Dialog and therefore not re-implemented: Escape closes (keydown listener removed); body scroll lock while open (document.body.style.overflow effect); focus trap and restore; outside content inert while modal; role/aria-modal and labelled-by wiring"
+      ],
+      "match_id": 0,
+      "name": "NavSheet",
+      "name_source": "root class `nav-sheet`",
+      "primitive": "dialog"
+    }
+  ],
+  "custom_attributes": 0,
+  "custom_elements": [],
+  "group_components": [],
+  "inline_style_attributes_dropped": 0,
+  "page": {
+    "covered_elements": 3,
+    "elements": 4,
+    "elements_dropped": {},
+    "hooks": [],
+    "imports": [
+      "import { NavSheet } from '@/components/fx/nav-sheet'"
+    ],
+    "placed": [
+      "NavSheet"
+    ],
+    "raw_elements": 1,
+    "scripts_omitted": 0,
+    "unplaced": []
+  },
+  "skipped": [],
+  "skipped_groups": [],
+  "state_classes_dropped": [],
+  "svg_subtrees": 0,
+  "ui_primitives": [
+    "dialog"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "source": "<a href=\"/a\"><button>x</button></a>\n<button><a href=\"/b\">y</a></button>\n<label>outer <label>inner <input /></label></label>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><a href=\"/a\"><button>x</button></a> <button><a href=\"/b\">y</a></button> <label>outer <label>inner <input/></label></label><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

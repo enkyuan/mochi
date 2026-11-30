@@ -6,7 +6,7 @@
 // MOCHI_PLAYWRIGHT and MOCHI_CHROME override them; environment() records the run as unpinned under
 // MOCHI_CHROME, or when the playwright-core that loaded is not the version package.json pins.
 // Without a Chromium binary, use the Browser
-// pane path in docs/PARITY.md instead.
+// pane path in docs/parity.md instead.
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';

@@ -1,0 +1,17 @@
+{
+  "source": "<div>one</div>\n<div>two</div>\n\n\n<section>\n  <h2>three</h2>\n\n  <p>four</p>\n</section>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><div>one</div> <div>two</div> <section><h2>three</h2> <p>four</p></section><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

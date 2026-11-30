@@ -1,0 +1,50 @@
+---
+---
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Text and attribute value rows</title>
+  </head>
+  <body>
+    <section data-probe="text-amp-raw"><p>a & b</p></section>
+    <section data-probe="text-amp-expr"><p>{'a & b'}</p></section>
+    <section data-probe="text-amp-entity"><p>a &amp; b</p></section>
+    <section data-probe="text-copy-raw"><p>&copy 2024</p></section>
+    <section data-probe="text-copy-expr"><p>{'&copy 2024'}</p></section>
+    <section data-probe="text-copy-entity"><p>&amp;copy 2024</p></section>
+    <section data-probe="text-ampamp-raw"><p>&amp;</p></section>
+    <section data-probe="text-ampamp-expr"><p>{'&amp;'}</p></section>
+    <section data-probe="text-ampamp-entity"><p>&amp;amp;</p></section>
+    <section data-probe="text-braces-expr"><p>{'{'}x{'}'}</p></section>
+    <section data-probe="text-braces-entity"><p>&#123;x&#125;</p></section>
+    <section data-probe="text-lt-expr"><p>a {'<'} b {'>'} c</p></section>
+    <section data-probe="text-lt-entity"><p>a &lt; b &gt; c</p></section>
+    <section data-probe="text-nbsp-raw"><p>a b</p></section>
+    <section data-probe="text-nbsp-expr"><p>{'a\u00a0b'}</p></section>
+    <section data-probe="text-nbsp-entity"><p>a&nbsp;b</p></section>
+    <section data-probe="text-pre-expr"><pre>{"line1\n  line2 & <b>\n"}</pre></section>
+    <section data-probe="text-pre-raw"><pre>line1
+  line2
+</pre></section>
+    <section data-probe="text-textarea-expr"><textarea name="t">{"line1\n  line2"}</textarea></section>
+    <section data-probe="text-prelead-single"><pre>{"\nline1\n"}</pre></section>
+    <section data-probe="text-prelead-doubled"><pre>{"\n\nline1\n"}</pre></section>
+    <section data-probe="text-arealead-single"><textarea name="u">{"\nline1"}</textarea></section>
+    <section data-probe="text-arealead-doubled"><textarea name="v">{"\n\nline1"}</textarea></section>
+    <section data-probe="attr-amp-raw"><a href="/x?a=1&b=2" title="a & b">x</a></section>
+    <section data-probe="attr-amp-expr"><a href={'/x?a=1&b=2'} title={'a & b'}>x</a></section>
+    <section data-probe="attr-copy-raw"><a href="/x?a=1&copy=2" title="&copy 2024">x</a></section>
+    <section data-probe="attr-copy-expr"><a href={'/x?a=1&copy=2'} title={'&copy 2024'}>x</a></section>
+    <section data-probe="attr-ampamp-raw"><a title="&amp;">x</a></section>
+    <section data-probe="attr-ampamp-expr"><a title={'&amp;'}>x</a></section>
+    <section data-probe="attr-quote-raw"><a title='say "hi"'>x</a></section>
+    <section data-probe="attr-quote-expr"><a title={'say "hi"'}>x</a></section>
+    <section data-probe="attr-newline-raw"><a title="line1
+line2">x</a></section>
+    <section data-probe="attr-newline-expr"><a title={'line1\nline2'}>x</a></section>
+    <section data-probe="attr-brace-raw"><a title="a{b}c">x</a></section>
+    <section data-probe="attr-brace-expr"><a title={'a{b}c'}>x</a></section>
+    <section data-probe="attr-lt-raw"><a title="a<b>c">x</a></section>
+    <section data-probe="attr-lt-expr"><a title={'a<b>c'}>x</a></section>
+  </body>
+</html>

@@ -1,0 +1,32 @@
+{
+  "source": "<input type=\"checkbox\" checked />\n<input type=\"radio\" name=\"r\" value=\"a\" checked />\n<input type=\"checkbox\" checked=\"\" />\n<input type=\"checkbox\" checked=\"checked\" />\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><input type=\"checkbox\" checked=\"\"/> <input type=\"radio\" name=\"r\" value=\"a\" checked=\"\"/> <input type=\"checkbox\" checked=\"\"/> <input type=\"checkbox\" checked=\"checked\"/><!--]-->"
+  },
+  "css": null,
+  "check": [
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 3,
+      "code": 2322,
+      "message": "Type 'string' is not assignable to type 'boolean | null | undefined'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 4,
+      "code": 2322,
+      "message": "Type 'string' is not assignable to type 'boolean | null | undefined'."
+    }
+  ]
+}

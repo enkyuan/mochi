@@ -1,0 +1,17 @@
+{
+  "source": "<div title='He said \"hi\"' data-a=\"it's\" data-b=unquoted data-c=\"back`tick \\ slash\"></div>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><div title=\"He said &quot;hi&quot;\" data-a=\"it's\" data-b=\"unquoted\" data-c=\"back`tick \\ slash\"></div><!--]-->"
+  },
+  "css": null,
+  "check": []
+}
