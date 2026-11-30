@@ -1,0 +1,34 @@
+{
+  "name": "mochi-stylex-spike",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "bun": ">=1.4.4"
+  },
+  "scripts": {
+    "dev": "bun --bun vite --host 127.0.0.1",
+    "build": "bun --bun vite build",
+    "check": "bun --bun tsc --noEmit",
+    "start": "bun .output/server/index.mjs"
+  },
+  "dependencies": {
+    "@stylexjs/stylex": "0.19.2",
+    "@tanstack/react-start": "1.169.5",
+    "@tanstack/react-router": "1.170.46",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@stylexjs/unplugin": "0.19.2",
+    "unplugin": "2.3.11",
+    "@vitejs/plugin-react": "6.2.1",
+    "vite": "8.3.6",
+    "nitro": "3.0.261103-rc",
+    "typescript": "7.0.2",
+    "@types/node": "26.6.6",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0"
+  },
+  "packageManager": "bun@1.4.4"
+}

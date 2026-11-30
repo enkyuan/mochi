@@ -1,0 +1,37 @@
+{
+  "source": "<button @click=\"open = !open\" @keydown.escape=\"close()\">x</button>\n",
+  "server": {
+    "error": {
+      "line": 1,
+      "code": "attribute_invalid_name",
+      "message": "'@click' is not a valid attribute name\nhttps://svelte.dev/e/attribute_invalid_name"
+    },
+    "warnings": []
+  },
+  "client": {
+    "error": {
+      "line": 1,
+      "code": "attribute_invalid_name",
+      "message": "'@click' is not a valid attribute name\nhttps://svelte.dev/e/attribute_invalid_name"
+    },
+    "warnings": []
+  },
+  "render": null,
+  "css": null,
+  "check": [
+    {
+      "type": "ERROR",
+      "source": "svelte",
+      "line": 1,
+      "code": "attribute_invalid_name",
+      "message": "'@click' is not a valid attribute name\nhttps://svelte.dev/e/attribute_invalid_name"
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 1,
+      "code": 2353,
+      "message": "Object literal may only specify known properties, and '\"@click\"' does not exist in type 'HTMLProps<\"button\", HTMLAttributes<any>>'."
+    }
+  ]
+}

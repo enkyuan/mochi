@@ -1,0 +1,1 @@
+<div><script type="application/ld+json">{"@context":"https://schema.org","name":"a </b> {b}"}</script><script>window.dataLayer = window.dataLayer || []; if (1 < 2) { dataLayer.push({ a: `b` }) }</script></div>

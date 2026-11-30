@@ -1,0 +1,43 @@
+{
+  "components": [
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/links-navigation-menu.tsx",
+      "gaps": [
+        "dropdown content is rendered by script while hovered and is absent from the captured DOM; NavigationMenu.Content bodies cannot be bound",
+        "pointer-intent timing (enter/leave delays) of the original is not recovered; Base UI uses its own delay props"
+      ],
+      "match_id": 0,
+      "name": "LinksNavigationMenu",
+      "name_source": "root class `links`",
+      "primitive": "navigation-menu"
+    }
+  ],
+  "custom_attributes": 0,
+  "custom_elements": [],
+  "group_components": [],
+  "inline_style_attributes_dropped": 0,
+  "page": {
+    "covered_elements": 6,
+    "elements": 6,
+    "elements_dropped": {},
+    "hooks": [],
+    "imports": [
+      "import { LinksNavigationMenu } from '@/components/fx/links-navigation-menu'"
+    ],
+    "placed": [
+      "LinksNavigationMenu"
+    ],
+    "raw_elements": 0,
+    "scripts_omitted": 0,
+    "unplaced": []
+  },
+  "skipped": [],
+  "skipped_groups": [],
+  "state_classes_dropped": [],
+  "svg_subtrees": 0,
+  "ui_primitives": [
+    "navigation-menu"
+  ]
+}

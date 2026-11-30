@@ -1,0 +1,17 @@
+{
+  "source": "<p>foo<span> - bar</span></p>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><p>foo<span>- bar</span></p><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

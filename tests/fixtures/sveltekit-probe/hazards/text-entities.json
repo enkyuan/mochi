@@ -1,0 +1,17 @@
+{
+  "source": "<p>&amp; &lt; &gt; &quot; &apos; &copy; a&nbsp;b &notanentity; AT&T &amp;lt; &#x1F600; &#60;b&#62;</p>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><p>&amp; &lt; > \" ' © a b ¬anentity; AT&amp;T &amp;lt; 😀 &lt;b></p><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

@@ -1,0 +1,380 @@
+{
+  "schema_version": 1,
+  "page": "reconstruction/pages/2-0.json",
+  "summary": {
+    "url": "https://example.test/models/x",
+    "viewport": [
+      200,
+      200
+    ],
+    "controls": 5,
+    "recognized_controls": 2,
+    "native_links": 3,
+    "unrecognized_controls": 0,
+    "by_primitive": {
+      "collapsible": 1,
+      "toggle": 1
+    },
+    "non_button_primitive_controls": 2,
+    "patterns": 2,
+    "js_files_loaded": 1,
+    "js_files_with_parse_errors": [],
+    "js_files_skipped": [
+      [
+        "app.js",
+        "listed as a resource but not present under site/"
+      ]
+    ],
+    "group_components": 1,
+    "near_duplicate_pairs": 0,
+    "near_duplicate_search_truncated": false,
+    "ambiguous_script_links": 0,
+    "repeated_groups": 1,
+    "extractable_groups": 1,
+    "emitted_components": 3,
+    "skipped_patterns": 0
+  },
+  "matches": [
+    {
+      "confidence": 0.75,
+      "evidence": [
+        {
+          "detail": "1 member(s)",
+          "node": 5,
+          "rule": "toggle.pressed: single pressed-state button",
+          "source": "structure",
+          "weight": 0.0
+        },
+        {
+          "detail": "accessible name `Mute` (Some(AriaLabel))",
+          "node": 5,
+          "rule": "toggle.pressed: accessible name",
+          "source": "aria",
+          "weight": 0.30000001192092896
+        }
+      ],
+      "gaps": [],
+      "id": 0,
+      "js": null,
+      "label": null,
+      "parts": [
+        {
+          "key": null,
+          "key_source": null,
+          "node": 6,
+          "part": "",
+          "render_as": null
+        }
+      ],
+      "primitive": "toggle",
+      "props": {
+        "defaultPressed": "false"
+      },
+      "root": 5,
+      "root_ref": {
+        "classes": [
+          "sound"
+        ],
+        "id": 5,
+        "name": null,
+        "role": null,
+        "tag": "div"
+      },
+      "rule": "toggle.pressed",
+      "state": {
+        "default": "false",
+        "mode": "uncontrolled",
+        "observed_from": "aria-pressed in the capture"
+      }
+    },
+    {
+      "confidence": 0.8888888955116272,
+      "evidence": [
+        {
+          "detail": "1 member(s)",
+          "node": 9,
+          "rule": "collapsible.disclosure: one disclosure",
+          "source": "structure",
+          "weight": 0.0
+        },
+        {
+          "detail": "panels resolved via aria-controls",
+          "node": 9,
+          "rule": "collapsible.disclosure: trigger has a panel",
+          "source": "structure",
+          "weight": 0.0
+        },
+        {
+          "detail": "panels referenced through aria-controls/aria-labelledby",
+          "node": 9,
+          "rule": "collapsible.disclosure: panel wired by aria-controls",
+          "source": "aria",
+          "weight": 0.30000001192092896
+        },
+        {
+          "detail": "collapsed panels are inert/hidden in the capture",
+          "node": 9,
+          "rule": "collapsible.disclosure: collapsed panel is inert/hidden",
+          "source": "style",
+          "weight": 0.20000000298023224
+        },
+        {
+          "detail": "accessible name `Plans` (Some(Content))",
+          "node": 9,
+          "rule": "collapsible.disclosure: accessible name",
+          "source": "aria",
+          "weight": 0.20000000298023224
+        },
+        {
+          "detail": "collapsed panels are present in the captured DOM",
+          "node": 9,
+          "rule": "disclosure.keep-mounted",
+          "source": "dom",
+          "weight": 0.0
+        }
+      ],
+      "gaps": [],
+      "id": 1,
+      "js": null,
+      "label": null,
+      "parts": [
+        {
+          "key": null,
+          "key_source": null,
+          "node": 9,
+          "part": "Root",
+          "render_as": null
+        },
+        {
+          "key": null,
+          "key_source": null,
+          "node": 12,
+          "part": "Trigger",
+          "render_as": null
+        },
+        {
+          "key": null,
+          "key_source": null,
+          "node": 14,
+          "part": "Panel",
+          "render_as": null
+        }
+      ],
+      "primitive": "collapsible",
+      "props": {
+        "defaultOpen": "false",
+        "keepMounted": "true"
+      },
+      "root": 9,
+      "root_ref": {
+        "classes": [
+          "plans"
+        ],
+        "id": 9,
+        "name": null,
+        "role": null,
+        "tag": "div"
+      },
+      "rule": "collapsible.disclosure",
+      "state": {
+        "default": null,
+        "mode": "uncontrolled",
+        "observed_from": "aria-expanded in the capture"
+      }
+    }
+  ],
+  "unrecognized": [],
+  "groups": [
+    {
+      "component_name": "PersonCard",
+      "extractable": true,
+      "first_instance": {
+        "classes": [
+          "card"
+        ],
+        "id": 47,
+        "name": "Ana Ana CEO",
+        "role": "link",
+        "tag": "a"
+      },
+      "gaps": [],
+      "instances": [
+        47,
+        54,
+        61
+      ],
+      "name_source": "data-component=\"PersonCard\"",
+      "shape": 133633346715711601,
+      "size": 4,
+      "slots": [
+        {
+          "attr": "href",
+          "kind": "attribute",
+          "name": "href",
+          "name_source": "attribute `href`",
+          "path": [],
+          "ts_type": "string",
+          "values": [
+            "/ana",
+            "/bo",
+            "/cy"
+          ]
+        },
+        {
+          "attr": "alt",
+          "kind": "attribute",
+          "name": "alt",
+          "name_source": "attribute `alt`",
+          "path": [
+            0
+          ],
+          "ts_type": "string",
+          "values": [
+            "Ana",
+            "Bo",
+            "Cy"
+          ]
+        },
+        {
+          "attr": "src",
+          "kind": "attribute",
+          "name": "src",
+          "name_source": "attribute `src`",
+          "path": [
+            0
+          ],
+          "ts_type": "string",
+          "values": [
+            "/ana.png",
+            "/bo.png",
+            "/cy.png"
+          ]
+        },
+        {
+          "attr": null,
+          "kind": "text",
+          "name": "title",
+          "name_source": "text of <h3>",
+          "path": [
+            1,
+            0
+          ],
+          "ts_type": "string",
+          "values": [
+            "Ana",
+            "Bo",
+            "Cy"
+          ]
+        },
+        {
+          "attr": null,
+          "kind": "text",
+          "name": "description",
+          "name_source": "text of <p>",
+          "path": [
+            2,
+            0
+          ],
+          "ts_type": "string",
+          "values": [
+            "CEO",
+            "CTO",
+            "COO"
+          ]
+        }
+      ]
+    }
+  ],
+  "variants": [],
+  "emitted": {
+    "files": {
+      "src/components/models-x/person-card.tsx": "// Generated by `mochi semantic`: 3 identical-structure instances of `data-component=\"PersonCard\"`; props are the positions where their text or attributes differ.\nexport interface PersonCardProps {\n  href: string\n  alt: string\n  src: string\n  title: string\n  description: string\n}\n\nexport function PersonCard({ href, alt, src, title, description }: PersonCardProps) {\n  return (\n    <a className=\"card\" href={href}>\n      <img alt={alt} src={src} />\n      <h3>{title}</h3>\n      <p>{description}</p>\n    </a>\n  )\n}\n",
+      "src/components/models-x/plans-collapsible.tsx": "// Generated by `mochi semantic` from rule `collapsible.disclosure` (confidence 0.89).\n// Evidence and gaps: see the semantic report. Original class names are kept until the styles workstream replaces them.\nimport type { ComponentProps, ReactNode } from 'react'\nimport { CollapsiblePanel, CollapsibleRoot, CollapsibleTrigger } from '@/components/ui/collapsible'\n\ntype Props = Omit<ComponentProps<typeof CollapsibleRoot>, 'children' | 'defaultOpen'> & { children?: ReactNode }\n\nexport function PlansCollapsible({ children, ...props }: Props) {\n  return (\n    <CollapsibleRoot className=\"plans\" defaultOpen={false} {...props}>\n      <h2>Plans overview</h2>\n      <CollapsibleTrigger>\n        Plans\n      </CollapsibleTrigger>\n      <CollapsiblePanel keepMounted>\n        <p>Pro plan</p>\n      </CollapsiblePanel>\n      <p>Footer note</p>\n    </CollapsibleRoot>\n  )\n}\n",
+      "src/components/models-x/sound-toggle.tsx": "// Generated by `mochi semantic` from rule `toggle.pressed` (confidence 0.75).\n// Evidence and gaps: see the semantic report. Original class names are kept until the styles workstream replaces them.\nimport type { ComponentProps } from 'react'\nimport { Toggle } from '@/components/ui/toggle'\n\nexport function SoundToggle(props: ComponentProps<typeof Toggle>) {\n  return (\n    <Toggle aria-label=\"Mute\" defaultPressed={false} {...props}>\n      m\n    </Toggle>\n  )\n}\n",
+      "src/components/ui/collapsible.tsx": "// Generated by `mochi semantic`. The only place `@base-ui/react/collapsible` is imported; parts are typed\n// pass-throughs so compositions style them without touching the primitive.\nimport { Collapsible as Primitive } from '@base-ui/react/collapsible'\n\nexport function CollapsibleRoot(props: Primitive.Root.Props) {\n  return <Primitive.Root {...props} />\n}\n\nexport function CollapsibleTrigger(props: Primitive.Trigger.Props) {\n  return <Primitive.Trigger {...props} />\n}\n\nexport function CollapsiblePanel(props: Primitive.Panel.Props) {\n  return <Primitive.Panel {...props} />\n}\n",
+      "src/components/ui/toggle.tsx": "// Generated by `mochi semantic`. The only place `@base-ui/react/toggle` is imported; parts are typed\n// pass-throughs so compositions style them without touching the primitive.\nimport { Toggle as Primitive } from '@base-ui/react/toggle'\n\nexport function Toggle(props: Primitive.Props) {\n  return <Primitive {...props} />\n}\n",
+      "src/types/custom-elements.d.ts": "// Custom elements rendered by the captured page, declared so TSX accepts them.\nimport type React from 'react'\n\ndeclare module 'react' {\n  namespace JSX {\n    interface IntrinsicElements {\n      'core-tabs': React.DetailedHTMLProps<React.HTMLAttributes<HTMLElement>, HTMLElement>\n    }\n  }\n}\n"
+    },
+    "components": [
+      {
+        "match_id": 0,
+        "primitive": "toggle",
+        "name": "SoundToggle",
+        "name_source": "root class `sound`",
+        "file": "src/components/models-x/sound-toggle.tsx",
+        "data_file": null,
+        "also_matches": [],
+        "gaps": []
+      },
+      {
+        "match_id": 1,
+        "primitive": "collapsible",
+        "name": "PlansCollapsible",
+        "name_source": "root class `plans`",
+        "file": "src/components/models-x/plans-collapsible.tsx",
+        "data_file": null,
+        "also_matches": [],
+        "gaps": []
+      }
+    ],
+    "skipped": [],
+    "group_components": [
+      {
+        "name": "PersonCard",
+        "file": "src/components/models-x/person-card.tsx",
+        "instances": [
+          47,
+          54,
+          61
+        ],
+        "props": [
+          "href",
+          "alt",
+          "src",
+          "title",
+          "description"
+        ],
+        "name_source": "data-component=\"PersonCard\""
+      }
+    ],
+    "skipped_groups": [],
+    "ui_primitives": [
+      "collapsible",
+      "toggle"
+    ],
+    "inline_style_attributes_dropped": 1,
+    "state_classes_dropped": [],
+    "svg_subtrees": 1,
+    "custom_elements": [
+      "core-tabs"
+    ],
+    "custom_attributes": 1,
+    "page": {
+      "jsx": "      <main>\n        <div className=\"sound\">\n          <SoundToggle />\n        </div>\n        <PlansCollapsible />\n        <div\n          className=\"slot\"\n          style={{ left: '246px', top: '68.5px', '--gap': '3px' } as React.CSSProperties}\n         />\n        <div />\n        <h1>\n          <span>1</span>\n          <span>Natural</span>\n          <span>{' '}is</span>\n        </h1>\n        <svg aria-hidden=\"true\" viewBox=\"0 0 24 24\">\n          <path d=\"M4 4h16v16H4z\" strokeWidth=\"2\" />\n        </svg>\n        <core-tabs {...({ 'active-tab': 'one' } as Record<string, string>)}>\n          <span slot=\"tab\">One</span>\n        </core-tabs>\n        <img alt=\"Small\" src=\"/image.png\" srcSet=\"/image.png 1x, /image.png 2x\" />\n        <div className=\"lede\" role=\"paragraph\">\n          <div className=\"block\">x</div>\n        </div>\n      </main>\n      <section>\n        <PersonCard href=\"/ana\" alt=\"Ana\" src=\"/ana.png\" title=\"Ana\" description=\"CEO\" />\n        <PersonCard href=\"/bo\" alt=\"Bo\" src=\"/bo.png\" title=\"Bo\" description=\"CTO\" />\n        <PersonCard href=\"/cy\" alt=\"Cy\" src=\"/cy.png\" title=\"Cy\" description=\"COO\" />\n      </section>\n",
+      "hooks": [],
+      "imports": [
+        "import { PersonCard } from '@/components/models-x/person-card'",
+        "import { PlansCollapsible } from '@/components/models-x/plans-collapsible'",
+        "import { SoundToggle } from '@/components/models-x/sound-toggle'"
+      ],
+      "placed": [
+        "PersonCard",
+        "PlansCollapsible",
+        "SoundToggle"
+      ],
+      "unplaced": [],
+      "elements": 35,
+      "covered_elements": 19,
+      "raw_elements": 16,
+      "scripts_omitted": 0,
+      "elements_dropped": {}
+    }
+  },
+  "limits": [
+    "Evidence is the initial captured state of one page and viewport: states the capture never entered (open menus, other tabs) are known only from the recovered scripts, and only where they were recovered.",
+    "Script facts come from original React/JSX bundles; sites built without JSX call sites (hand-written DOM scripts) yield DOM/ARIA evidence only.",
+    "Links from DOM elements to script sites use shared class tokens, literal props and rendered text; ties are reported as ambiguous and link nothing.",
+    "Confidence is a rule score, not a probability. No emitted output has been compared to the original in a browser; parity belongs to the parity pipeline.",
+    "Original class names are kept on emitted elements until the styles workstream supplies Tailwind classes; state-modifier classes are dropped and listed."
+  ]
+}

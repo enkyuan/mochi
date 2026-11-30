@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fixture pricing</title>
+<meta name="description" content="Every control the pattern rules know, on one synthetic page.">
+<link rel="icon" type="image/png" href="/_astro/reference.png">
+<link rel="stylesheet" href="/styles/site.css">
+<script defer src="/assets/dialog-react.js"></script>
+<script defer src="/assets/nav-hover.js"></script>
+<script defer src="/assets/accordion-index.js"></script>
+</head>
+<body><header><button type="button" class="nav-trigger" aria-label="Open menu"></button></header>
+<nav class="links"><div><button class="nav-link" type="button">Products</button></div><div><button class="nav-link" type="button">Features</button></div><a class="nav-link" href="/pricing">Pricing</a></nav>
+<main>
+<h1>Fixture pricing</h1>
+<div role="group" aria-label="View"><button type="button" aria-pressed="true">Grid</button><button type="button" aria-pressed="false">List</button></div>
+<input type="checkbox" role="switch" aria-checked="false" aria-label="Dark mode">
+<label>Agree <input type="checkbox" name="agree"></label>
+<div role="radiogroup" aria-label="Plan"><div role="radio" aria-checked="true" tabindex="0">Free</div><div role="radio" aria-checked="false" tabindex="-1">Pro</div></div>
+<input type="search" role="combobox" aria-controls="lb" aria-expanded="false" aria-label="Search">
+<ul id="lb" role="listbox" aria-label="Results"><li role="option">One</li></ul>
+<select aria-label="Country"><option>NL</option><option>US</option></select>
+<button aria-haspopup="menu" aria-expanded="false" aria-controls="m1">Actions</button>
+<div role="menu" id="m1" aria-label="Actions"><button role="menuitem">Edit</button><button role="menuitem">Delete</button></div>
+<button aria-describedby="tip">Info</button><div role="tooltip" id="tip">More</div>
+<div role="slider" aria-valuenow="3" tabindex="0" aria-label="Volume"></div>
+<input type="text" aria-label="Name"><textarea aria-label="Bio"></textarea>
+<button type="button">Save</button><a href="/pricing/faq/">Link</a>
+<div class="compare"><button type="button" aria-pressed="false">Compare plans</button></div>
+<div class="plans"><h2>Plans overview</h2><button type="button" aria-expanded="false" aria-controls="pp">Plans</button><div id="pp" inert><p>Pro plan</p></div><p>Footer note</p></div>
+<ul class="faq"><li class="row"><button type="button" class="hd" aria-expanded="true" aria-controls="p0">One</button><section class="pn" id="p0" aria-label="One"><p>a</p></section></li>
+<li class="row"><button type="button" class="hd" aria-expanded="false" aria-controls="p1">Two</button><section class="pn" id="p1" aria-label="Two" inert><p>b</p></section></li>
+<li class="row"><button type="button" class="hd" aria-expanded="false" aria-controls="p2">Three</button><section class="pn" id="p2" aria-label="Three" inert><p>c</p></section></li></ul>
+<div role="menubar" aria-label="Plan actions"><button type="button" role="menuitem">Rename</button><button type="button" role="menuitem">Archive</button></div>
+<button type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="share">Share</button><div id="share" hidden><p>Copy the plan link</p></div>
+<div role="alertdialog" aria-modal="true" aria-label="Discard draft" inert><p>Discard the draft plan?</p><button type="button">Discard</button></div>
+</main>
+<footer><a href="/">Home</a> <a href="/pricing">Pricing</a> <a href="/pricing/faq/">Pricing questions</a></footer>
+<div class="nav-sheet" role="dialog" aria-modal="true" aria-label="Navigation" inert><p>Links</p></div></body>
+</html>

@@ -1,0 +1,22 @@
+---
+import '@/styles/app.css'
+import { PlansCollapsible } from '@/components/collapsible/plans-collapsible'
+import { NavSheet } from '@/components/dialog/nav-sheet'
+import { LatestModelsTabs } from '@/components/tabs/latest-models-tabs'
+import { Plain } from '@/components/probe/plain'
+---
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Island rows</title>
+  </head>
+  <body>
+    <section data-probe="island-load" class="pos"><PlansCollapsible client:load /></section>
+    <section data-probe="island-idle" class="pos"><PlansCollapsible client:idle /></section>
+    <section data-probe="island-none" class="pos"><PlansCollapsible /></section>
+    <section data-probe="island-tabs"><LatestModelsTabs client:load /></section>
+    <section data-probe="island-portal"><NavSheet client:load /></section>
+    <section data-probe="island-children"><Plain client:load label="hydrated"><p class="font-bold">from astro</p></Plain></section>
+    <section data-probe="static-children"><Plain label="static"><p>from astro</p></Plain></section>
+  </body>
+</html>

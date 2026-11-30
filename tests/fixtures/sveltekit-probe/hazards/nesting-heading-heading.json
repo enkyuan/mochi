@@ -1,0 +1,30 @@
+{
+  "source": "<h1>a <h2>b</h2></h1>\n",
+  "server": {
+    "error": {
+      "line": 1,
+      "code": "node_invalid_placement",
+      "message": "`<h2>` cannot be a child of `<h1>`. The browser will 'repair' the HTML (by moving, removing, or inserting elements) which breaks Svelte's assumptions about the structure of your components.\nhttps://svelte.dev/e/node_invalid_placement"
+    },
+    "warnings": []
+  },
+  "client": {
+    "error": {
+      "line": 1,
+      "code": "node_invalid_placement",
+      "message": "`<h2>` cannot be a child of `<h1>`. The browser will 'repair' the HTML (by moving, removing, or inserting elements) which breaks Svelte's assumptions about the structure of your components.\nhttps://svelte.dev/e/node_invalid_placement"
+    },
+    "warnings": []
+  },
+  "render": null,
+  "css": null,
+  "check": [
+    {
+      "type": "ERROR",
+      "source": "svelte",
+      "line": 1,
+      "code": "node_invalid_placement",
+      "message": "`<h2>` cannot be a child of `<h1>`. The browser will 'repair' the HTML (by moving, removing, or inserting elements) which breaks Svelte's assumptions about the structure of your components.\nhttps://svelte.dev/e/node_invalid_placement"
+    }
+  ]
+}

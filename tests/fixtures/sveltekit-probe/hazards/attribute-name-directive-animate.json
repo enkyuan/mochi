@@ -1,0 +1,37 @@
+{
+  "source": "<div animate:flip=\"x\"></div>\n",
+  "server": {
+    "error": {
+      "line": 1,
+      "code": "directive_invalid_value",
+      "message": "Directive value must be a JavaScript expression enclosed in curly braces\nhttps://svelte.dev/e/directive_invalid_value"
+    },
+    "warnings": []
+  },
+  "client": {
+    "error": {
+      "line": 1,
+      "code": "directive_invalid_value",
+      "message": "Directive value must be a JavaScript expression enclosed in curly braces\nhttps://svelte.dev/e/directive_invalid_value"
+    },
+    "warnings": []
+  },
+  "render": null,
+  "css": null,
+  "check": [
+    {
+      "type": "ERROR",
+      "source": "svelte",
+      "line": 1,
+      "code": "directive_invalid_value",
+      "message": "Directive value must be a JavaScript expression enclosed in curly braces\nhttps://svelte.dev/e/directive_invalid_value"
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 1,
+      "code": -1,
+      "message": "Directive value must be a JavaScript expression enclosed in curly braces\nhttps://svelte.dev/e/directive_invalid_value"
+    }
+  ]
+}

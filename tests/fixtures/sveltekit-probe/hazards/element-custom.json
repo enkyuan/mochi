@@ -1,0 +1,37 @@
+{
+  "source": "<my-widget some-prop=\"x\" foo=\"y\" count=\"3\"><span slot=\"title\">t</span></my-widget>\n<button is=\"fancy-button\">x</button>\n",
+  "server": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 2,
+        "code": "attribute_avoid_is",
+        "message": "The \"is\" attribute is not supported cross-browser and should be avoided\nhttps://svelte.dev/e/attribute_avoid_is"
+      }
+    ]
+  },
+  "client": {
+    "error": null,
+    "warnings": [
+      {
+        "line": 2,
+        "code": "attribute_avoid_is",
+        "message": "The \"is\" attribute is not supported cross-browser and should be avoided\nhttps://svelte.dev/e/attribute_avoid_is"
+      }
+    ]
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><my-widget some-prop=\"x\" foo=\"y\" count=\"3\"><span slot=\"title\">t</span></my-widget> <button is=\"fancy-button\">x</button><!--]-->"
+  },
+  "css": null,
+  "check": [
+    {
+      "type": "WARNING",
+      "source": "svelte",
+      "line": 2,
+      "code": "attribute_avoid_is",
+      "message": "The \"is\" attribute is not supported cross-browser and should be avoided\nhttps://svelte.dev/e/attribute_avoid_is"
+    }
+  ]
+}

@@ -17,6 +17,7 @@ pub use jsx::{
     OriginalClasses, P_CLOSERS, StyleBridge, element_props, inline_style_props, is_script_hook,
     paragraph_holds_block, ts_string as ts_string_lit,
 };
+pub use patterns::supported;
 pub use ui::wrapper_name;
 
 #[derive(Debug, Clone, Serialize)]
