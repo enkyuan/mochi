@@ -136,6 +136,8 @@ async (limits) => {
       record = {parent, kind: 'element', tag: node.localName, namespace: node.namespaceURI || '',
         attributes, style, pseudo, control,
         bounds: {x: rect.x+offsetX, y: rect.y+offsetY, width: rect.width, height: rect.height}};
+      // Distance from the scroll start: right-to-left and reversed-flex containers count down from 0.
+      if (node.scrollLeft || node.scrollTop) record.scroll = {left: Math.abs(node.scrollLeft), top: Math.abs(node.scrollTop)};
       const animated={};
       for(const animation of node.getAnimations?.()||[]) {
         if('animationName' in animation || 'transitionProperty' in animation || animation.effect?.target!==node || animation.effect?.pseudoElement) continue;

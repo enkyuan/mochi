@@ -82,6 +82,16 @@ export interface RunOptions {
   fulfill?: (url: URL) => { status: number; contentType: string; body: Buffer | string } | null;
 }
 
+/** Abort every request outside `allowedOrigins` (data: and blob: URLs pass) and add its host to `blocked`; with `fulfill`, allowed origins are served from memory. */
+export async function guardOrigins(page: any, allowedOrigins: string[], blocked: Set<string>, fulfill?: RunOptions['fulfill']) {
+  await page.route('**/*', (route: any) => {
+    const u = new URL(route.request().url());
+    if (fulfill && allowedOrigins.includes(u.origin)) { const f = fulfill(u); return f ? route.fulfill(f) : route.fulfill({ status: 404, body: '' }); }
+    if (u.protocol === 'data:' || u.protocol === 'blob:' || allowedOrigins.includes(u.origin)) return route.continue();
+    blocked.add(u.host); return route.abort();
+  });
+}
+
 const desc = (d: Descriptor) => `${d.tag}${d.role ? '[' + d.role + ']' : ''} "${d.name || d.text}" #${d.nth}`;
 
 export async function launch(pw: any) {
@@ -112,7 +122,7 @@ async function settle(page: any, extraMs = 0): Promise<boolean> {
   return false;
 }
 
-async function scrollTo(page: any, y: number): Promise<number> {
+export async function scrollTo(page: any, y: number): Promise<number> {
   // Wheel events first, so wheel-driven handlers and smooth scrollers see a user-like scroll.
   // Smooth scrollers overshoot or lag by a few pixels, and the two sides need not do so equally,
   // so the position is then forced to the exact target; both sides must end at the same offset.
@@ -156,12 +166,7 @@ export async function runState(browser: any, side: Side, spec: StateSpec, opt: R
     errors.push('console: ' + m.text().slice(0, 200));
   });
   page.on('response', (r: any) => { const u = new URL(r.url()); if (opt.allowedOrigins.includes(u.origin) && r.status() >= 400) errors.push(`http ${r.status()}: ${u.pathname}`); });
-  await page.route('**/*', (route: any) => {
-    const u = new URL(route.request().url());
-    if (opt.fulfill && opt.allowedOrigins.includes(u.origin)) { const f = opt.fulfill(u); return f ? route.fulfill(f) : route.fulfill({ status: 404, body: '' }); }
-    if (u.protocol === 'data:' || u.protocol === 'blob:' || opt.allowedOrigins.includes(u.origin)) return route.continue();
-    blocked.add(u.host); return route.abort();
-  });
+  await guardOrigins(page, opt.allowedOrigins, blocked, opt.fulfill);
   if (opt.forceWebglReadback) {
     await page.addInitScript(() => {
       const orig = HTMLCanvasElement.prototype.getContext;

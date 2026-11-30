@@ -316,3 +316,350 @@ fn surface_pixels_are_required_bound_and_integrity_checked() {
             .is_err()
     );
 }
+
+#[test]
+fn a_capture_without_scroll_offsets_loads_and_recorded_offsets_are_distances() {
+    let root = tempfile::tempdir().unwrap();
+    let mut value = fixture();
+    save(root.path(), &value);
+    let capture = evidence::load(root.path(), Path::new("reconstruction/pages/one.json")).unwrap();
+    assert!(capture.nodes.iter().all(|n| matches!(
+        &n.content,
+        evidence::Content::Text { .. } | evidence::Content::Element { scroll: None, .. }
+    )));
+    value["nodes"][3]["scroll"] = json!({"left": 120.0, "top": 0.0});
+    save(root.path(), &value);
+    let capture = evidence::load(root.path(), Path::new("reconstruction/pages/one.json")).unwrap();
+    assert!(matches!(
+        &capture.nodes[3].content,
+        evidence::Content::Element { scroll: Some(s), .. } if s.left == 120.0 && s.top == 0.0
+    ));
+    // A raw right-to-left `scrollLeft` (negative) is not a distance from the start.
+    value["nodes"][3]["scroll"] = json!({"left": -120.0, "top": 0.0});
+    save(root.path(), &value);
+    assert!(
+        evidence::load(root.path(), Path::new("reconstruction/pages/one.json"))
+            .unwrap_err()
+            .to_string()
+            .contains("scroll offset")
+    );
+}
+
+/// In Chromium, on tests/fixtures/site/scroll/panes/: every pane is scrolled at load and the
+/// capture script records how far each is from its scroll start, where a right-to-left row and a
+/// reversed column report a negative raw `scrollLeft`/`scrollTop`; an unscrolled pane has none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires installed Chrome; run cargo test --test evidence -- --ignored"]
+async fn captured_scroll_offsets_are_distances_from_the_scroll_start() {
+    let site = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/site");
+    let app = axum::Router::new().fallback_service(tower_http::services::ServeDir::new(site));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/scroll/panes/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let scrolls = tokio::task::spawn_blocking(move || {
+        let mut options = headless_chrome::LaunchOptions::default_builder();
+        options.window_size(Some((1440, 900)));
+        if let Some(path) = std::env::var_os("MOCHI_CHROME") {
+            options.path(Some(path.into()));
+        }
+        let browser = headless_chrome::Browser::new(options.build().unwrap()).unwrap();
+        let tab = browser.new_tab().unwrap();
+        tab.navigate_to(&url).unwrap().wait_until_navigated().unwrap();
+        let limits = json!({"bytes": evidence::MAX_BYTES, "nodes": evidence::MAX_NODES, "depth": 256,
+            "styles": 4096, "rules": 20000, "value_bytes": 1048576});
+        let script = format!("({})({limits})", evidence::CAPTURE_SCRIPT);
+        let raw = tab.evaluate(&script, true).unwrap().value.unwrap();
+        let capture: evidence::Capture = serde_json::from_str(raw.as_str().unwrap()).unwrap();
+        capture.validate().unwrap();
+        let scrolls: Vec<_> = capture
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.content {
+                evidence::Content::Element {
+                    attributes, scroll, ..
+                } => Some((
+                    attributes.iter().find(|a| a.name == "id")?.value.clone(),
+                    scroll.as_ref().map(|s| (s.left, s.top)),
+                )),
+                _ => None,
+            })
+            .collect();
+        scrolls
+    })
+    .await
+    .unwrap();
+    server.abort();
+    let expected: Vec<(String, Option<(f64, f64)>)> = vec![
+        ("down".into(), Some((0.0, 50.0))),
+        ("rtl".into(), Some((30.0, 0.0))),
+        ("reverse".into(), Some((0.0, 40.0))),
+        ("rest".into(), None),
+    ];
+    assert_eq!(scrolls, expected);
+}
+
+/// A scrolled-state file for the 200x200 snapshot `reconstruction/pages/one.json` of `root`,
+/// measured for that snapshot and the capture's `manifest.json` (both must exist when `source`
+/// is given): live at the snapshot's origin, replay at a loopback `mochi serve`.
+fn scrolled(root: &Path, source: Option<&str>, truncated: bool) -> Value {
+    let mut state = json!({"version": 3, "viewport": "200x200", "scroll_height": 900, "elements": 4,
+        "changed": [["1", "em", "", {"opacity": ["0", "1"]}]], "shown": ["1"]});
+    if let Some(kind) = source {
+        let digest = |path: &str| fingerprint(&std::fs::read(root.join(path)).unwrap());
+        let page: Value = serde_json::from_slice(
+            &std::fs::read(root.join("reconstruction/pages/one.json")).unwrap(),
+        )
+        .unwrap();
+        let live = url::Url::parse(page["url"].as_str().unwrap())
+            .unwrap()
+            .origin()
+            .ascii_serialization();
+        state["source"] = json!({"kind": kind, "origin": if kind == "replay" { "http://127.0.0.1:47000".into() } else { live },
+            "captureManifestSha256": digest("manifest.json"), "snapshotSha256": digest("reconstruction/pages/one.json"),
+            "collectedAt": "2026-11-29T00:00:00.000Z", "gapSeconds": 4});
+        state["completeness"] = json!({"reachedScrollY": if truncated { 300 } else { 700 }, "scrollHeight": 900,
+            "steps": 18, "truncated": truncated});
+        state["trace"] = json!({"wheel": 80, "entries": [{"path": "1", "first": 160, "kind": "once",
+            "flips": [[160, "down", true]], "classes": [["in", "+", 160, "down"]], "attributes": [],
+            "inline": {}, "writers": ["transition:opacity"], "owner": ["1", "class"]},
+            {"path": "0", "first": null, "kind": "animated", "flips": [[0, "load", true]], "classes": [],
+            "attributes": [], "inline": {}, "writers": ["waapi"], "owner": null}]});
+    }
+    state
+}
+
+/// The clone manifest of a capture whose only page has the snapshot `one.json`.
+fn clone_manifest(root: &Path, extra: &str) {
+    std::fs::write(
+        root.join("manifest.json"),
+        format!(r#"{{"pages":[{{"source_evidence":["reconstruction/pages/one.json"]}}]{extra}}}"#),
+    )
+    .unwrap();
+}
+
+#[test]
+fn check_evidence_validates_scrolled_states_against_their_snapshots() {
+    let root = tempfile::tempdir().unwrap();
+    save(root.path(), &fixture());
+    clone_manifest(root.path(), "");
+    let live = root.path().join("reconstruction/scrolled");
+    let replay = live.join("replay");
+    std::fs::create_dir_all(&replay).unwrap();
+    let write = |dir: &Path, name: &str, value: &Value| {
+        std::fs::write(dir.join(name), serde_json::to_vec(value).unwrap()).unwrap()
+    };
+    let error = |root: &Path| evidence::inspect(root).unwrap_err().to_string();
+    let state = |kind: Option<&str>| scrolled(root.path(), kind, false);
+    // A file written before the collector recorded its source loads as source "unknown".
+    write(&live, "one.json", &state(None));
+    let report = evidence::inspect(root.path()).unwrap();
+    assert_eq!(report.scrolled.len(), 1);
+    assert_eq!(report.scrolled[0].source, evidence::ScrolledOrigin::Unknown);
+    assert_eq!(report.scrolled[0].trace_entries, None);
+    write(&live, "one.json", &state(Some("live")));
+    write(&replay, "one.json", &state(Some("replay")));
+    let report = evidence::inspect(root.path()).unwrap();
+    let sources: Vec<_> = report
+        .scrolled
+        .iter()
+        .map(|s| (s.file.as_str(), s.source))
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            (
+                "reconstruction/scrolled/one.json",
+                evidence::ScrolledOrigin::Live
+            ),
+            (
+                "reconstruction/scrolled/replay/one.json",
+                evidence::ScrolledOrigin::Replay
+            )
+        ]
+    );
+    assert_eq!(report.scrolled[0].trace_entries, Some(2));
+    // Each refused file, alone in the live place, with the reason check-evidence gives.
+    let refused = |value: &Value, reason: &str| {
+        write(&live, "one.json", value);
+        let message = error(root.path());
+        assert!(message.contains(reason), "{reason}: {message}");
+    };
+    std::fs::remove_file(replay.join("one.json")).unwrap();
+    refused(
+        &scrolled(root.path(), Some("live"), true),
+        "truncated scroll",
+    );
+    refused(&state(Some("replay")), "stored as live");
+    let edit = |change: &dyn Fn(&mut Value), reason: &str| {
+        let mut value = state(Some("live"));
+        change(&mut value);
+        refused(&value, reason);
+    };
+    edit(&|v| v["version"] = json!(2), "format version 2");
+    edit(&|v| v["viewport"] = json!("1440x900"), "viewport disagrees");
+    edit(
+        &|v| v["elements"] = json!(evidence::MAX_NODES + 1),
+        "element limit",
+    );
+    edit(&|v| v["elements"] = json!(1), "element limit");
+    // More changed or shown entries than elements, with the trace within the bound.
+    for list in ["changed", "shown"] {
+        edit(
+            &|v| {
+                v.as_object_mut().unwrap().remove("trace");
+                let first = v[list][0].clone();
+                v[list] = json!([first.clone(), first]);
+                v["elements"] = json!(1);
+            },
+            "element limit",
+        );
+    }
+    edit(
+        &|v| {
+            v.as_object_mut().unwrap().remove("completeness");
+        },
+        "without completeness",
+    );
+    // Provenance: another capture manifest (a recapture since), another snapshot, none named
+    // (a URL-mode run), a live file measured elsewhere, a replay one that is not loopback.
+    edit(
+        &|v| v["source"]["captureManifestSha256"] = json!("00"),
+        "another capture manifest",
+    );
+    edit(
+        &|v| v["source"]["snapshotSha256"] = json!("00"),
+        "another snapshot",
+    );
+    edit(
+        &|v| {
+            v["source"]["captureManifestSha256"] = Value::Null;
+            v["source"]["snapshotSha256"] = Value::Null;
+        },
+        "does not name the capture manifest",
+    );
+    edit(
+        &|v| v["source"]["origin"] = json!("https://elsewhere.example"),
+        "not at its snapshot's origin",
+    );
+    // Completeness must reach the bottom it records, of the file's own scroll height.
+    edit(
+        &|v| v["completeness"]["reachedScrollY"] = json!(600),
+        "misses its bottom",
+    );
+    edit(
+        &|v| v["completeness"]["scrollHeight"] = json!(1),
+        "misses its bottom",
+    );
+    edit(
+        &|v| v["completeness"]["steps"] = json!(0),
+        "misses its bottom",
+    );
+    // A negative scrollY is not a position, even on a page short enough for it to look complete.
+    edit(
+        &|v| {
+            v["scroll_height"] = json!(100);
+            v["completeness"]["scrollHeight"] = json!(100);
+            v["completeness"]["reachedScrollY"] = json!(-50);
+        },
+        "misses its bottom",
+    );
+    write(&live, "one.json", &state(Some("live")));
+    for origin in ["http://example.test", "https://127.0.0.1:47000"] {
+        let mut far = state(Some("replay"));
+        far["source"]["origin"] = json!(origin);
+        write(&replay, "one.json", &far);
+        assert!(error(root.path()).contains("not at a loopback"), "{origin}");
+    }
+    // Only replay output may sit in the replay place: not live, nor a file of unknown source.
+    for kind in [Some("live"), None] {
+        write(&replay, "one.json", &state(kind));
+        assert!(error(root.path()).contains("stored as replay"), "{kind:?}");
+    }
+    std::fs::remove_file(replay.join("one.json")).unwrap();
+    write(&live, "two.json", &state(Some("live")));
+    assert!(error(root.path()).contains("has no snapshot"));
+    std::fs::remove_file(live.join("two.json")).unwrap();
+    let mut big = state(Some("live"));
+    big["pad"] = json!("x".repeat(evidence::MAX_SCROLLED_BYTES as usize));
+    write(&live, "one.json", &big);
+    assert!(format!("{:#}", evidence::inspect(root.path()).unwrap_err()).contains("byte limit"));
+    // A recapture rewrites manifest.json: the file measured for the old one is refused.
+    write(&live, "one.json", &state(Some("live")));
+    evidence::inspect(root.path()).unwrap();
+    clone_manifest(root.path(), r#","recaptured":true"#);
+    assert!(error(root.path()).contains("another capture manifest"));
+}
+
+#[test]
+fn style_translation_reads_the_live_scrolled_state_before_the_replay_one() {
+    use mochi::semantic::tokens::capture::Corpus;
+    let root = tempfile::tempdir().unwrap();
+    let pages = root.path().join("reconstruction/pages");
+    let live = root.path().join("reconstruction/scrolled");
+    let replay = live.join("replay");
+    std::fs::create_dir_all(&pages).unwrap();
+    std::fs::create_dir_all(&replay).unwrap();
+    clone_manifest(root.path(), "");
+    let node = |parent: Value, tag: &str| json!({"parent": parent, "kind": "element", "tag": tag, "style": 0});
+    let page = json!({"url": "https://example.test/", "viewport": {"width": 200, "height": 200},
+        "color_scheme": "light", "nodes": [node(Value::Null, "html"), node(json!(0), "body"), node(json!(1), "em")],
+        "styles": {"strings": [], "maps": [[]]}, "stylesheets": []});
+    std::fs::write(pages.join("one.json"), page.to_string()).unwrap();
+    let state = |kind: &str, end: &str| {
+        let mut s = scrolled(root.path(), Some(kind), false);
+        s["changed"] = json!([["0", "em", "", {"opacity": ["0", end]}]]);
+        s["shown"] = json!(["0"]);
+        s
+    };
+    let end = |corpus: &Corpus| {
+        let s = &corpus.snapshots[0];
+        (s.scrolled[&2][0].2.clone(), s.scrolled_source.unwrap())
+    };
+    let write =
+        |path: std::path::PathBuf, value: &Value| std::fs::write(path, value.to_string()).unwrap();
+    let refused = |reason: &str| {
+        let message = format!("{:#}", Corpus::load(root.path()).unwrap_err());
+        assert!(message.contains(reason), "{reason}: {message}");
+    };
+    write(replay.join("one.json"), &state("replay", "0.5"));
+    assert_eq!(
+        end(&Corpus::load(root.path()).unwrap()),
+        ("0.5".into(), evidence::ScrolledOrigin::Replay)
+    );
+    write(live.join("one.json"), &state("live", "1"));
+    assert_eq!(
+        end(&Corpus::load(root.path()).unwrap()),
+        ("1".into(), evidence::ScrolledOrigin::Live)
+    );
+    let mut old = state("live", "1");
+    for field in ["source", "completeness", "trace"] {
+        old.as_object_mut().unwrap().remove(field);
+    }
+    write(live.join("one.json"), &old);
+    assert_eq!(
+        end(&Corpus::load(root.path()).unwrap()),
+        ("1".into(), evidence::ScrolledOrigin::Unknown)
+    );
+    // The reader refuses what check-evidence refuses (`ScrolledState::read`): a truncated
+    // scroll, replay output in the live place, a file measured for another capture.
+    let mut cut = state("live", "1");
+    cut["completeness"]["truncated"] = json!(true);
+    write(live.join("one.json"), &cut);
+    refused("did not reach the end");
+    write(live.join("one.json"), &state("replay", "1"));
+    refused("stored as live");
+    // A file of an older format is named by its version, not by the first field it lacks.
+    write(
+        live.join("one.json"),
+        &json!({"version": 2, "elements": 1, "changed": []}),
+    );
+    refused("format version 2");
+    // The element bounds are check-evidence's: the reader matches what it can and counts the rest.
+    let mut over = state("live", "1");
+    over["elements"] = json!(0);
+    write(live.join("one.json"), &over);
+    Corpus::load(root.path()).unwrap();
+    write(live.join("one.json"), &state("live", "1"));
+    clone_manifest(root.path(), r#","recaptured":true"#);
+    refused("another capture manifest");
+}
