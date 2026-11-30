@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scroll fixture, scrolled panes</title>
+<style>
+  body { margin: 0; font: 16px/1.4 sans-serif; }
+  .pane { width: 200px; height: 100px; overflow: auto; margin: 8px; }
+  .wide { width: 600px; height: 40px; }
+  .tall { height: 400px; }
+  .reverse { display: flex; flex-direction: column-reverse; }
+  .reverse > .tall { flex-shrink: 0; }
+</style>
+</head>
+<body>
+<!-- Each pane is scrolled at load by the script below: the capture records how far each one is
+     from its scroll start (top, start of a right-to-left row, end of a reversed column). -->
+<div class="pane" id="down"><div class="tall">Scrolled down 50px</div></div>
+<div class="pane" dir="rtl" id="rtl"><div class="wide">Right to left, scrolled 30px from its start</div></div>
+<div class="pane reverse" id="reverse"><div class="tall">Reversed column, scrolled 40px from its start</div></div>
+<div class="pane" id="rest"><div class="tall">Not scrolled</div></div>
+<script>
+  document.getElementById('down').scrollTop = 50;
+  document.getElementById('rtl').scrollLeft = -30;
+  document.getElementById('reverse').scrollTop = -40;
+</script>
+</body>
+</html>

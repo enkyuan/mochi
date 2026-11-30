@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fixture motion</title>
+<meta name="description" content="Each motion and drawing technique the behaviour survey counts, once.">
+<link rel="stylesheet" href="/styles/site.css">
+<style>
+.card { opacity: 0.2; transition: opacity 300ms ease-out; }
+.dial { width: 48px; height: 48px; border: 2px solid var(--line); animation: fixture-pulse 2s ease-in-out infinite; }
+.progress { height: 4px; background: var(--ink); transform-origin: 0 50%; animation: fixture-grow linear both; animation-timeline: scroll(root); }
+@keyframes fixture-pulse { from { transform: scale(1); } to { transform: scale(1.1); } }
+@keyframes fixture-grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+</style>
+<script defer src="/motion/motion.js"></script>
+</head>
+<body>
+<header><div class="progress"></div><a href="/decoy/">Decoys</a></header>
+<main>
+<h1>Fixture motion</h1>
+<p>Written for the test suite: one reveal, one frame loop, two canvases and one custom element.</p>
+<div class="card"><h2>First card</h2></div>
+<div class="card"><h2>Second card</h2></div>
+<div class="dial"></div>
+<canvas class="plane" width="160" height="90"></canvas>
+<canvas class="sketch" width="160" height="90"></canvas>
+<fixture-badge></fixture-badge>
+</main>
+</body>
+</html>

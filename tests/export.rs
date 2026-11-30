@@ -116,6 +116,35 @@ fn emits_real_jsx_props_shared_layouts_literal_routes_and_reproducible_lockfile(
     );
     assert_eq!(output, files(&cli));
 }
+/// `--framework` parses every shared `Framework` value, so only the export guard keeps the
+/// TanStack writer from running under another framework's name on an exportable source.
+#[test]
+fn cli_export_refuses_every_framework_without_a_writer_before_writing() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("capture");
+    std::fs::create_dir(&source).unwrap();
+    source_fixture::fixture(&source, 2, 1);
+    project::build(&source).unwrap();
+    for framework in ["next", "astro", "sveltekit"] {
+        let out = root.path().join(framework);
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_mochi"))
+            .arg("export")
+            .arg(&source)
+            .args(["--compatibility", "--no-recover-client"])
+            .args(["--framework", framework, "-o"])
+            .arg(&out)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "--framework {framework} exported");
+        assert!(
+            stderr.contains("writes only tanstack-start")
+                && stderr.contains(&format!("--framework {framework} ")),
+            "{stderr}"
+        );
+        assert!(!out.exists(), "--framework {framework} wrote {out:?}");
+    }
+}
 #[test]
 fn physical_route_case_collisions_refuse_before_publication() {
     let temp = tempfile::tempdir().unwrap();

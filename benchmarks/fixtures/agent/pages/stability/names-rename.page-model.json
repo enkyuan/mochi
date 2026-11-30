@@ -1,0 +1,364 @@
+{
+  "schema": "mochi.page-model/1",
+  "url": "https://shop.example.test/",
+  "title": "Fixture shop",
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "nodes": [
+    {
+      "kind": "element",
+      "id": 0,
+      "parent": null,
+      "tag": "html",
+      "attrs": {
+        "lang": "en"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": null,
+      "role_source": null,
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 1,
+      "parent": 0,
+      "tag": "body",
+      "attrs": {
+        "class": "page"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": null,
+      "role_source": null,
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 2,
+      "parent": 1,
+      "tag": "main",
+      "attrs": {
+        "data-fixture": "main"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "main",
+      "role_source": "implicit",
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 3,
+      "parent": 2,
+      "tag": "h2",
+      "attrs": {
+        "data-fixture": "story-title"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "heading",
+      "role_source": "implicit",
+      "name": "Field journal",
+      "name_source": "content"
+    },
+    {
+      "kind": "element",
+      "id": 4,
+      "parent": 3,
+      "tag": "a",
+      "attrs": {
+        "data-fixture": "story-link",
+        "href": "/stories/field-notes"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "link",
+      "role_source": "implicit",
+      "name": "Field journal",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 5,
+      "parent": 4,
+      "text": "Field journal"
+    },
+    {
+      "kind": "element",
+      "id": 6,
+      "parent": 2,
+      "tag": "a",
+      "attrs": {
+        "data-fixture": "card-link",
+        "href": "/stories/winter-market"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "link",
+      "role_source": "implicit",
+      "name": "Spring market",
+      "name_source": "content"
+    },
+    {
+      "kind": "element",
+      "id": 7,
+      "parent": 6,
+      "tag": "h3",
+      "attrs": {
+        "data-fixture": "card-title"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "heading",
+      "role_source": "implicit",
+      "name": "Spring market",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 8,
+      "parent": 7,
+      "text": "Spring market"
+    },
+    {
+      "kind": "element",
+      "id": 9,
+      "parent": 2,
+      "tag": "div",
+      "attrs": {
+        "class": "toolbar"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": null,
+      "role_source": null,
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 10,
+      "parent": 9,
+      "tag": "button",
+      "attrs": {
+        "data-fixture": "close",
+        "type": "button"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "button",
+      "role_source": "implicit",
+      "name": "Close",
+      "name_source": "content"
+    },
+    {
+      "kind": "element",
+      "id": 11,
+      "parent": 10,
+      "tag": "img",
+      "attrs": {
+        "alt": "Close",
+        "data-fixture": "close-icon",
+        "src": "/i/close.svg"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "img",
+      "role_source": "implicit",
+      "name": "Close",
+      "name_source": "native_label"
+    },
+    {
+      "kind": "element",
+      "id": 12,
+      "parent": 9,
+      "tag": "button",
+      "attrs": {
+        "data-fixture": "menu",
+        "type": "button"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "button",
+      "role_source": "implicit",
+      "name": "Menu",
+      "name_source": "content"
+    },
+    {
+      "kind": "element",
+      "id": 13,
+      "parent": 12,
+      "tag": "img",
+      "attrs": {
+        "alt": "Menu",
+        "data-fixture": "menu-icon",
+        "src": "/i/menu.svg"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "img",
+      "role_source": "implicit",
+      "name": "Menu",
+      "name_source": "native_label"
+    },
+    {
+      "kind": "element",
+      "id": 14,
+      "parent": 2,
+      "tag": "ul",
+      "attrs": {
+        "data-fixture": "list"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "list",
+      "role_source": "implicit",
+      "name": null,
+      "name_source": null
+    },
+    {
+      "kind": "element",
+      "id": 15,
+      "parent": 14,
+      "tag": "li",
+      "attrs": {
+        "data-fixture": "li-aprons"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "listitem",
+      "role_source": "implicit",
+      "name": "Aprons",
+      "name_source": "content"
+    },
+    {
+      "kind": "element",
+      "id": 16,
+      "parent": 15,
+      "tag": "a",
+      "attrs": {
+        "data-fixture": "aprons",
+        "href": "/c/aprons"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "link",
+      "role_source": "implicit",
+      "name": "Aprons",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 17,
+      "parent": 16,
+      "text": "Aprons"
+    },
+    {
+      "kind": "element",
+      "id": 18,
+      "parent": 14,
+      "tag": "li",
+      "attrs": {
+        "data-fixture": "li-trays"
+      },
+      "style": {},
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 200.0,
+        "height": 20.0
+      },
+      "role": "listitem",
+      "role_source": "implicit",
+      "name": "Trays",
+      "name_source": "content"
+    },
+    {
+      "kind": "text",
+      "id": 19,
+      "parent": 18,
+      "text": "Trays"
+    }
+  ]
+}

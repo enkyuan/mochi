@@ -1,0 +1,15 @@
+{
+  "pages": [
+    {
+      "evidence": "reconstruction/pages/0-0.json",
+      "file": "pages/0-0.json",
+      "page": 0,
+      "url": "https://example.test/plans",
+      "viewport": {
+        "height": 200,
+        "width": 200
+      }
+    }
+  ],
+  "schema": "mochi.page-model/1"
+}

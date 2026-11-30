@@ -1,5 +1,6 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "framework": "tanstack-start",
   "capture": "<capture>",
   "viewport_policy": "widest captured viewport per route",
   "routes": [
@@ -243,7 +244,14 @@
       "patterns_not_placed": [],
       "repeated_groups": 0,
       "repeated_groups_extracted": 0,
-      "near_duplicate_pairs": 0
+      "near_duplicate_pairs": 0,
+      "surfaces": [],
+      "libraries": [],
+      "script_motion": {},
+      "techniques": {},
+      "custom_elements_defined": {},
+      "css_animated_elements": 0,
+      "css_transition_elements": 0
     },
     {
       "route": "/models",
@@ -312,7 +320,14 @@
       "patterns_not_placed": [],
       "repeated_groups": 1,
       "repeated_groups_extracted": 0,
-      "near_duplicate_pairs": 0
+      "near_duplicate_pairs": 0,
+      "surfaces": [],
+      "libraries": [],
+      "script_motion": {},
+      "techniques": {},
+      "custom_elements_defined": {},
+      "css_animated_elements": 0,
+      "css_transition_elements": 0
     },
     {
       "route": "/models/x",
@@ -370,7 +385,14 @@
       "patterns_not_placed": [],
       "repeated_groups": 1,
       "repeated_groups_extracted": 1,
-      "near_duplicate_pairs": 0
+      "near_duplicate_pairs": 0,
+      "surfaces": [],
+      "libraries": [],
+      "script_motion": {},
+      "techniques": {},
+      "custom_elements_defined": {},
+      "css_animated_elements": 0,
+      "css_transition_elements": 0
     }
   ],
   "assets": {
@@ -453,6 +475,8 @@
     "bun run check",
     "bun run build"
   ],
+  "start": "bun run start",
+  "rendered_html": ".output/server/_ssr/ssr.mjs",
   "gaps": [
     "/: 4 link target(s) are same-origin paths that were not captured and answer 404 in this project: /a, /b, /c, /pricing",
     "/models: 8 recognized pattern(s) have no composition emitter and render as plain markup (see the per-route report)",

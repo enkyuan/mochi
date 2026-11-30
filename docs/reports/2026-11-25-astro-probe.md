@@ -335,7 +335,7 @@ Hydration, one sample, files answered from disk: `client:load` 315 ms and `clien
 
 - The fixture is at `tests/fixtures/astro-probe/` (the increment's owned path), not
   `tests/fixtures/astro/scaffold/`, and the row table is this note and `expected.json`,
-  not a section of `docs/SEMANTIC.md`, which this increment does not own.
+  not a section of `docs/semantic-conversion.md`, which this increment does not own.
 - Built HTML is read with Bun's HTML tokenizer (`HTMLRewriter`) inside the probe script,
   not with `Doc::from_html`. Nothing in the crate reads the template yet, so a Rust reader
   would have been a new test binary for a script that already has to run Bun.
