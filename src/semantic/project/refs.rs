@@ -69,14 +69,15 @@ fn candidates(value: &str) -> Vec<String> {
     out
 }
 
-fn served(files: &BTreeMap<String, Vec<u8>>, url: &str) -> bool {
+fn served(files: &BTreeMap<String, Vec<u8>>, static_dir: &str, url: &str) -> bool {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let decoded = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
-    files.contains_key(&format!("public{decoded}"))
+    files.contains_key(&format!("{static_dir}{decoded}"))
 }
 
-/// Root-relative asset references in `.tsx` sources and `.css` files that are not under `public/`.
-pub fn dangling(files: &BTreeMap<String, Vec<u8>>) -> Vec<Dangling> {
+/// Root-relative asset references in `.tsx` sources and `.css` files that are not under the
+/// framework's static directory (`public` in TanStack Start), which serves them at the root.
+pub fn dangling(files: &BTreeMap<String, Vec<u8>>, static_dir: &str) -> Vec<Dangling> {
     let mut out = BTreeSet::new();
     for (path, bytes) in files {
         if !path.starts_with("src/") {
@@ -97,7 +98,7 @@ pub fn dangling(files: &BTreeMap<String, Vec<u8>>) -> Vec<Dangling> {
             continue;
         };
         for url in urls {
-            if !served(files, &url) {
+            if !served(files, static_dir, &url) {
                 out.insert(Dangling {
                     file: path.clone(),
                     url,
@@ -132,8 +133,10 @@ mod tests {
                 ".a{background:url(/f/gone.woff2)} .b{background:url(/a/x.png)}",
             ),
         ]);
-        let got: Vec<(String, String)> =
-            dangling(&f).into_iter().map(|d| (d.file, d.url)).collect();
+        let got: Vec<(String, String)> = dangling(&f, "public")
+            .into_iter()
+            .map(|d| (d.file, d.url))
+            .collect();
         assert_eq!(
             got,
             [

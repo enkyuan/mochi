@@ -1129,6 +1129,7 @@ fn assembling_natural_gives_a_complete_project_without_a_recovered_bundle() {
     let project = mochi::semantic::project::assemble(
         root,
         &mochi::semantic::project::Options {
+            framework: mochi::semantic::project::Framework::TanstackStart,
             viewport: Some("1440x900"),
             routes: None,
             tokens: false,
@@ -1578,6 +1579,7 @@ fn assembling_garden_and_microsoft_keeps_child_routes_apart_and_runs_nothing_fro
         let project = mochi::semantic::project::assemble(
             &root,
             &mochi::semantic::project::Options {
+                framework: mochi::semantic::project::Framework::TanstackStart,
                 viewport: None,
                 routes: None,
                 tokens: false,
@@ -2006,10 +2008,11 @@ fn golden_capture(root: &Path) {
 
 /// The assembled project of [`golden_capture`], with captured class names and no tokens run.
 fn golden_project() -> Files {
-    use mochi::semantic::project::{Options, StyleSource, assemble};
+    use mochi::semantic::project::{Framework, Options, StyleSource, assemble};
     let dir = tempfile::tempdir().unwrap();
     golden_capture(dir.path());
     let options = Options {
+        framework: Framework::TanstackStart,
         viewport: None,
         routes: None,
         tokens: false,
@@ -2034,6 +2037,59 @@ fn golden_assembled_project_of_the_fixture_capture() {
     let files = golden_project();
     assert!(files == golden_project(), "two assemblies differ");
     golden("assemble", &files);
+}
+
+/// SHA-256 of `project.report.json` and `.md` in tests/golden/tanstack/assemble at 4cdbd12, the
+/// last schema-1 report, before it named its framework, start command and rendered HTML.
+const PROJECT_REPORT_V1: [(&str, &str); 2] = [
+    (
+        ".mochi/semantic/project.report.json",
+        "a5deb4aba4521f33b740c96edfa5c941a59a734c8a146ef0bd9c2defc1586c11",
+    ),
+    (
+        ".mochi/semantic/project.report.md",
+        "dd9dcc52c712dc9397fc80efc8852fec36a14a39debb7188e85dc39bd5e7686f",
+    ),
+];
+
+/// The framework parameter changed nothing in the project but its report: take out the three
+/// new keys and the version bump and the schema-1 bytes come back.
+#[test]
+fn golden_project_report_is_schema_1_plus_the_framework_keys() {
+    use sha2::{Digest, Sha256};
+    let files = golden_project();
+    let text = |path: &str| String::from_utf8(files[path].clone()).unwrap();
+    let json = text(PROJECT_REPORT_V1[0].0);
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(report["schema_version"], 2);
+    assert_eq!(report["framework"], "tanstack-start");
+    assert_eq!(report["start"], "bun run start");
+    assert_eq!(report["rendered_html"], ".output/server/_ssr/ssr.mjs");
+    // In the pretty output a top-level key is a line indented by exactly two spaces.
+    let added = |line: &str| {
+        ["framework", "start", "rendered_html"]
+            .iter()
+            .any(|key| line.starts_with(&format!("  \"{key}\": ")))
+    };
+    let v1_json: String = json
+        .split_inclusive('\n')
+        .filter(|line| !added(line))
+        .map(|line| match line {
+            "  \"schema_version\": 2,\n" => "  \"schema_version\": 1,\n",
+            other => other,
+        })
+        .collect();
+    let v1_md: String = text(PROJECT_REPORT_V1[1].0)
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("- framework: "))
+        .collect();
+    for ((path, want), got) in PROJECT_REPORT_V1.iter().zip([v1_json, v1_md]) {
+        assert_eq!(
+            format!("{:x}", Sha256::digest(got.as_bytes())),
+            *want,
+            "{path} without the framework keys is not the schema-1 report:\n{got}"
+        );
+    }
 }
 
 #[test]
