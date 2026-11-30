@@ -1,0 +1,75 @@
+{
+  "components": [
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/sound-toggle.tsx",
+      "gaps": [],
+      "match_id": 0,
+      "name": "SoundToggle",
+      "name_source": "root class `sound`",
+      "primitive": "toggle"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/plans-collapsible.tsx",
+      "gaps": [],
+      "match_id": 1,
+      "name": "PlansCollapsible",
+      "name_source": "root class `plans`",
+      "primitive": "collapsible"
+    }
+  ],
+  "custom_attributes": 1,
+  "custom_elements": [
+    "core-tabs"
+  ],
+  "group_components": [
+    {
+      "file": "src/components/fx/person-card.tsx",
+      "instances": [
+        47,
+        54,
+        61
+      ],
+      "name": "PersonCard",
+      "name_source": "data-component=\"PersonCard\"",
+      "props": [
+        "href",
+        "alt",
+        "src",
+        "title",
+        "description"
+      ]
+    }
+  ],
+  "inline_style_attributes_dropped": 1,
+  "page": {
+    "covered_elements": 19,
+    "elements": 35,
+    "elements_dropped": {},
+    "hooks": [],
+    "imports": [
+      "import { PersonCard } from '@/components/fx/person-card'",
+      "import { PlansCollapsible } from '@/components/fx/plans-collapsible'",
+      "import { SoundToggle } from '@/components/fx/sound-toggle'"
+    ],
+    "placed": [
+      "PersonCard",
+      "PlansCollapsible",
+      "SoundToggle"
+    ],
+    "raw_elements": 16,
+    "scripts_omitted": 0,
+    "unplaced": []
+  },
+  "skipped": [],
+  "skipped_groups": [],
+  "state_classes_dropped": [],
+  "svg_subtrees": 1,
+  "ui_primitives": [
+    "collapsible",
+    "toggle"
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "assets": [
+    {
+      "bytes": 6,
+      "public_path": "/brand.svg",
+      "referenced_by": [
+        "route:/"
+      ],
+      "sha256": "d4dc56669143034f31aa309635d4113d9ad76a02b1739da22c965ed2049be9e6",
+      "source": "site/brand.svg",
+      "url": "https://example.test/brand.svg"
+    },
+    {
+      "bytes": 25,
+      "public_path": "/image.png",
+      "referenced_by": [
+        "route:/models/x"
+      ],
+      "sha256": "6278f7aeecd99b3ed61794b51de0741a196329f9d8aff18ad506c3d9ade5db87",
+      "source": "site/image.png",
+      "url": "https://example.test/image.png"
+    }
+  ],
+  "note": "Each file under public/ was copied byte for byte from the capture's mirrored site/ directory.",
+  "schema_version": 1,
+  "skipped": [
+    {
+      "reason": "not present in the capture's mirror",
+      "referenced_by": "route:/models/x",
+      "url": "https://example.test/ana.png"
+    },
+    {
+      "reason": "not present in the capture's mirror",
+      "referenced_by": "route:/models/x",
+      "url": "https://example.test/bo.png"
+    },
+    {
+      "reason": "not present in the capture's mirror",
+      "referenced_by": "route:/models/x",
+      "url": "https://example.test/cy.png"
+    },
+    {
+      "reason": "referenced by an emitted file but no file is present under public/",
+      "referenced_by": "src/pages/models-x.tsx",
+      "url": "/ana.png"
+    },
+    {
+      "reason": "referenced by an emitted file but no file is present under public/",
+      "referenced_by": "src/pages/models-x.tsx",
+      "url": "/bo.png"
+    },
+    {
+      "reason": "referenced by an emitted file but no file is present under public/",
+      "referenced_by": "src/pages/models-x.tsx",
+      "url": "/cy.png"
+    }
+  ]
+}

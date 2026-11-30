@@ -1,0 +1,14 @@
+{
+  "src/semantic/emit/jsx.rs": 8,
+  "src/semantic/emit/mod.rs": 1,
+  "src/semantic/emit/patterns.rs": 33,
+  "src/semantic/emit/ui.rs": 1,
+  "src/semantic/patterns/bind.rs": 1,
+  "src/semantic/patterns/mod.rs": 21,
+  "src/semantic/project/mod.rs": 1,
+  "src/semantic/project/refs.rs": 1,
+  "src/semantic/project/routes.rs": 8,
+  "src/semantic/project/template.rs": 7,
+  "src/semantic/tokens/styles/run.rs": 1,
+  "src/semantic/tokens/styles/tailwind.rs": 2
+}

@@ -1,0 +1,43 @@
+{
+  "components": [
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/faq-accordion.tsx",
+      "gaps": [
+        "the original never closes the open item by activating it again; Base UI Accordion allows it, so onValueChange must ignore an empty value (app code)",
+        "the original has no heading around its triggers: Accordion.Header is omitted; runtime behavior of Accordion.Trigger without a Header is not exercised here"
+      ],
+      "match_id": 0,
+      "name": "FaqAccordion",
+      "name_source": "root class `faq`",
+      "primitive": "accordion"
+    }
+  ],
+  "custom_attributes": 0,
+  "custom_elements": [],
+  "group_components": [],
+  "inline_style_attributes_dropped": 0,
+  "page": {
+    "covered_elements": 13,
+    "elements": 13,
+    "elements_dropped": {},
+    "hooks": [],
+    "imports": [
+      "import { FaqAccordion } from '@/components/fx/faq-accordion'"
+    ],
+    "placed": [
+      "FaqAccordion"
+    ],
+    "raw_elements": 0,
+    "scripts_omitted": 0,
+    "unplaced": []
+  },
+  "skipped": [],
+  "skipped_groups": [],
+  "state_classes_dropped": [],
+  "svg_subtrees": 0,
+  "ui_primitives": [
+    "accordion"
+  ]
+}
