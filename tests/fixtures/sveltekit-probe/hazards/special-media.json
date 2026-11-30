@@ -1,0 +1,17 @@
+{
+  "source": "<video muted autoplay loop playsinline controls preload=\"none\" poster=\"/p.jpg\" src=\"/v.mp4\"></video>\n<audio muted src=\"/a.mp3\"></audio>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><video muted=\"\" autoplay=\"\" loop=\"\" playsinline=\"\" controls=\"\" preload=\"none\" poster=\"/p.jpg\" src=\"/v.mp4\"></video> <audio muted=\"\" src=\"/a.mp3\"></audio><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

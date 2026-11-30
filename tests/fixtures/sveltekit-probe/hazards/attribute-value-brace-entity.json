@@ -1,0 +1,17 @@
+{
+  "source": "<div data-state=\"&#123;&quot;open&quot;:true&#125;\" data-tpl=\"&lbrace;name&rbrace;\"></div>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><div data-state=\"{&quot;open&quot;:true}\" data-tpl=\"{name}\"></div><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

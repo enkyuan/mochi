@@ -1,0 +1,37 @@
+{
+  "source": "<div data-state='{\"open\":true,\"items\":[1,2]}'></div>\n",
+  "server": {
+    "error": {
+      "line": 1,
+      "code": "expected_token",
+      "message": "Expected token }\nhttps://svelte.dev/e/expected_token"
+    },
+    "warnings": []
+  },
+  "client": {
+    "error": {
+      "line": 1,
+      "code": "expected_token",
+      "message": "Expected token }\nhttps://svelte.dev/e/expected_token"
+    },
+    "warnings": []
+  },
+  "render": null,
+  "css": null,
+  "check": [
+    {
+      "type": "ERROR",
+      "source": "svelte",
+      "line": 1,
+      "code": "expected_token",
+      "message": "Expected token }\nhttps://svelte.dev/e/expected_token"
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 1,
+      "code": -1,
+      "message": "Expected token }\nhttps://svelte.dev/e/expected_token"
+    }
+  ]
+}

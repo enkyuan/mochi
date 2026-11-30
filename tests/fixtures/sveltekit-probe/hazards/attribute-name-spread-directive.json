@@ -1,0 +1,32 @@
+{
+  "source": "<div {...{ 'on:click': 'save()' }}>a</div>\n<div {...{ onclick: 'alert(1)' }}>b</div>\n<div {...{ 'bind:value': 'name' }}>c</div>\n<div {...{ 'class:active': 'true' }}>d</div>\n<div {...{ 'style:color': 'red' }}>e</div>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><div>a</div> <div>b</div> <div bind:value=\"name\">c</div> <div class:active=\"true\">d</div> <div style:color=\"red\">e</div><!--]-->"
+  },
+  "css": null,
+  "check": [
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 1,
+      "code": 2345,
+      "message": "Argument of type '{ 'on:click': string; }' is not assignable to parameter of type 'HTMLProps<\"div\", HTMLAttributes<any>>'.\n  Type '{ 'on:click': string; }' is not assignable to type 'Omit<HTMLAttributes<HTMLDivElement>, never>'.\n    Types of property ''on:click'' are incompatible.\n      Type 'string' is not assignable to type 'MouseEventHandler<HTMLDivElement>'."
+    },
+    {
+      "type": "ERROR",
+      "source": "js",
+      "line": 2,
+      "code": 2345,
+      "message": "Argument of type '{ onclick: string; }' is not assignable to parameter of type 'HTMLProps<\"div\", HTMLAttributes<any>>'.\n  Type '{ onclick: string; }' is not assignable to type 'Omit<HTMLAttributes<HTMLDivElement>, never>'.\n    Types of property 'onclick' are incompatible.\n      Type 'string' is not assignable to type 'MouseEventHandler<HTMLDivElement>'."
+    }
+  ]
+}

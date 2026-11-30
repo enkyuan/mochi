@@ -1,0 +1,17 @@
+{
+  "source": "<p>total { 1 + 1 } items</p>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><p>total 2 items</p><!--]-->"
+  },
+  "css": null,
+  "check": []
+}

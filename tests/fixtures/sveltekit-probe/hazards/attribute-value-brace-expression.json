@@ -1,0 +1,17 @@
+{
+  "source": "<div title=\"Use {1 + 1} here\" data-tpl=\"${2 * 3}\"></div>\n",
+  "server": {
+    "error": null,
+    "warnings": []
+  },
+  "client": {
+    "error": null,
+    "warnings": []
+  },
+  "render": {
+    "head": "",
+    "body": "<!--[--><div title=\"Use 2 here\" data-tpl=\"$6\"></div><!--]-->"
+  },
+  "css": null,
+  "check": []
+}
