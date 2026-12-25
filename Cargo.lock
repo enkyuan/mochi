@@ -1513,6 +1513,7 @@ dependencies = [
  "headless_chrome",
  "html-escape",
  "http-body-util",
+ "httpdate",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",

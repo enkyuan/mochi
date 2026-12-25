@@ -205,3 +205,117 @@ async fn rendered_dom_templates_and_cached_assets_work_across_clones() {
     .unwrap();
     server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires installed Chrome; run cargo test --test browser -- --ignored"]
+async fn a_refusal_is_waited_out_or_reported_and_never_captured_as_the_page() {
+    use axum::{Router, http::StatusCode, response::IntoResponse, routing::get};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SHOP: AtomicUsize = AtomicUsize::new(0);
+    static CHECKED: AtomicUsize = AtomicUsize::new(0);
+    static LATER: AtomicUsize = AtomicUsize::new(0);
+    let html =
+        |body: &str| axum::response::Html(format!("<!doctype html><title>Shop</title>{body}"));
+    let app = Router::new()
+        .route(
+            "/",
+            get(move || async move {
+                html("<h1>Home</h1><a href=/shop>1</a><a href=/checked>2</a><a href=/limited>3</a><a href=/later>4</a>")
+            }),
+        )
+        .route(
+            "/shop",
+            get(move || async move {
+                // The visit is answered, the load at the first captured size is refused.
+                if SHOP.fetch_add(1, Ordering::SeqCst) == 1 {
+                    let headers = [("retry-after", "1"), ("content-type", "text/html")];
+                    return (StatusCode::TOO_MANY_REQUESTS, headers, "<h1>Slow down</h1>")
+                        .into_response();
+                }
+                html("<h1>The shop</h1>").into_response()
+            }),
+        )
+        .route(
+            "/checked",
+            get(move || async move {
+                // The check starts when the first captured size is already saved.
+                if CHECKED.fetch_add(1, Ordering::SeqCst) < 2 {
+                    return html("<h1>Checked</h1>").into_response();
+                }
+                let headers = [("cf-mitigated", "challenge"), ("content-type", "text/html")];
+                (StatusCode::FORBIDDEN, headers, "<h1>Just a moment...</h1>").into_response()
+            }),
+        )
+        .route(
+            "/limited",
+            get(|| async { (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "86400")], "no") }),
+        )
+        .route(
+            "/later",
+            get(move || async move {
+                LATER.fetch_add(1, Ordering::SeqCst);
+                html("<h1>Later</h1>")
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    tokio::task::spawn_blocking(move || {
+        let out = tempfile::tempdir().unwrap();
+        let path = out.path().join("clone");
+        let report = crawl::clone_with_evidence(
+            &format!("http://{addr}"),
+            &path,
+            &crawl::Options {
+                max_pages: 9,
+                extract: false,
+                keep_trackers: false,
+                ignore_robots: false,
+            },
+            &crawl::PipelineOptions::default(),
+            &mochi::evidence::CaptureOptions {
+                viewports: vec!["375x812".parse().unwrap(), "1440x900".parse().unwrap()],
+            },
+        )
+        .unwrap();
+        assert_eq!(report.saved_pages, 2, "{:?}", report.failures);
+        for snapshot in ["00001-375x812", "00001-1440x900"] {
+            let file = path.join(format!("reconstruction/pages/page-{snapshot}.json"));
+            let text = std::fs::read_to_string(file).unwrap();
+            assert!(text.contains("The shop") && !text.contains("Slow down"));
+        }
+        for kind in ["pages", "screens"] {
+            let files = std::fs::read_dir(path.join("reconstruction").join(kind)).unwrap();
+            assert_eq!(
+                files.count(),
+                4,
+                "{kind}: nothing of a page that was given up"
+            );
+        }
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path.join("manifest.json")).unwrap()).unwrap();
+        let reasons: Vec<String> = manifest["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                let page = s["url"].as_str().unwrap().rsplit('/').next().unwrap();
+                format!("{page}: {}", s["reason"].as_str().unwrap())
+            })
+            .collect();
+        assert_eq!(reasons.len(), 3, "{reasons:?}");
+        assert!(
+            reasons[0].starts_with("checked: ") && reasons[0].contains("bot check (Cloudflare)")
+        );
+        assert!(reasons[1].starts_with("limited: ") && reasons[1].contains("asks to wait 86400s"));
+        assert!(reasons[2].starts_with("later: not tried: "), "{reasons:?}");
+        assert_eq!(
+            LATER.load(Ordering::SeqCst),
+            0,
+            "a site that refuses is left alone"
+        );
+    })
+    .await
+    .unwrap();
+    server.abort();
+}

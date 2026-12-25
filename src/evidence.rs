@@ -816,6 +816,7 @@ pub fn capture_page(
         include_whitespace: None,
     })?;
     tab.call_method(CSS::Enable(None))?;
+    let mut written = Vec::new();
     let result = (|| -> Result<Vec<String>> {
         let mut paths = Vec::new();
         for viewport in &options.viewports {
@@ -829,8 +830,15 @@ pub fn capture_page(
             crate::crawl::navigate_dom(tab, &url::Url::parse("about:blank")?)
                 .context("reset document before viewport change")?;
             tab.call_method(metrics).context("set capture viewport")?;
-            crate::crawl::navigate_dom(tab, &url::Url::parse(&page_url)?)
+            // Every size is a visit of its own, and a site can start to refuse between two.
+            let status = crate::crawl::visit(tab, &url::Url::parse(&page_url)?)
                 .context("load document at capture viewport")?;
+            ensure!(
+                status < 400,
+                "HTTP {status} at {}x{}",
+                viewport.width,
+                viewport.height
+            );
             tab.evaluate("new Promise(resolve=>setTimeout(resolve,800))", true)
                 .context("settle new viewport document")?;
             tab.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>setTimeout(resolve,400))))", true).context("settle capture viewport")?;
@@ -909,6 +917,7 @@ pub fn capture_page(
                     sha256: fingerprint(&png),
                 });
                 write_new(root, Path::new(&image), &png)?;
+                written.push(image);
             }
             capture.validate()?;
             ensure!(
@@ -953,8 +962,10 @@ pub fn capture_page(
                 "source evidence byte limit exceeded"
             );
             write_new(root, Path::new(&image), &png)?;
+            written.push(image);
             let path = format!("reconstruction/pages/{name}.json");
             write_new(root, Path::new(&path), &bytes)?;
+            written.push(path.clone());
             paths.push(path);
         }
         let record = PageManifest {
@@ -970,7 +981,13 @@ pub fn capture_page(
     tab.call_method(CSS::Disable(None))?;
     let restored = tab.call_method(Emulation::ClearDeviceMetricsOverride(None));
     match result {
-        Err(error) => Err(error),
+        Err(error) => {
+            // Half a page is no evidence, and without a manifest it would fail the whole clone.
+            for path in written {
+                std::fs::remove_file(root.join(path))?;
+            }
+            Err(error)
+        }
         Ok(paths) => {
             restored?;
             Ok(paths)

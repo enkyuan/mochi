@@ -14,6 +14,10 @@ Additional unpublished changes:
 - `mochi semantic --assemble` rebuilds both states of a control: accordion and disclosure panels,
   tab panels, pressed toggles, dialogs and `<details>` show their content when operated, also where
   only its position ties the content to its buttons. Translating a page is 4 to 10 times faster.
+- `mochi clone` slows down when a site answers HTTP 429 and stops asking one that keeps refusing.
+  An error or bot-check page can no longer be saved as one size of a page that was real before.
+- A fallback font that is not installed (`src: local("Arial")` only) no longer marks a capture
+  incomplete, and neither does a picture the site itself answers 404 for. Both are listed as notes.
 - Reconstruction benchmark suite with separate measurement categories, missing-case
   denominators, exact pixel differences, repeatability checks, and source/build hashes.
 - Calibrated regression fixtures, including one-pixel, typography, asset, SVG,

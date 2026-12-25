@@ -186,3 +186,61 @@ fn native_module_imports_resolve_against_the_importing_file_without_regex_guesse
     }
     assert!(!refs.iter().any(|url| url.path().contains("not-a-module")));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_site_that_asks_for_fewer_requests_gets_them_and_every_file_arrives() {
+    use axum::{http::StatusCode, response::IntoResponse};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    // Three pictures, then nothing for a second.
+    #[derive(Default)]
+    struct Limit {
+        served: usize,
+        refused: usize,
+        until: Option<Instant>,
+    }
+    let limit = Arc::new(Mutex::new(Limit::default()));
+    let shared = Arc::clone(&limit);
+    let page: String = (0..8)
+        .map(|i| format!("<img src='/img/{i}.png'>"))
+        .collect();
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async { ([("content-type", "text/html")], page) }),
+        )
+        .route(
+            "/img/{name}",
+            get(move || async move {
+                let mut limit = shared.lock().unwrap();
+                if limit.until.is_some_and(|until| Instant::now() < until) {
+                    limit.refused += 1;
+                    return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "1")]).into_response();
+                }
+                limit.served += 1;
+                if limit.served == 3 {
+                    limit.until = Some(Instant::now() + Duration::from_millis(900));
+                }
+                "png".into_response()
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    tokio::task::spawn_blocking(move || {
+        let root = tempfile::tempdir().unwrap();
+        let client = reqwest::blocking::Client::new();
+        let report = mochi::mirror::mirror(&client, &[base], BTreeSet::new(), root.path()).unwrap();
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        for i in 0..8 {
+            assert!(root.path().join(format!("img/{i}.png")).is_file(), "{i}");
+        }
+        let limit = limit.lock().unwrap();
+        assert_eq!(limit.served, 8);
+        // Only requests that were on their way: one per worker at most.
+        assert!((1..=4).contains(&limit.refused), "{}", limit.refused);
+    })
+    .await
+    .unwrap();
+    server.abort();
+}

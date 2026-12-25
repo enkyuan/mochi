@@ -35,6 +35,11 @@ manifest for failed resources. `--extract` adds text, metadata and screenshots; 
 defaults to 200. Trackers and robots rules can be overridden with `--keep-trackers` and
 `--ignore-robots`. Set `MOCHI_CHROME` if browser discovery fails.
 
+When a site answers HTTP 429, mochi waits as long as the site asks (two minutes at most), then goes
+on more slowly. A site that keeps refusing is left alone, and the pages that were not tried are
+listed under `skipped` in the manifest. So is a page that answers with a bot check: mochi does not
+try to pass one. Robots rules may set a `Crawl-delay` between pages; 30 seconds is the most it waits.
+
 The crates.io package is `mochi-web`; the executable and Rust library are named `mochi`.
 
 ## Output

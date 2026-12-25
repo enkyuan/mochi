@@ -1,4 +1,8 @@
-use crate::{analysis, edit, evidence, mirror, trackers};
+use crate::{
+    analysis, edit, evidence, mirror,
+    pace::{self, Seen},
+    trackers,
+};
 use anyhow::{Context, Result, ensure};
 use headless_chrome::{Browser, LaunchOptions};
 use regex::Regex;
@@ -14,23 +18,42 @@ use url::Url;
 
 // Library wait_until_navigated waits for networkAlmostIdle; long-polling pages
 // need only their own document's DOMContentLoaded event before extraction.
-pub(crate) fn navigate_dom(tab: &headless_chrome::Tab, url: &Url) -> Result<()> {
-    use headless_chrome::protocol::cdp::{Page, types::Event};
+// Returns what the server answered for the document, if it was asked.
+pub(crate) fn navigate_dom(tab: &headless_chrome::Tab, url: &Url) -> Result<Option<Seen>> {
+    use headless_chrome::protocol::cdp::{Network, Page, types::Event};
+    tab.call_method(Network::Enable {
+        max_total_buffer_size: None,
+        max_resource_buffer_size: None,
+        max_post_data_size: None,
+        report_direct_socket_traffic: None,
+        enable_durable_messages: None,
+    })?;
     let frame = tab
         .call_method(Page::GetFrameTree(None))?
         .frame_tree
         .frame
         .id;
     let (sender, receiver) = std::sync::mpsc::sync_channel(32);
-    let listener = tab.add_event_listener(Arc::new(move |event: &Event| {
-        if let Event::PageLifecycleEvent(event) = event
-            && event.params.frame_id == frame
-            && event.params.name == "DOMContentLoaded"
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    let received = Arc::clone(&answers);
+    let listener = tab.add_event_listener(Arc::new(move |event: &Event| match event {
+        Event::PageLifecycleEvent(event)
+            if event.params.frame_id == frame && event.params.name == "DOMContentLoaded" =>
         {
             let _ = sender.try_send(event.params.loader_id.clone());
         }
+        Event::NetworkResponseReceived(event)
+            if event.params.Type == Network::ResourceType::Document
+                && event.params.frame_id.as_ref() == Some(&frame) =>
+        {
+            if let Ok(mut answers) = received.lock() {
+                let seen = Seen::visit(&event.params.response);
+                answers.push((event.params.loader_id.clone(), seen));
+            }
+        }
+        _ => {}
     }))?;
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<Option<Seen>> {
         let navigation = tab.call_method(Page::Navigate {
             url: url.to_string(),
             referrer: None,
@@ -47,21 +70,39 @@ pub(crate) fn navigate_dom(tab: &headless_chrome::Tab, url: &Url) -> Result<()> 
             navigation.is_download != Some(true),
             "navigation returned a download"
         );
-        if let Some(loader) = navigation.loader_id {
-            let deadline = std::time::Instant::now() + Duration::from_secs(45);
-            loop {
-                let loaded = receiver
-                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                    .context("document readiness deadline exceeded")?;
-                if loaded == loader {
-                    break;
-                }
+        let Some(loader) = navigation.loader_id else {
+            return Ok(None);
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(45);
+        loop {
+            let loaded = receiver
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .context("document readiness deadline exceeded")?;
+            if loaded == loader {
+                break;
             }
         }
-        Ok(())
+        let answers = answers
+            .lock()
+            .map_err(|_| anyhow::anyhow!("document response lock"))?;
+        let own = answers.iter().rev().find(|(id, _)| *id == loader);
+        Ok(own.map(|(_, seen)| seen.clone()))
     })();
     tab.remove_event_listener(&listener)?;
     result
+}
+
+/// Load a page at the pace its site asks for and return the HTTP status, 0 when unknown. An answer
+/// that asks to come back later or checks for a bot is not the page; neither is ever captured.
+pub(crate) fn visit(tab: &headless_chrome::Tab, url: &Url) -> Result<u16> {
+    for _ in 0..pace::TRIES {
+        let sent = pace::shared().turn(url)?;
+        let seen = navigate_dom(tab, url)?.unwrap_or_default();
+        if !pace::shared().refused(url, sent, &seen)? {
+            return Ok(seen.status);
+        }
+    }
+    pace::shared().gave_up(url)
 }
 
 fn needs_webgl(url: &Url) -> Result<bool> {
@@ -75,7 +116,7 @@ fn needs_webgl(url: &Url) -> Result<bool> {
     let browser = Browser::new(launch.build().map_err(|e| anyhow::anyhow!(e))?)?;
     let tab = browser.new_tab()?;
     tab.call_method(headless_chrome::protocol::cdp::Page::AddScriptToEvaluateOnNewDocument{source:"(()=>{const get=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(kind,options){if(/^webgl2?$|^experimental-webgl$/.test(kind))window.__mochiUsesWebgl=true;return get.call(this,kind,options)}})()".into(),world_name:None,include_command_line_api:None,run_immediately:None})?;
-    navigate_dom(&tab, url)?;
+    visit(&tab, url)?;
     tab.evaluate("new Promise(resolve=>setTimeout(resolve,1500))", true)?;
     Ok(tab.evaluate("window.__mochiUsesWebgl===true", false)?.value == Some(json!(true)))
 }
@@ -240,7 +281,7 @@ fn clone_internal(
         }))
         .build()?;
     let robots_url = base.join("/robots.txt")?;
-    let robots = match client.get(robots_url).send() {
+    let robots = match pace::shared().send(&robots_url, || client.get(robots_url.clone())) {
         Ok(r) if r.status().is_success() => {
             let mut bytes = Vec::new();
             std::io::Read::read_to_end(&mut std::io::Read::take(r, mirror::MAX_BODY), &mut bytes)?;
@@ -345,6 +386,15 @@ fn clone_internal(
     let mut metadata = Vec::new();
     let mut skipped = Vec::new();
     let mut capture_number = 0;
+    let delay = if options.ignore_robots {
+        Duration::ZERO
+    } else {
+        pace::crawl_delay(&robots)
+    };
+    let mut last_page = None;
+    // Why the site is left alone, once it keeps refusing: the pages it was not asked for are listed.
+    let mut stopped: Option<String> = None;
+    let mut untried = 0;
     while let Some(u) = queue.pop_front() {
         if pages.len() >= options.max_pages {
             break;
@@ -359,13 +409,26 @@ fn clone_internal(
             skipped.push(json!({"url":u,"reason":"robots.txt"}));
             continue;
         }
+        if let Some(why) = &stopped {
+            skipped.push(json!({"url":u,"reason":format!("not tried: {why}")}));
+            untried += 1;
+            if pages.len() + untried >= options.max_pages {
+                break;
+            }
+            continue;
+        }
+        if let Some(last) = last_page {
+            std::thread::sleep(delay.saturating_sub(std::time::Instant::elapsed(&last)));
+        }
+        last_page = Some(std::time::Instant::now());
         println!("  [{}] {u}", pages.len() + 1);
         let evidence_number = capture_number;
         capture_number += 1;
         let result = (|| -> Result<()> {
             let mut stable = false;
             for _ in 0..2 {
-                navigate_dom(&tab, &u).context("navigate source document")?;
+                let status = visit(&tab, &u).context("navigate source document")?;
+                ensure!(status < 400, "HTTP {status}");
                 for _ in 0..10 {
                     std::thread::sleep(Duration::from_millis(300));
                     if tab
@@ -495,8 +558,14 @@ fn clone_internal(
             Ok(())
         })();
         if let Err(err) = result {
-            skipped.push(json!({"url":u,"reason":format!("{err:#}")}))
+            skipped.push(json!({"url":u,"reason":format!("{err:#}")}));
+            stopped = pace::shared().closed(&u);
         }
+    }
+    if let Some(why) = stopped {
+        println!("Stopped: {why}; {untried} pages were not tried (see manifest.json)");
+        // Refused as pages; the files of the pages that did load are asked for once more.
+        pace::shared().reopen(&base);
     }
     tab.deregister_response_handling_all()?;
     drop(tab);

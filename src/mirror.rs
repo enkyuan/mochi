@@ -1,6 +1,6 @@
 use crate::{
     cache::{AssetCache, AssetResponse},
-    util,
+    pace, util,
 };
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
@@ -141,11 +141,16 @@ pub fn output_path(root: &Path, u: &Url, page: bool) -> Result<PathBuf> {
     Ok(p)
 }
 pub fn fetch(client: &Client, u: &Url, rsc: bool) -> Result<(Vec<u8>, String)> {
-    let mut request = client.get(u.clone());
-    if rsc {
-        request = request.header("RSC", "1")
-    }
-    let response = request.send()?.error_for_status()?;
+    let response = pace::shared()
+        .send(u, || {
+            let request = client.get(u.clone());
+            if rsc {
+                request.header("RSC", "1")
+            } else {
+                request
+            }
+        })?
+        .error_for_status()?;
     ensure!(
         response.status().is_success(),
         "unexpected HTTP status {}",
