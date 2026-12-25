@@ -1000,6 +1000,10 @@ fn switch(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
     let jsx = cx.jsx();
     let root = parts(m, "Root")[0].node;
     let mut attrs = part_attrs(&jsx, root, &[]);
+    if cx.doc.node(root).tag == "button" {
+        attrs.push("nativeButton".into());
+    }
+    attrs.extend(keep_tag(cx.doc, root, "span"));
     attrs.push(format!(
         "defaultChecked={{{}}}",
         m.props
@@ -1008,17 +1012,27 @@ fn switch(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
             .unwrap_or_else(|| "false".into())
     ));
     attrs.push("{...props}".into());
-    let thumb = element(&w(Primitive::Switch, "Thumb"), &[], None, 3);
+    let thumb = parts(m, "Thumb").first().map(|p| p.node);
+    let content = match thumb {
+        Some(thumb) => {
+            let mut attrs = part_attrs(&jsx, thumb, &[]);
+            attrs.extend(keep_tag(cx.doc, thumb, "span"));
+            let inside = jsx.children(thumb, 4);
+            element(&w(Primitive::Switch, "Thumb"), &attrs, Some(&inside), 3)
+        }
+        None => jsx.children(root, 3),
+    };
+    let names = ["Root", "Thumb"];
     let source = format!(
         "import type {{ ComponentProps }} from 'react'\n{imp}\nexport function {name}(props: ComponentProps<typeof SwitchRoot>) {{\n  return (\n{root}  )\n}}\n",
         imp = import_line(
             Primitive::Switch,
-            &["SwitchRoot", "SwitchThumb"]
+            &names[..if thumb.is_some() { 2 } else { 1 }]
                 .iter()
-                .map(|s| s.to_string())
+                .map(|part| w(Primitive::Switch, part))
                 .collect()
         ),
-        root = element("SwitchRoot", &attrs, Some(&thumb), 2),
+        root = element("SwitchRoot", &attrs, Some(&content), 2),
     );
     Ok(Comp {
         source,
@@ -2105,6 +2119,15 @@ pub fn emit(a: &PageAnalysis, opts: &EmitOptions<'_>) -> Emitted {
                 match_id: m.id,
                 primitive: m.primitive,
                 reason: "popup-links navigation: the structure around the triggers is not preserved by the emitter yet".into(),
+            });
+            continue;
+        }
+        // The browser draws and operates it; the primitive's element would have no look at all.
+        if m.primitive == Primitive::Switch && doc.node(m.root).tag == "input" {
+            out.skipped.push(Skipped {
+                match_id: m.id,
+                primitive: m.primitive,
+                reason: "a native checkbox works without a component and stays one".into(),
             });
             continue;
         }

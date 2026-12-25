@@ -3125,7 +3125,7 @@ type RoleRow = (
     Option<&'static str>,
     Option<&'static str>,
 );
-const CONTROLS_ROLES: [RoleRow; 30] = [
+const CONTROLS_ROLES: [RoleRow; 31] = [
     ("main", "main", "implicit", None, None),
     ("div", "group", "explicit", Some("View"), Some("aria_label")),
     (
@@ -3254,6 +3254,13 @@ const CONTROLS_ROLES: [RoleRow; 30] = [
         Some("content"),
     ),
     ("a", "link", "implicit", Some("Link"), Some("content")),
+    (
+        "button",
+        "switch",
+        "explicit",
+        Some("Notify me"),
+        Some("aria_label"),
+    ),
     ("form", "form", "implicit", None, None),
     (
         "input",

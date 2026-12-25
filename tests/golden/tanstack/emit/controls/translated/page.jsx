@@ -1,6 +1,12 @@
       <main className="tw-main">
         <ViewToggleGroup />
-        <DarkModeSwitch />
+        <input
+          className="tw-input"
+          aria-checked="false"
+          aria-label="Dark mode"
+          role="switch"
+          type="checkbox"
+         />
         {' '}
         <label className="tw-label">
           Agree{' '}
@@ -52,4 +58,6 @@
         {' '}
         <button className="tw-button" type="button">Save</button>
         <a className="tw-a" href="/x">Link</a>
+        {' '}
+        <NotifySwitch />
       </main>

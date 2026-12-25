@@ -951,12 +951,18 @@ fn checkable(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
     let doc = cx.doc;
     let n = doc.node(cand.root);
     m.parts.push(part("Root", cand.root));
-    if m.primitive == Primitive::Switch {
-        m.parts.push(part("Thumb", cand.root));
-        if let Some(p) = m.parts.last_mut() {
-            p.render_as = Some("(not in DOM)".into());
+    if m.primitive == Primitive::Switch && n.tag != "input" {
+        let blank = |id: &NodeId| {
+            let text = doc.node(*id).text.as_deref();
+            text.is_some_and(|t| t.trim().is_empty())
+        };
+        let content: Vec<NodeId> = n.children.iter().copied().filter(|c| !blank(c)).collect();
+        match content[..] {
+            [knob] if doc.node(knob).is_element() => m.parts.push(part("Thumb", knob)),
+            _ => m
+                .gaps
+                .push("no single element is the knob: Switch.Thumb is not bound".into()),
         }
-        m.gaps.push("Switch.Thumb is a styling element absent from the captured DOM; emitted as part of the composition".into());
     }
     let checked = n.aria_bool("aria-checked").or(Some(n.has_attr("checked")));
     if let Some(c) = checked {
@@ -967,7 +973,8 @@ fn checkable(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
         };
     }
     if n.tag == "input" {
-        m.gaps.push("native <input> is replaced by the primitive's own hidden input; name/value/form attributes carry over".into());
+        m.gaps
+            .push("a native <input> stays as it is: the browser draws and operates it".into());
     }
     if n.name.is_none() {
         m.gaps

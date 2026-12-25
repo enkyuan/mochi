@@ -3,14 +3,11 @@
     {
       "also_matches": [],
       "data_file": null,
-      "file": "src/components/fx/dark-mode-switch.tsx",
-      "gaps": [
-        "Switch.Thumb is a styling element absent from the captured DOM; emitted as part of the composition",
-        "native <input> is replaced by the primitive's own hidden input; name/value/form attributes carry over"
-      ],
-      "match_id": 3,
-      "name": "DarkModeSwitch",
-      "name_source": "accessible name `Dark mode`",
+      "file": "src/components/fx/notify-switch.tsx",
+      "gaps": [],
+      "match_id": 4,
+      "name": "NotifySwitch",
+      "name_source": "root class `notify`",
       "primitive": "switch"
     },
     {
@@ -21,7 +18,7 @@
         "ToggleGroup keeps the original aria-pressed semantics; when the buttons switch which content is visible, Tabs would be the more accurate role, but the DOM does not say so",
         "the state used by the original to switch the visible content is not part of this component; bind it through value/onValueChange"
       ],
-      "match_id": 7,
+      "match_id": 8,
       "name": "ViewToggleGroup",
       "name_source": "accessible name `View`",
       "primitive": "toggle-group"
@@ -32,23 +29,28 @@
   "group_components": [],
   "inline_style_attributes_dropped": 0,
   "page": {
-    "covered_elements": 4,
-    "elements": 27,
+    "covered_elements": 5,
+    "elements": 29,
     "elements_dropped": {},
     "hooks": [],
     "imports": [
-      "import { DarkModeSwitch } from '@/components/fx/dark-mode-switch'",
+      "import { NotifySwitch } from '@/components/fx/notify-switch'",
       "import { ViewToggleGroup } from '@/components/fx/view-toggle-group'"
     ],
     "placed": [
-      "DarkModeSwitch",
+      "NotifySwitch",
       "ViewToggleGroup"
     ],
-    "raw_elements": 23,
+    "raw_elements": 24,
     "scripts_omitted": 0,
     "unplaced": []
   },
   "skipped": [
+    {
+      "match_id": 3,
+      "primitive": "switch",
+      "reason": "a native checkbox works without a component and stays one"
+    },
     {
       "match_id": 0,
       "primitive": "combobox",
@@ -65,23 +67,18 @@
       "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
     },
     {
-      "match_id": 4,
+      "match_id": 5,
       "primitive": "checkbox",
       "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
     },
     {
-      "match_id": 5,
+      "match_id": 6,
       "primitive": "radio-group",
       "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
     },
     {
-      "match_id": 6,
+      "match_id": 7,
       "primitive": "tooltip",
-      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
-    },
-    {
-      "match_id": 8,
-      "primitive": "field",
       "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
     },
     {
@@ -91,6 +88,11 @@
     },
     {
       "match_id": 10,
+      "primitive": "field",
+      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
+    },
+    {
+      "match_id": 11,
       "primitive": "button",
       "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
     }

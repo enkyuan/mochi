@@ -1,6 +1,11 @@
       <main>
         <ViewToggleGroup />
-        <DarkModeSwitch />
+        <input
+          aria-checked="false"
+          aria-label="Dark mode"
+          role="switch"
+          type="checkbox"
+         />
         {' '}
         <label>
           Agree{' '}
@@ -38,4 +43,6 @@
         {' '}
         <button type="button">Save</button>
         <a href="/x">Link</a>
+        {' '}
+        <NotifySwitch />
       </main>

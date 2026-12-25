@@ -7,8 +7,8 @@
       200,
       200
     ],
-    "controls": 24,
-    "recognized_controls": 22,
+    "controls": 25,
+    "recognized_controls": 23,
     "native_links": 1,
     "unrecognized_controls": 1,
     "by_primitive": {
@@ -20,12 +20,12 @@
       "menu": 3,
       "radio-group": 2,
       "select": 3,
-      "switch": 1,
+      "switch": 2,
       "toggle-group": 2,
       "tooltip": 1
     },
-    "non_button_primitive_controls": 21,
-    "patterns": 12,
+    "non_button_primitive_controls": 22,
+    "patterns": 13,
     "js_files_loaded": 2,
     "js_files_with_parse_errors": [],
     "js_files_skipped": [
@@ -41,7 +41,7 @@
     "repeated_groups": 1,
     "extractable_groups": 0,
     "emitted_components": 3,
-    "skipped_patterns": 9
+    "skipped_patterns": 10
   },
   "matches": [
     {
@@ -321,8 +321,7 @@
         }
       ],
       "gaps": [
-        "Switch.Thumb is a styling element absent from the captured DOM; emitted as part of the composition",
-        "native <input> is replaced by the primitive's own hidden input; name/value/form attributes carry over"
+        "a native <input> stays as it is: the browser draws and operates it"
       ],
       "id": 3,
       "js": null,
@@ -334,13 +333,6 @@
           "node": 11,
           "part": "Root",
           "render_as": null
-        },
-        {
-          "key": null,
-          "key_source": null,
-          "node": 11,
-          "part": "Thumb",
-          "render_as": "(not in DOM)"
         }
       ],
       "primitive": "switch",
@@ -358,6 +350,72 @@
       "rule": "switch.role",
       "state": {
         "default": "false",
+        "mode": "uncontrolled",
+        "observed_from": "aria-checked/checked in the capture"
+      }
+    },
+    {
+      "confidence": 0.875,
+      "evidence": [
+        {
+          "detail": "effective role `switch` (Some(Explicit))",
+          "node": 59,
+          "rule": "switch.role: role switch",
+          "source": "aria",
+          "weight": 0.0
+        },
+        {
+          "detail": "aria-checked present",
+          "node": 59,
+          "rule": "switch.role: aria-checked",
+          "source": "aria",
+          "weight": 0.30000001192092896
+        },
+        {
+          "detail": "accessible name `Notify me` (Some(AriaLabel))",
+          "node": 59,
+          "rule": "switch.role: accessible name",
+          "source": "aria",
+          "weight": 0.30000001192092896
+        }
+      ],
+      "gaps": [],
+      "id": 4,
+      "js": null,
+      "label": "Notify me",
+      "parts": [
+        {
+          "key": null,
+          "key_source": null,
+          "node": 59,
+          "part": "Root",
+          "render_as": null
+        },
+        {
+          "key": null,
+          "key_source": null,
+          "node": 60,
+          "part": "Thumb",
+          "render_as": null
+        }
+      ],
+      "primitive": "switch",
+      "props": {
+        "defaultChecked": "true"
+      },
+      "root": 59,
+      "root_ref": {
+        "classes": [
+          "notify"
+        ],
+        "id": 59,
+        "name": "Notify me",
+        "role": "switch",
+        "tag": "button"
+      },
+      "rule": "switch.role",
+      "state": {
+        "default": "true",
         "mode": "uncontrolled",
         "observed_from": "aria-checked/checked in the capture"
       }
@@ -388,9 +446,9 @@
         }
       ],
       "gaps": [
-        "native <input> is replaced by the primitive's own hidden input; name/value/form attributes carry over"
+        "a native <input> stays as it is: the browser draws and operates it"
       ],
-      "id": 4,
+      "id": 5,
       "js": null,
       "label": "Agree",
       "parts": [
@@ -454,7 +512,7 @@
         }
       ],
       "gaps": [],
-      "id": 5,
+      "id": 6,
       "js": null,
       "label": "Plan",
       "parts": [
@@ -511,7 +569,7 @@
         }
       ],
       "gaps": [],
-      "id": 6,
+      "id": 7,
       "js": null,
       "label": "More",
       "parts": [
@@ -580,7 +638,7 @@
       "gaps": [
         "ToggleGroup keeps the original aria-pressed semantics; when the buttons switch which content is visible, Tabs would be the more accurate role, but the DOM does not say so"
       ],
-      "id": 7,
+      "id": 8,
       "js": null,
       "label": "View",
       "parts": [
@@ -631,49 +689,49 @@
       "evidence": [
         {
           "detail": "3 member(s)",
-          "node": 60,
+          "node": 63,
           "rule": "accordion.disclosure-group: two or more disclosures",
           "source": "structure",
           "weight": 0.0
         },
         {
           "detail": "panels resolved via aria-controls, aria-controls, aria-controls",
-          "node": 60,
+          "node": 63,
           "rule": "accordion.disclosure-group: every trigger has a panel",
           "source": "structure",
           "weight": 0.0
         },
         {
           "detail": "panels referenced through aria-controls/aria-labelledby",
-          "node": 60,
+          "node": 63,
           "rule": "accordion.disclosure-group: panels wired by aria-controls",
           "source": "aria",
           "weight": 0.30000001192092896
         },
         {
           "detail": "collapsed panels are inert/hidden in the capture",
-          "node": 60,
+          "node": 63,
           "rule": "accordion.disclosure-group: collapsed panels are inert/hidden",
           "source": "style",
           "weight": 0.20000000298023224
         },
         {
           "detail": "members share one structural hash",
-          "node": 60,
+          "node": 63,
           "rule": "accordion.disclosure-group: same-shaped items",
           "source": "structure",
           "weight": 0.30000001192092896
         },
         {
           "detail": "site `button` (line 1) in accordion-index.js has bound state or handlers",
-          "node": 60,
+          "node": 63,
           "rule": "accordion.disclosure-group: state recovered from the bundle",
           "source": "js",
           "weight": 0.20000000298023224
         },
         {
           "detail": "collapsed panels are present in the captured DOM",
-          "node": 60,
+          "node": 63,
           "rule": "disclosure.keep-mounted",
           "source": "dom",
           "weight": 0.0
@@ -682,7 +740,7 @@
       "gaps": [
         "the original never closes the open item by activating it again; Base UI Accordion allows it, so onValueChange must ignore an empty value (app code)"
       ],
-      "id": 8,
+      "id": 9,
       "js": {
         "app_code": [],
         "description": [
@@ -700,70 +758,70 @@
         {
           "key": null,
           "key_source": null,
-          "node": 60,
+          "node": 63,
           "part": "Root",
           "render_as": null
         },
         {
           "key": "one",
           "key_source": "slug of the accessible name",
-          "node": 61,
+          "node": 64,
           "part": "Item",
           "render_as": "li"
         },
         {
           "key": null,
           "key_source": null,
-          "node": 62,
+          "node": 65,
           "part": "Trigger",
           "render_as": null
         },
         {
           "key": null,
           "key_source": null,
-          "node": 64,
+          "node": 67,
           "part": "Panel",
           "render_as": null
         },
         {
           "key": "two",
           "key_source": "slug of the accessible name",
-          "node": 68,
+          "node": 71,
           "part": "Item",
           "render_as": "li"
         },
         {
           "key": null,
           "key_source": null,
-          "node": 69,
+          "node": 72,
           "part": "Trigger",
           "render_as": null
         },
         {
           "key": null,
           "key_source": null,
-          "node": 71,
+          "node": 74,
           "part": "Panel",
           "render_as": null
         },
         {
           "key": "three",
           "key_source": "slug of the accessible name",
-          "node": 75,
+          "node": 78,
           "part": "Item",
           "render_as": "li"
         },
         {
           "key": null,
           "key_source": null,
-          "node": 76,
+          "node": 79,
           "part": "Trigger",
           "render_as": null
         },
         {
           "key": null,
           "key_source": null,
-          "node": 78,
+          "node": 81,
           "part": "Panel",
           "render_as": null
         }
@@ -774,12 +832,12 @@
         "keepMounted": "true",
         "multiple": "false"
       },
-      "root": 60,
+      "root": 63,
       "root_ref": {
         "classes": [
           "faq"
         ],
-        "id": 60,
+        "id": 63,
         "name": null,
         "role": "list",
         "tag": "ul"
@@ -812,7 +870,7 @@
         }
       ],
       "gaps": [],
-      "id": 9,
+      "id": 10,
       "js": null,
       "label": "Name",
       "parts": [
@@ -865,7 +923,7 @@
         }
       ],
       "gaps": [],
-      "id": 10,
+      "id": 11,
       "js": null,
       "label": "Bio",
       "parts": [
@@ -925,7 +983,7 @@
         }
       ],
       "gaps": [],
-      "id": 11,
+      "id": 12,
       "js": null,
       "label": "Save",
       "parts": [
@@ -971,7 +1029,7 @@
         "classes": [
           "row"
         ],
-        "id": 61,
+        "id": 64,
         "name": "One a",
         "role": "listitem",
         "tag": "li"
@@ -981,9 +1039,9 @@
         "1 varying slot(s) have no derivable semantic prop name; the group is not extracted"
       ],
       "instances": [
-        61,
-        68,
-        75
+        64,
+        71,
+        78
       ],
       "name_source": null,
       "shape": 7121016644573893362,
@@ -1043,8 +1101,8 @@
   "variants": [],
   "emitted": {
     "files": {
-      "src/components/models/dark-mode-switch.tsx": "// Generated by `mochi semantic` from rule `switch.role` (confidence 1.00).\n// Evidence and gaps: see the semantic report. Original class names are kept until the styles workstream replaces them.\nimport type { ComponentProps } from 'react'\nimport { SwitchRoot, SwitchThumb } from '@/components/ui/switch'\n\nexport function DarkModeSwitch(props: ComponentProps<typeof SwitchRoot>) {\n  return (\n    <SwitchRoot aria-label=\"Dark mode\" defaultChecked={false} {...props}>\n      <SwitchThumb />\n    </SwitchRoot>\n  )\n}\n",
       "src/components/models/faq-accordion.tsx": "// Generated by `mochi semantic` from rule `accordion.disclosure-group` (confidence 1.00).\n// Evidence and gaps: see the semantic report. Original class names are kept until the styles workstream replaces them.\nimport type { ComponentProps } from 'react'\nimport { AccordionItem, AccordionPanel, AccordionRoot, AccordionTrigger } from '@/components/ui/accordion'\n\nexport const faqAccordionItems = ['one', 'two', 'three'] as const\nexport type FaqAccordionKey = (typeof faqAccordionItems)[number]\n\ntype Props = Omit<ComponentProps<typeof AccordionRoot>, 'children' | 'multiple'>\n\nexport function FaqAccordion({ defaultValue = ['one'], ...props }: Props) {\n  return (\n    <AccordionRoot\n      render={<ul />}\n      className=\"faq\"\n      multiple={false}\n      defaultValue={defaultValue}\n      {...props}\n    >\n      <AccordionItem value='one' render={<li />} className=\"row\">\n        <AccordionTrigger className=\"hd\">\n          One\n        </AccordionTrigger>\n        <AccordionPanel\n          render={<section />}\n          className=\"pn\"\n          aria-label=\"One\"\n          keepMounted\n        >\n          <p>a</p>\n        </AccordionPanel>\n      </AccordionItem>\n      <AccordionItem value='two' render={<li />} className=\"row\">\n        <AccordionTrigger className=\"hd\">\n          Two\n        </AccordionTrigger>\n        <AccordionPanel\n          render={<section />}\n          className=\"pn\"\n          aria-label=\"Two\"\n          keepMounted\n        >\n          <p>b</p>\n        </AccordionPanel>\n      </AccordionItem>\n      <AccordionItem value='three' render={<li />} className=\"row\">\n        <AccordionTrigger className=\"hd\">\n          Three\n        </AccordionTrigger>\n        <AccordionPanel\n          render={<section />}\n          className=\"pn\"\n          aria-label=\"Three\"\n          keepMounted\n        >\n          <p>c</p>\n        </AccordionPanel>\n      </AccordionItem>\n    </AccordionRoot>\n  )\n}\n",
+      "src/components/models/notify-switch.tsx": "// Generated by `mochi semantic` from rule `switch.role` (confidence 0.88).\n// Evidence and gaps: see the semantic report. Original class names are kept until the styles workstream replaces them.\nimport type { ComponentProps } from 'react'\nimport { SwitchRoot, SwitchThumb } from '@/components/ui/switch'\n\nexport function NotifySwitch(props: ComponentProps<typeof SwitchRoot>) {\n  return (\n    <SwitchRoot\n      className=\"notify\"\n      aria-label=\"Notify me\"\n      nativeButton\n      render={<button />}\n      defaultChecked={true}\n      {...props}\n    >\n      <SwitchThumb className=\"notify__knob\" />\n    </SwitchRoot>\n  )\n}\n",
       "src/components/models/view-toggle-group.tsx": "// Generated by `mochi semantic` from rule `toggle-group.pressed` (confidence 0.88).\n// Evidence and gaps: see the semantic report. Original class names are kept until the styles workstream replaces them.\nimport type { ComponentProps } from 'react'\nimport { ToggleGroup } from '@/components/ui/toggle-group'\nimport { Toggle } from '@/components/ui/toggle'\n\nexport const viewToggleGroupValues = ['grid', 'list'] as const\nexport type ViewToggleGroupValue = (typeof viewToggleGroupValues)[number]\n\ntype Props = Omit<ComponentProps<typeof ToggleGroup>, 'children' | 'multiple'>\n\n/** Single selection (the original had exactly one pressed button). */\nexport function ViewToggleGroup({ defaultValue = [\"grid\"], ...props }: Props) {\n  return (\n    <ToggleGroup\n      aria-label=\"View\"\n      multiple={false}\n      defaultValue={defaultValue}\n      {...props}\n    >\n      <Toggle value='grid'>\n        Grid\n      </Toggle>\n      <Toggle value='list'>\n        List\n      </Toggle>\n    </ToggleGroup>\n  )\n}\n",
       "src/components/ui/accordion.tsx": "// Generated by `mochi semantic`. The only place `@base-ui/react/accordion` is imported; parts are typed\n// pass-throughs so compositions style them without touching the primitive.\nimport { Accordion as Primitive } from '@base-ui/react/accordion'\n\nexport function AccordionRoot(props: Primitive.Root.Props) {\n  return <Primitive.Root {...props} />\n}\n\nexport function AccordionItem(props: Primitive.Item.Props) {\n  return <Primitive.Item {...props} />\n}\n\nexport function AccordionHeader(props: Primitive.Header.Props) {\n  return <Primitive.Header {...props} />\n}\n\nexport function AccordionTrigger(props: Primitive.Trigger.Props) {\n  return <Primitive.Trigger {...props} />\n}\n\nexport function AccordionPanel(props: Primitive.Panel.Props) {\n  return <Primitive.Panel {...props} />\n}\n",
       "src/components/ui/switch.tsx": "// Generated by `mochi semantic`. The only place `@base-ui/react/switch` is imported; parts are typed\n// pass-throughs so compositions style them without touching the primitive.\nimport { Switch as Primitive } from '@base-ui/react/switch'\n\nexport function SwitchRoot(props: Primitive.Root.Props) {\n  return <Primitive.Root {...props} />\n}\n\nexport function SwitchThumb(props: Primitive.Thumb.Props) {\n  return <Primitive.Thumb {...props} />\n}\n",
@@ -1053,20 +1111,17 @@
     },
     "components": [
       {
-        "match_id": 3,
+        "match_id": 4,
         "primitive": "switch",
-        "name": "DarkModeSwitch",
-        "name_source": "accessible name `Dark mode`",
-        "file": "src/components/models/dark-mode-switch.tsx",
+        "name": "NotifySwitch",
+        "name_source": "root class `notify`",
+        "file": "src/components/models/notify-switch.tsx",
         "data_file": null,
         "also_matches": [],
-        "gaps": [
-          "Switch.Thumb is a styling element absent from the captured DOM; emitted as part of the composition",
-          "native <input> is replaced by the primitive's own hidden input; name/value/form attributes carry over"
-        ]
+        "gaps": []
       },
       {
-        "match_id": 7,
+        "match_id": 8,
         "primitive": "toggle-group",
         "name": "ViewToggleGroup",
         "name_source": "accessible name `View`",
@@ -1079,7 +1134,7 @@
         ]
       },
       {
-        "match_id": 8,
+        "match_id": 9,
         "primitive": "accordion",
         "name": "FaqAccordion",
         "name_source": "root class `faq`",
@@ -1093,6 +1148,11 @@
       }
     ],
     "skipped": [
+      {
+        "match_id": 3,
+        "primitive": "switch",
+        "reason": "a native checkbox works without a component and stays one"
+      },
       {
         "match_id": 0,
         "primitive": "combobox",
@@ -1109,23 +1169,18 @@
         "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
       },
       {
-        "match_id": 4,
+        "match_id": 5,
         "primitive": "checkbox",
         "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
       },
       {
-        "match_id": 5,
+        "match_id": 6,
         "primitive": "radio-group",
         "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
       },
       {
-        "match_id": 6,
+        "match_id": 7,
         "primitive": "tooltip",
-        "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
-      },
-      {
-        "match_id": 9,
-        "primitive": "field",
         "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
       },
       {
@@ -1135,6 +1190,11 @@
       },
       {
         "match_id": 11,
+        "primitive": "field",
+        "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
+      },
+      {
+        "match_id": 12,
         "primitive": "button",
         "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
       }
@@ -1153,22 +1213,22 @@
     "custom_elements": [],
     "custom_attributes": 0,
     "page": {
-      "jsx": "      <main>\n        <ViewToggleGroup />\n        <DarkModeSwitch />\n        <label>\n          Agree{' '}\n          <input name=\"agree\" type=\"checkbox\" />\n        </label>\n        <div aria-label=\"Plan\" role=\"radiogroup\">\n          <div aria-checked=\"true\" role=\"radio\" tabIndex={0}>Free</div>\n          <div aria-checked=\"false\" role=\"radio\" tabIndex={-1}>Pro</div>\n        </div>\n        <input\n          aria-controls=\"lb\"\n          aria-expanded=\"false\"\n          aria-label=\"Search\"\n          role=\"combobox\"\n          type=\"search\"\n         />\n        <ul aria-label=\"Results\" id=\"lb\" role=\"listbox\">\n          <li role=\"option\">One</li>\n        </ul>\n        <select aria-label=\"Country\">\n          <option>NL</option>\n          <option>US</option>\n        </select>\n        <button aria-controls=\"m1\" aria-expanded=\"false\" aria-haspopup=\"menu\">Actions</button>\n        <div aria-label=\"Actions\" id=\"m1\" role=\"menu\">\n          <button role=\"menuitem\">Edit</button>\n          <button role=\"menuitem\">Delete</button>\n        </div>\n        <button aria-describedby=\"tip\">Info</button>\n        <div id=\"tip\" role=\"tooltip\">More</div>\n        <div aria-label=\"Volume\" aria-valuenow={3} role=\"slider\" tabIndex={0} />\n        <input aria-label=\"Name\" type=\"text\" />\n        <textarea aria-label=\"Bio\" />\n        <button type=\"button\">Save</button>\n        <a href=\"/x\">Link</a>\n      </main>\n      <FaqAccordion />\n",
+      "jsx": "      <main>\n        <ViewToggleGroup />\n        <input\n          aria-checked=\"false\"\n          aria-label=\"Dark mode\"\n          role=\"switch\"\n          type=\"checkbox\"\n         />\n        <label>\n          Agree{' '}\n          <input name=\"agree\" type=\"checkbox\" />\n        </label>\n        <div aria-label=\"Plan\" role=\"radiogroup\">\n          <div aria-checked=\"true\" role=\"radio\" tabIndex={0}>Free</div>\n          <div aria-checked=\"false\" role=\"radio\" tabIndex={-1}>Pro</div>\n        </div>\n        <input\n          aria-controls=\"lb\"\n          aria-expanded=\"false\"\n          aria-label=\"Search\"\n          role=\"combobox\"\n          type=\"search\"\n         />\n        <ul aria-label=\"Results\" id=\"lb\" role=\"listbox\">\n          <li role=\"option\">One</li>\n        </ul>\n        <select aria-label=\"Country\">\n          <option>NL</option>\n          <option>US</option>\n        </select>\n        <button aria-controls=\"m1\" aria-expanded=\"false\" aria-haspopup=\"menu\">Actions</button>\n        <div aria-label=\"Actions\" id=\"m1\" role=\"menu\">\n          <button role=\"menuitem\">Edit</button>\n          <button role=\"menuitem\">Delete</button>\n        </div>\n        <button aria-describedby=\"tip\">Info</button>\n        <div id=\"tip\" role=\"tooltip\">More</div>\n        <div aria-label=\"Volume\" aria-valuenow={3} role=\"slider\" tabIndex={0} />\n        <input aria-label=\"Name\" type=\"text\" />\n        <textarea aria-label=\"Bio\" />\n        <button type=\"button\">Save</button>\n        <a href=\"/x\">Link</a>\n        <NotifySwitch />\n      </main>\n      <FaqAccordion />\n",
       "hooks": [],
       "imports": [
-        "import { DarkModeSwitch } from '@/components/models/dark-mode-switch'",
         "import { FaqAccordion } from '@/components/models/faq-accordion'",
+        "import { NotifySwitch } from '@/components/models/notify-switch'",
         "import { ViewToggleGroup } from '@/components/models/view-toggle-group'"
       ],
       "placed": [
-        "DarkModeSwitch",
         "FaqAccordion",
+        "NotifySwitch",
         "ViewToggleGroup"
       ],
       "unplaced": [],
-      "elements": 40,
-      "covered_elements": 17,
-      "raw_elements": 23,
+      "elements": 42,
+      "covered_elements": 18,
+      "raw_elements": 24,
       "scripts_omitted": 0,
       "elements_dropped": {}
     }
