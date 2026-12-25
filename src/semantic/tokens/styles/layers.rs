@@ -11,6 +11,7 @@ use super::super::css::{self, Component, Item, Node, Sheet, Tok};
 use super::super::eval;
 use super::super::selector::{Dom, Tri};
 use super::switches::{Gate, Look};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1006,17 +1007,29 @@ pub fn atoms(prop: &str) -> BTreeSet<String> {
 
 /// Do two properties write to the same longhand? `all` overlaps everything.
 pub fn overlaps(a: &str, b: &str) -> bool {
-    if a == b {
+    if a == b || a == "all" || b == "all" {
         return true;
     }
-    if a == "all" || b == "all" {
-        return true;
+    // A custom property is its own longhand.
+    if a.starts_with("--") || b.starts_with("--") {
+        return false;
     }
-    if prefixed_family(a, b) || prefixed_family(b, a) {
-        return true;
+    // Every layer asks this about each pair of its declarations, and the names repeat.
+    thread_local! {
+        static KNOWN: RefCell<HashMap<String, HashMap<String, bool>>> = RefCell::default();
     }
-    let (x, y) = (atoms(a), atoms(b));
-    x.intersection(&y).next().is_some()
+    KNOWN.with_borrow_mut(|known| {
+        if let Some(answer) = known.get(a).and_then(|of| of.get(b)) {
+            return *answer;
+        }
+        let answer =
+            prefixed_family(a, b) || prefixed_family(b, a) || !atoms(a).is_disjoint(&atoms(b));
+        known
+            .entry(a.to_owned())
+            .or_default()
+            .insert(b.to_owned(), answer);
+        answer
+    })
 }
 
 /// `b` is spelled `a-…`: in CSS that nearly always means `a` is a shorthand of (or resets) `b`
