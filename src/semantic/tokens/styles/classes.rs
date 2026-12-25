@@ -422,7 +422,8 @@ fn is_size(prefix: &str) -> bool {
 fn spacing_class(prop: &str, value: &[Component], text: &str, theme: &Theme) -> Option<String> {
     let (prefix, _, negatives) = SPACING.iter().find(|(_, p, _)| *p == prop)?;
     let free = |key: &str| !theme.shadowed_keys.contains(key);
-    if (text == "0" || text == "0px") && free("0") {
+    // Tailwind generates `p-0` from the scale too: without one the utility does not exist.
+    if (text == "0" || text == "0px") && free("0") && theme.spacing_base_px.is_some() {
         return Some(format!("{prefix}-0"));
     }
     if text == "auto" && allows_auto(prefix) && free("auto") {
@@ -509,6 +510,7 @@ pub fn expand(class: &str, theme: &Theme) -> Option<Vec<(String, String)>> {
                 return None; // the theme redefines this key: not the built-in meaning
             }
             if rest == "0" {
+                theme.spacing_base_px?;
                 return Some(vec![((*prop).to_string(), "0px".to_string())]);
             }
             if rest == "auto" && !negative && allows_auto(prefix) {
@@ -741,5 +743,11 @@ mod tests {
             .starts_with('[')
         );
         assert!(expand("pt-4", &no_scale).is_none());
+        // Zero comes from the scale as well.
+        assert_eq!(
+            render("height", &parse_components("0"), &no_scale).unwrap(),
+            "[height:0]"
+        );
+        assert!(expand("h-0", &no_scale).is_none());
     }
 }
