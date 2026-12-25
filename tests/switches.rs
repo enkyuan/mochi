@@ -408,7 +408,7 @@ fn a_panel_nothing_explains_is_shown_by_dropping_what_hides_it() {
         vec![item(0, false, 2, 3, 4), item(1, false, 6, 7, 8)],
     );
     proven(&p);
-    has(&p, 4, &["[height:0]", "data-open:h-auto"]);
+    has(&p, 4, &["h-0", "data-open:h-auto"]);
     has(&p, 8, &["hidden", "data-open:flex"]);
     let assumed = &p.report.switches.shown_by_assumption;
     assert_eq!(assumed.len(), 1, "{assumed:?}");

@@ -1814,7 +1814,10 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         tailwind_dir.filter(|d| tailwind::bun_available() && d.join("dist/lib.mjs").is_file());
     let (after_sheet, oracle) = match &tailwind_dir {
         Some(dir) => {
-            let input = format!("{central_text}\n{recipes_css}\n@tailwind utilities;\n");
+            // A project imports Tailwind's own theme too, whose spacing unit makes `p-0` exist.
+            let input = format!(
+                "@theme default {{ --spacing: 0.25rem; }}\n{central_text}\n{recipes_css}\n@tailwind utilities;\n"
+            );
             let compiled = tailwind::compile(dir, &input, &candidates)?;
             (
                 css::parse_sheet(&compiled),
