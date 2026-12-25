@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fixture controls</title>
+<meta name="description" content="Controls that work: a script changes attributes and classes, a stylesheet the looks.">
+<link rel="icon" type="image/png" href="/_astro/reference.png">
+<link rel="stylesheet" href="/styles/site.css">
+<link rel="stylesheet" href="/controls/controls.css">
+<script defer src="/controls/controls.js"></script>
+</head>
+<body><header class="bar"><a class="bar__home" href="/">Fixture</a>
+<button type="button" class="bar__button" aria-expanded="false" aria-controls="bar-menu">Menu</button>
+<div class="bar__menu" id="bar-menu"><a href="/pricing">Pricing</a> <a href="/pricing/faq/">Questions</a> <a href="/controls/">Controls</a></div></header>
+<main>
+<section class="intro"><h1>Fixture controls</h1>
+<p>Each control on this page opens, selects or presses something, and the page says what.</p></section>
+
+<section class="flows">
+<h2>What it does</h2>
+<div class="flows__stage" aria-hidden="true">
+<div class="flows__graphic flows__graphic--active"><p>Balance 120</p></div>
+<div class="flows__graphic" aria-hidden="true"><p>Sent 40</p></div>
+</div>
+<div class="flows__buttons">
+<button type="button" class="flow flow--active" aria-pressed="true"><span class="flow__name">Hold funds</span><span class="flow__text">Keep a balance for every customer.</span></button>
+<button type="button" class="flow" aria-pressed="false"><span class="flow__name">Move money</span><span class="flow__text">Send it on when the work is done.</span></button>
+</div>
+</section>
+
+<section class="install">
+<h2>Install</h2>
+<div class="install__tabs" role="tablist" aria-label="Install with">
+<button type="button" role="tab" class="install__tab install__tab--selected" aria-selected="true">npm</button>
+<button type="button" role="tab" class="install__tab" aria-selected="false">bun</button>
+<button type="button" role="tab" class="install__tab" aria-selected="false">Config</button>
+</div>
+<div class="terminal">
+<pre class="command command--active" aria-hidden="false">npm install   fixture</pre>
+<pre class="command" aria-hidden="true">bun add   fixture</pre>
+<pre class="command" aria-hidden="true">export default {
+  name: 'fixture',
+  tabs: 3,
+}</pre>
+</div>
+</section>
+
+<section class="answers">
+<h2>Questions</h2>
+<div class="answer" data-open><button type="button" class="answer__question" aria-expanded="true" aria-controls="answer-1">What does it cost?</button>
+<div class="answer__content" id="answer-1" role="region" aria-label="What does it cost?"><div class="answer__inner"><p>Nothing while you test it.</p></div></div></div>
+<div class="answer"><button type="button" class="answer__question" aria-expanded="false" aria-controls="answer-2">Who holds the money?</button>
+<div class="answer__content" id="answer-2" role="region" aria-label="Who holds the money?"><div class="answer__inner"><p>A bank that is a member of the scheme.</p></div></div></div>
+<div class="answer"><button type="button" class="answer__question" aria-expanded="false" aria-controls="answer-3">Can I leave?</button>
+<div class="answer__content" id="answer-3" role="region" aria-label="Can I leave?"><div class="answer__inner"><p>Yes, on any day.</p></div></div></div>
+</section>
+
+<section class="more">
+<details class="note"><summary>Small print</summary><p>Every word here was written for the test suite.</p></details>
+<button type="button" class="hint">Fees<span class="hint__text">No monthly fee</span></button>
+<label class="mode">Dark mode <button type="button" role="switch" class="switch" aria-checked="false" aria-label="Dark mode"><span class="switch__knob"></span></button></label>
+</section>
+</main>
+<footer><a href="/">Home</a> <a href="/pricing">Pricing</a> <a href="/pricing/faq/">Pricing questions</a></footer>
+</body>
+</html>

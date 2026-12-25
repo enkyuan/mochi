@@ -1,0 +1,272 @@
+/* A fallback font that no computer has, as builders of real sites emit it: nothing is missing. */
+@font-face {
+  font-family: "Fixture Fallback";
+  src: local("A Font That Nobody Has");
+  size-adjust: 104%;
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+
+.bar__home {
+  margin-right: auto;
+  color: inherit;
+  font: 700 20px/28px Fixture, "Fixture Fallback", Arial, sans-serif;
+  text-decoration: none;
+}
+
+.bar__button,
+.flow,
+.install__tab,
+.answer__question,
+.hint {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bar__button {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--ink);
+  color: #fff;
+}
+
+.bar__menu {
+  display: none;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 0;
+}
+
+.bar__menu[data-open] {
+  display: flex;
+}
+
+.intro {
+  padding: 32px 0;
+}
+
+.flows,
+.install,
+.answers,
+.more {
+  margin: 0 0 40px;
+}
+
+.flows__stage {
+  position: relative;
+  height: 160px;
+  overflow: hidden;
+  border-radius: 16px;
+  background: #dfe7ef url(../_astro/reference.png) no-repeat right 16px bottom 16px;
+}
+
+.flows__graphic {
+  position: absolute;
+  inset: 0;
+  padding: 24px;
+  font-size: 24px;
+  opacity: 0;
+  transform: translateY(12px);
+  transition: opacity 200ms ease, transform 200ms ease;
+}
+
+.flows__graphic--active {
+  opacity: 1;
+  transform: none;
+}
+
+.flows__buttons {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.flow {
+  padding: 16px;
+  border-left: 3px solid var(--line);
+}
+
+.flow--active {
+  border-left-color: var(--ink);
+  background: var(--panel);
+}
+
+.flow__name {
+  display: block;
+  font-weight: 700;
+}
+
+.flow__text {
+  display: none;
+}
+
+.flow--active .flow__text {
+  display: block;
+}
+
+.install__tabs {
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.install__tab {
+  padding: 8px 16px;
+  border-bottom: 2px solid transparent;
+}
+
+.install__tab:hover {
+  background: var(--panel);
+}
+
+.install__tab--selected {
+  border-bottom-color: var(--ink);
+  color: #0b5cad;
+}
+
+.terminal {
+  padding: 16px;
+  border-radius: 0 0 12px 12px;
+  background: #101c28;
+  color: #e6edf3;
+}
+
+.command {
+  display: none;
+  margin: 0;
+  font: 14px/20px "Courier New", monospace;
+}
+
+.command--active {
+  display: block;
+}
+
+.answer {
+  border-bottom: 1px solid var(--line);
+}
+
+.answer__question {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  padding: 16px 0;
+  font-weight: 700;
+}
+
+.answer__question::after {
+  content: "+";
+  transition: transform 200ms ease;
+}
+
+.answer[data-open] .answer__question::after {
+  transform: rotate(45deg);
+}
+
+.answer__content {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 200ms ease;
+}
+
+.answer[data-open] .answer__content {
+  grid-template-rows: 1fr;
+}
+
+.answer__inner {
+  overflow: hidden;
+}
+
+.answer__inner p {
+  margin: 0;
+  padding: 0 0 16px;
+}
+
+.note {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.note[open] {
+  background: var(--panel);
+}
+
+.hint {
+  position: relative;
+  margin: 16px 0;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: var(--panel);
+}
+
+.hint__text {
+  margin-left: 12px;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.hint:hover .hint__text {
+  opacity: 1;
+}
+
+.mode {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.switch {
+  width: 48px;
+  height: 28px;
+  padding: 4px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--line);
+}
+
+.switch__knob {
+  display: block;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 150ms ease;
+}
+
+.switch[aria-checked="true"] {
+  background: #1a7f4b;
+}
+
+.switch[aria-checked="true"] .switch__knob {
+  transform: translateX(20px);
+}
+
+@media (min-width: 768px) {
+  .bar__button {
+    display: none;
+  }
+
+  .bar__menu {
+    display: flex;
+    flex-direction: row;
+    width: auto;
+    padding: 0;
+  }
+
+  .flows__stage {
+    height: 240px;
+  }
+
+  .flows__buttons {
+    grid-template-columns: 1fr 1fr;
+  }
+}
