@@ -205,7 +205,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
     ensure!(!plans.is_empty(), "no capturable route: {skipped_routes:?}");
     let origin = Url::parse(&plans[0].url)?;
     let route_paths: BTreeSet<String> = plans.iter().map(|p| p.path.clone()).collect();
-    let assets = assets::Assets::new(capture_dir, &origin);
+    let assets = assets::Assets::new(capture_dir, &origin)?;
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut gaps: Vec<String> = Vec::new();
     let mut route_reports = Vec::new();
@@ -229,7 +229,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
 
     // Then the styles: the translation decides which class names the markup carries.
     let mut gaps_styles: Vec<String> = Vec::new();
-    let translation = if opts.tokens && opts.styles == StyleSource::Translated {
+    let mut translation = if opts.tokens && opts.styles == StyleSource::Translated {
         let rebuilt = pages.iter().map(|(_, a)| switches::collect(a)).collect();
         match styles::translate_routes(capture_dir, &plans, rebuilt, None) {
             Ok(t) => Some(t),
@@ -244,6 +244,25 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         None
     };
     gaps.append(&mut gaps_styles);
+    // The files that styles name, at the addresses the project serves them from.
+    if let Some(t) = &mut translation {
+        for (name, text) in [
+            ("tokens.css", &mut t.tokens_css),
+            ("at-rules.css", &mut t.at_rules_css),
+            ("recipes.css", &mut t.recipes_css),
+        ] {
+            *text = assets.rewrite_css(text, &origin, &format!("css:{name}"));
+        }
+        for (plan, tp) in plans.iter().zip(&mut t.plans) {
+            let referrer = format!("class:{}", plan.path);
+            for class in tp.classes.values_mut().filter(|c| c.contains("url(")) {
+                *class = assets.rewrite_class(class, &origin, &referrer);
+            }
+            let classes: BTreeMap<_, _> = tp.classes.iter().collect();
+            let classes = serde_json::to_string_pretty(&classes)?;
+            tp.files.insert("styles.classes.json".into(), classes);
+        }
+    }
 
     for (route_ix, (plan, (capture, analysis))) in plans.iter().zip(pages).enumerate() {
         let bridge = translation.as_ref().map(|t| t.plans[route_ix].bridge());
@@ -251,7 +270,8 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
             Some(b) => b,
             None => &OriginalClasses,
         };
-        let base = Url::parse(&capture.url)?;
+        let page_url = Url::parse(&capture.url)?;
+        let base = Url::parse(&capture.metadata.base_url).unwrap_or_else(|_| page_url.clone());
         let referrer = format!("route:{}", plan.path);
         let rewrite = |raw: &str| assets.resolve(raw, &base, &referrer);
         let emitted = emit::emit(
@@ -264,7 +284,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
             },
         );
         // Head: the mirrored response carries icons and JSON-LD that the snapshot does not.
-        let head_info = head::read(capture_dir, &base)
+        let head_info = head::read(capture_dir, &page_url)
             .map(|h| head::parse(&h))
             .unwrap_or_default();
         let mut links: Vec<Vec<(String, String)>> = Vec::new();
@@ -445,17 +465,10 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
             ("at-rules.css", &t.at_rules_css),
             ("recipes.css", &t.recipes_css),
         ] {
-            assets.scan_css(text, &origin, &format!("css:{name}"));
             put(&mut files, &format!("src/styles/{name}"), text.clone());
             app_css.push_str(&format!("@import \"./{name}\";\n"));
         }
         for (plan, tp) in plans.iter().zip(&t.plans) {
-            // `url(..)` inside an arbitrary-value class names a file the project must serve.
-            let joined: String = tp.classes.values().cloned().collect::<Vec<_>>().join(" ");
-            let base = Url::parse(&plan.url)?;
-            for u in assets::css_urls(&joined) {
-                assets.resolve(&u, &base, &format!("class:{}", plan.path));
-            }
             for (path, text) in styles::evidence_files(&plan.ns, tp) {
                 put(&mut files, &path, text);
             }
@@ -527,8 +540,9 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
                 sheets.sort();
                 sheets.dedup_by(|a, b| a.1 == b.1);
                 for (path, text) in &out.files {
+                    let mut text = text.clone();
                     if let Some(name) = path.strip_prefix("src/styles/rewritten/") {
-                        assets.scan_css(text, &origin, &format!("css:{name}"));
+                        text = assets.rewrite_css(&text, &origin, &format!("css:{name}"));
                         // A declaration with no value is dropped by the browser together with
                         // whatever the original shorthand set: say so instead of passing it on.
                         let empty = text.matches(": ;").count();
@@ -543,7 +557,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
                     } else {
                         format!(".mochi/provenance/tokens/{path}")
                     };
-                    put(&mut files, &target, text.clone());
+                    put(&mut files, &target, text);
                 }
                 if out.files.contains_key("src/styles/tokens.css") {
                     app_css.push_str("@import \"./tokens.css\";\n");

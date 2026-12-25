@@ -1617,14 +1617,18 @@ fn repeated_style_keys_whitespace_in_cells_and_non_uniform_groups() {
 #[test]
 fn page_markup_keeps_text_and_drops_what_must_not_run() {
     let html = r#"<body>
-<img srcset="data:image/svg+xml;base64,PHN2Zz4=, /a.png 2x, /w_1,h_1/b.png 3x" src="/a.png">
+<img srcset="data:image/svg+xml;base64,PHN2Zz4=, /a.png 2x, /w_1,h_1/b.png 3x, /gone.png 4x" src="/a.png">
 <iframe src="javascript:alert(1)"></iframe><next-route-announcer><div role="alert"></div></next-route-announcer>
 <pre>a
   b</pre><p>R&amp;D &amp;amp; 10&nbsp;000</p><details open><summary>s</summary></details>
 <table border="0" cellpadding="0"></table><input value="x" tabindex=""><div :class="x" @click="y"></div>
 <iframe src="/frame"><html><body>inner</body></html></iframe><div class="state--active is-layout-flex"></div></body>"#;
     let a = PageAnalysis::from_parts("x", Doc::from_html(html), Vec::new());
-    let map = |u: &str| (u == "/a.png").then(|| "/local/a.png".to_owned());
+    let map = |u: &str| match u {
+        "/a.png" => Some("/local/a.png".to_owned()),
+        "/w_1,h_1/b.png" => Some(u.to_owned()),
+        _ => None,
+    };
     let e = emit::emit(
         &a,
         &EmitOptions {
@@ -1646,10 +1650,10 @@ fn page_markup_keeps_text_and_drops_what_must_not_run() {
         "{:?}",
         page.elements_dropped
     );
-    // srcset: a data URI keeps its comma, a URL with commas is intact, only mapped candidates change.
+    // srcset: a data URI keeps its comma, a URL with commas is intact, a size without a file goes.
     assert!(jsx.contains("data:image/svg+xml;base64,PHN2Zz4="), "{jsx}");
     assert!(
-        jsx.contains("/local/a.png 2x") && jsx.contains("/w_1,h_1/b.png 3x"),
+        jsx.contains("/local/a.png 2x, /w_1,h_1/b.png 3x\""),
         "{jsx}"
     );
     // Text: &nbsp; stays text, a literal "&amp;" is escaped, pre keeps its lines.
@@ -2138,6 +2142,147 @@ fn golden_capture(root: &Path) {
         ],
     });
     source_fixture::capture(root, &pages, 1, true);
+}
+
+/// Whatever an address is relative to, and however the site names its answers, the project has the
+/// file and points at it.
+#[test]
+fn a_project_serves_the_files_its_pages_and_styles_name() {
+    use mochi::semantic::project::{Framework, Options, StyleSource, assemble};
+    use source_fixture::{Page, element, text};
+    let dir = tempfile::tempdir().unwrap();
+    let photo = "/_image?href=%2Fa.png&w=900";
+    let sizes = format!("{photo} 1x, /_image?href=%2Fa.png&w=1800 2x");
+    let answers = [
+        (photo, "_image-01.webp", "a at 900"),
+        ("/img/bg.png?v=2", "img/bg.png", "background"),
+        (
+            "https://cdn.test/u/7?s=64",
+            ".mochi-responses/cdn.test/u/7-02.png",
+            "seven",
+        ),
+    ];
+    let responses: serde_json::Map<_, _> = answers
+        .iter()
+        .map(|(url, file, _)| {
+            let stored = serde_json::json!({"file": file, "content_type": "", "sha256": ""});
+            (url.to_string(), stored)
+        })
+        .collect();
+    let index = serde_json::json!({"schema_version": 1, "responses": responses});
+    let mut site: Vec<_> = answers
+        .iter()
+        .map(|(_, file, body)| (file.to_string(), body.to_string()))
+        .collect();
+    site.push((".mochi-responses/index.json".into(), index.to_string()));
+    for (file, body) in [
+        ("css/shape_1.svg", "shape"),
+        ("css/x.woff2", "font"),
+        ("base/pattern_1.svg", "pattern"),
+    ] {
+        site.push((file.into(), body.into()));
+    }
+    let page = Page {
+        url: "https://example.test/".into(),
+        title: "Files".into(),
+        nodes: serde_json::json!([
+            element(None, "html", &[]),
+            element(Some(0), "body", &[]),
+            element(
+                Some(1),
+                "img",
+                &[("src", photo), ("srcset", &sizes), ("alt", "A")]
+            ),
+            element(
+                Some(1),
+                "img",
+                &[("src", "https://cdn.test/u/7?s=64"), ("alt", "B")]
+            ),
+            element(Some(1), "div", &[("class", "hero")]),
+            text(4, "Styled by a rule"),
+            element(
+                Some(1),
+                "div",
+                &[("style", "background-image: url(pattern_1.svg)")]
+            ),
+            text(6, "Styled by itself"),
+        ]),
+        // As with `<base href="/base/">`.
+        head: serde_json::json!({"base_url": "https://example.test/base/"}),
+        site,
+    };
+    source_fixture::capture(dir.path(), &[page], 1, true);
+    let snapshot = dir.path().join("reconstruction/pages/0-0.json");
+    let mut capture: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
+    capture["styles"] = serde_json::json!({"strings": ["font-size", "16px"], "maps": [[[0, 1]]]});
+    let sheet = &mut capture["stylesheets"][0];
+    sheet["href"] = "https://www.example.test/css/main.css".into();
+    sheet["base_url"] = sheet["href"].clone();
+    sheet["rules"] = serde_json::json!([
+        "@font-face { font-family: X; src: url(\"x.woff2\") format(\"woff2\"); }",
+        ".hero { background-image: url(\"../img/bg.png?v=2\"); mask-image: url(\"shape_1.svg#m\"); border-image-source: url(\"../img/gone.png\"); }",
+    ]);
+    std::fs::write(&snapshot, capture.to_string()).unwrap();
+    for styles in [StyleSource::CapturedSheets, StyleSource::Translated] {
+        let options = Options {
+            framework: Framework::TanstackStart,
+            viewport: None,
+            routes: None,
+            tokens: true,
+            styles,
+        };
+        let project = assemble(dir.path(), &options).unwrap();
+        for (path, body) in [
+            ("a-900w.webp", "a at 900"),
+            ("external/cdn.test/u/7-64w.png", "seven"),
+            ("img/bg.png", "background"),
+            ("css/shape_1.svg", "shape"),
+            ("css/x.woff2", "font"),
+            ("base/pattern_1.svg", "pattern"),
+        ] {
+            let bytes = project.files.get(&format!("public/{path}"));
+            assert_eq!(
+                bytes.map(Vec::as_slice),
+                Some(body.as_bytes()),
+                "{styles:?} {path}"
+            );
+        }
+        let source: String = project
+            .files
+            .iter()
+            .filter(|(path, _)| path.starts_with("src/"))
+            .map(|(_, bytes)| {
+                String::from_utf8_lossy(bytes)
+                    .replace("\\\\_", "_")
+                    .replace("\\_", "_")
+            })
+            .collect();
+        assert!(
+            source.contains("srcSet=\"/a-900w.webp 1x\""),
+            "{styles:?} {source}"
+        );
+        for address in [
+            "/img/bg.png",
+            "/css/shape_1.svg#m",
+            "/css/x.woff2",
+            "/base/pattern_1.svg",
+        ] {
+            let written = ["'", "\"", ""].map(|q| format!("url({q}{address}{q})"));
+            assert!(
+                written.iter().any(|w| source.contains(w)),
+                "{styles:?} {address}: {source}"
+            );
+        }
+        // What the capture does not hold is named, at the address it would have.
+        let gone = |list: &[String]| list.iter().any(|g| g.contains("/img/gone.png"));
+        assert!(
+            gone(&project.report.gaps),
+            "{styles:?} {:?}",
+            project.report.gaps
+        );
+        assert!(!source.contains("../img"), "{styles:?} {source}");
+    }
 }
 
 /// The assembled project of [`golden_capture`], with captured class names and no tokens run.

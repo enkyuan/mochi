@@ -9,11 +9,13 @@
 
 use super::selector::{Dom, Tri};
 use crate::evidence::{ScrolledAgainst, ScrolledOrigin, ScrolledState};
+use crate::references::rebase_css;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use url::Url;
 
 #[derive(Debug, Deserialize)]
 struct RawViewport {
@@ -54,6 +56,8 @@ struct RawStyles {
 struct RawSheet {
     href: Option<String>,
     #[serde(default)]
+    base_url: Option<String>,
+    #[serde(default)]
     disabled: bool,
     #[serde(default)]
     media: String,
@@ -61,6 +65,12 @@ struct RawSheet {
     rules: Vec<String>,
     #[serde(default)]
     text_source: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawMetadata {
+    #[serde(default)]
+    base_url: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,6 +85,8 @@ struct RawSnapshot {
     url: String,
     viewport: RawViewport,
     color_scheme: String,
+    #[serde(default)]
+    metadata: RawMetadata,
     nodes: Vec<RawNode>,
     styles: RawStyles,
     stylesheets: Vec<RawSheet>,
@@ -246,6 +258,13 @@ impl Corpus {
         sha256: String,
         by_hash: &mut BTreeMap<String, usize>,
     ) -> Result<()> {
+        // Rules leave the file they are written for: a relative address would then name another one.
+        let page = Url::parse(&raw.url).ok();
+        let rebase = |css: &str, base: &Url| match &page {
+            Some(page) => rebase_css(css, base, page),
+            None => css.to_owned(),
+        };
+        let document = Url::parse(&raw.metadata.base_url).ok().or(page.clone());
         let mut sheets = Vec::new();
         for sheet in &raw.stylesheets {
             // CSSOM rule texts are authoritative; text_source is only the fallback for
@@ -257,6 +276,10 @@ impl Corpus {
                 }
             } else {
                 (sheet.rules.clone(), false)
+            };
+            let texts = match sheet.base_url.as_deref().map(Url::parse) {
+                Some(Ok(base)) => texts.iter().map(|t| rebase(t, &base)).collect(),
+                _ => texts,
             };
             let mut hasher = Sha256::new();
             hasher.update(sheet.href.as_deref().unwrap_or("").as_bytes());
@@ -337,7 +360,14 @@ impl Corpus {
                             .attributes
                             .iter()
                             .flatten()
-                            .map(|a| (a.name.to_ascii_lowercase(), a.value.clone()))
+                            .map(|a| {
+                                let name = a.name.to_ascii_lowercase();
+                                let value = match &document {
+                                    Some(base) if name == "style" => rebase(&a.value, base),
+                                    _ => a.value.clone(),
+                                };
+                                (name, value)
+                            })
                             .collect(),
                         style,
                         pseudo,

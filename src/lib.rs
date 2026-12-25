@@ -15,6 +15,7 @@ mod pace;
 pub mod parity;
 pub mod project;
 pub mod recover;
+pub mod references;
 pub mod responses;
 pub mod semantic;
 pub mod serve;

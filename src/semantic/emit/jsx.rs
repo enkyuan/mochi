@@ -1,6 +1,7 @@
 //! Render a captured subtree as TSX. Pattern parts never come through here:
 //! callers pass `overrides` that replace a node with component JSX. What this
 //! drops or rewrites is counted in [`Stats`] and surfaced in the report.
+use crate::references::{map_css, parse_srcset};
 use crate::semantic::ir::{Doc, NodeId, Whitespace, ascii_ws, collapse_ws};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -284,49 +285,6 @@ pub fn ts_string(s: &str) -> String {
         }
     }
     out.push('\'');
-    out
-}
-
-/// The WHATWG `srcset` candidates: a URL is a run of non-whitespace characters (so a data URI
-/// keeps its comma), trailing commas end a candidate without a descriptor, and a descriptor runs
-/// to the next comma outside parentheses.
-pub fn parse_srcset(value: &str) -> Vec<(&str, &str)> {
-    let b = value.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        while i < b.len() && (b[i] == b',' || ascii_ws(b[i] as char)) {
-            i += 1;
-        }
-        let start = i;
-        while i < b.len() && !ascii_ws(b[i] as char) {
-            i += 1;
-        }
-        if start == i {
-            break;
-        }
-        let mut url = &value[start..i];
-        let mut descriptor = "";
-        if url.ends_with(',') {
-            url = url.trim_end_matches(',');
-        } else {
-            let d0 = i;
-            let mut depth = 0usize;
-            while i < b.len() {
-                match b[i] {
-                    b'(' => depth += 1,
-                    b')' => depth = depth.saturating_sub(1),
-                    b',' if depth == 0 => break,
-                    _ => {}
-                }
-                i += 1;
-            }
-            descriptor = value[d0..i].trim_matches(|c: char| ascii_ws(c));
-        }
-        if !url.is_empty() {
-            out.push((url, descriptor));
-        }
-    }
     out
 }
 
@@ -994,16 +952,18 @@ impl<'a> Jsx<'a> {
             if rewritten.iter().all(Option::is_none) {
                 return value.to_owned();
             }
+            // A size without a file would show as a broken picture at the widths that pick it.
             return candidates
                 .iter()
                 .zip(rewritten)
-                .map(|((url, descriptor), new)| {
-                    let url = new.unwrap_or_else(|| (*url).to_owned());
-                    if descriptor.is_empty() {
+                .filter_map(|((url, descriptor), new)| {
+                    let inline = url.starts_with("data:").then(|| (*url).to_owned());
+                    let url = new.or(inline)?;
+                    Some(if descriptor.is_empty() {
                         url
                     } else {
                         format!("{url} {descriptor}")
-                    }
+                    })
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -1056,7 +1016,10 @@ impl<'a> Jsx<'a> {
                 } else {
                     let body = kept
                         .iter()
-                        .map(|(k, v)| format!("{}: {}", style_key(k), ts_string(v)))
+                        .map(|(k, v)| {
+                            let v = map_css(v, |url| self.urls.and_then(|map| map(url)));
+                            format!("{}: {}", style_key(k), ts_string(&v))
+                        })
                         .collect::<Vec<_>>()
                         .join(", ");
                     out.push(format!("style={{{{ {body} }} as React.CSSProperties}}"));

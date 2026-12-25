@@ -16,6 +16,10 @@ Additional unpublished changes:
   only its position ties the content to its buttons. Translating a page is 4 to 10 times faster.
 - `mochi clone` slows down when a site answers HTTP 429 and stops asking one that keeps refusing.
   An error or bot-check page can no longer be saved as one size of a page that was real before.
+- Pictures from an image service (`/_image?href=…&w=900`, `/_next/image?url=…`) keep one file per
+  picture and size; before, every address with the same path showed the first picture. A relative
+  `url(..)` in a stylesheet is resolved from that stylesheet.
+- Rebuilt pages keep the spaces and line breaks that `white-space` keeps, as in code samples.
 - A fallback font that is not installed (`src: local("Arial")` only) no longer marks a capture
   incomplete, and neither does a picture the site itself answers 404 for. Both are listed as notes.
 - Reconstruction benchmark suite with separate measurement categories, missing-case
