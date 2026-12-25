@@ -177,6 +177,17 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
+/// Tailwind 4 registers its `--tw-*` properties with types. A site made with an older Tailwind
+/// keeps other values in the same names (`--tw-gradient-from: #211f2f var(…)`), and the browser
+/// drops them in a project where the new one registers a color. The names of such a site make way.
+fn parse(bytes: &[u8]) -> Result<RawSnapshot> {
+    let text = std::str::from_utf8(bytes)?;
+    if text.contains("--tw-") && !text.contains("@property --tw-") {
+        return Ok(serde_json::from_str(&text.replace("--tw-", "--tw-site-"))?);
+    }
+    Ok(serde_json::from_str(text)?)
+}
+
 impl Corpus {
     /// Load every `reconstruction/pages/*.json` snapshot below a capture directory.
     pub fn load(capture_dir: &Path) -> Result<Corpus> {
@@ -199,8 +210,7 @@ impl Corpus {
         for file in files {
             let bytes = std::fs::read(&file).with_context(|| format!("read {}", file.display()))?;
             let sha256 = hex(&Sha256::digest(&bytes));
-            let raw: RawSnapshot = serde_json::from_slice(&bytes)
-                .with_context(|| format!("parse {}", file.display()))?;
+            let raw = parse(&bytes).with_context(|| format!("parse {}", file.display()))?;
             let label = file
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -235,7 +245,7 @@ impl Corpus {
 
     /// Add one snapshot from JSON bytes (fixtures and tests; `load` is the normal entry).
     pub fn add_json(&mut self, label: &str, bytes: &[u8]) -> Result<()> {
-        let raw: RawSnapshot = serde_json::from_slice(bytes)?;
+        let raw = parse(bytes)?;
         let mut by_hash: BTreeMap<String, usize> = BTreeMap::new();
         for (i, s) in self.sheets.iter().enumerate() {
             by_hash.insert(s.sha256.clone(), i);

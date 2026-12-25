@@ -339,6 +339,28 @@ fn registered_properties_with_an_initial_value_are_defined() {
 }
 
 #[test]
+fn names_of_an_older_tailwind_make_way_for_the_registered_ones() {
+    let gradient = [
+        ".g { --tw-gradient-from-position: ; --tw-gradient-from: #211f2f var(--tw-gradient-from-position) }",
+        ".g { background-image: linear-gradient(to top, var(--tw-gradient-from), #074170) }",
+    ];
+    let page = [(Some(1), "div", "g")];
+    let recipes = |rules: &[&str]| {
+        let plan = run(&page, FONT, rules);
+        verified(&plan);
+        let css = &plan.files["src/styles/recipes.css"];
+        css.clone() + &plan.classes[&2].replace('_', " ")
+    };
+    let old = recipes(&gradient);
+    assert!(old.contains("var(--tw-site-gradient-from)"), "{old}");
+    assert!(!old.contains("--tw-gradient"), "{old}");
+    // A site made with Tailwind 4 registers the names itself, as the project does.
+    let registered = "@property --tw-gradient-via { syntax: \"<color>\"; inherits: false; initial-value: #0000; }";
+    let new = recipes(&[registered, gradient[0], gradient[1]]);
+    assert!(new.contains("var(--tw-gradient-from)"), "{new}");
+}
+
+#[test]
 fn variables_the_site_never_defines_do_not_make_the_check_incomplete() {
     let p = run(
         &[(Some(1), "div", "a")],

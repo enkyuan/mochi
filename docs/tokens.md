@@ -138,6 +138,10 @@ components), `!important`, registered with `@property`, framework-internal (`--t
 `--radix-*`), dependent on `env()`/`attr()`, or referencing such a variable stay in place;
 `tokens.report.md` lists each group with its reason.
 
+The `--tw-*` names of a site made with a Tailwind before 4 are written `--tw-site-*`. Tailwind 4
+registers those names with types of its own, and the browser drops what an older one puts into
+them: a gradient would turn transparent as soon as the project uses any gradient utility.
+
 ### Breakpoints
 
 Collected from `@media` width conditions and named (`--breakpoint-md` for Tailwind's
