@@ -1,7 +1,7 @@
 //! Candidate generation, scoring against the rule table, claiming, and the
 //! inventory of controls no rule accepted.
 use super::rules::{Candidate, Check, CheckKind, Ctx, RootSel, Rule, eval};
-use super::{Evidence, Primitive, Recognition, Unrecognized, bind};
+use super::{Evidence, Primitive, Recognition, Unrecognized, bind, linked};
 use crate::semantic::ir::{Doc, NodeId, is_interactive_role};
 use crate::semantic::js::JsFacts;
 use crate::semantic::patterns::{Links, RULES};
@@ -474,6 +474,7 @@ pub fn recognize(doc: &Doc, js: &[JsFacts]) -> Recognition {
             }
         }
     }
+    linked::link(doc, &mut out.matches);
     inventory(doc, &claimed, &near, &mut out);
     out
 }

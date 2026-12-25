@@ -403,6 +403,7 @@ fn bound(
         evidence,
         gaps: Vec::new(),
         js: None,
+        linked: None,
     }
 }
 
@@ -461,6 +462,9 @@ pub fn bind(
     m
 }
 
+/// Marks the gap of tabs whose content is not known, which finding it by position closes.
+pub const UNLINKED: &str = "panel content per value is not linked";
+
 fn tabs(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
     let doc = cx.doc;
     let (keys, source) = member_keys(cx, &cand.members);
@@ -491,6 +495,14 @@ fn tabs(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
     let mut root_nodes = vec![cand.root];
     root_nodes.extend(panels.iter().map(|(_, p)| *p));
     let root = doc.lowest_common_ancestor(&root_nodes).unwrap_or(cand.root);
+    // One panel that several tabs name holds whatever the script last put there: it is no
+    // tab's own panel.
+    let shared: Vec<NodeId> = panels
+        .iter()
+        .map(|(_, p)| *p)
+        .filter(|p| panels.iter().filter(|(_, q)| q == p).count() > 1)
+        .collect();
+    panels.retain(|(_, p)| !shared.contains(p));
     m.parts.push(part("Root", root));
     m.parts.push(part("List", cand.root));
     for (i, t) in cand.members.iter().enumerate() {
@@ -510,9 +522,19 @@ fn tabs(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
     }
     if panels.len() != cand.members.len() {
         m.gaps.push(format!(
-            "{} of {} tabs have no tabpanel in the DOM/ARIA; panel content per value is not linked (the original swaps content by script). Tabs.Root wraps the list only",
+            "{} of {} tabs have no tabpanel {}; {UNLINKED} (the original swaps content by script). {}",
             cand.members.len() - panels.len(),
-            cand.members.len()
+            cand.members.len(),
+            if shared.is_empty() {
+                "in the DOM/ARIA"
+            } else {
+                "of their own (they share one)"
+            },
+            if root == cand.root {
+                "Tabs.Root wraps the list only"
+            } else {
+                "Tabs.Root wraps the list and what stands beside it"
+            }
         ));
     }
     if let Some(o) = doc.node(cand.root).attr("aria-orientation") {

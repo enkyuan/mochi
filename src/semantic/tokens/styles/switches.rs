@@ -351,6 +351,14 @@ fn state_class(token: &str, list: &[&str]) -> Option<StateClass> {
     })
 }
 
+/// Does the class say a state (`is-open`, `tab--active`, `hidden`), not what the element is?
+pub fn says_state(token: &str) -> bool {
+    HIDING_UTILITIES.contains(&token)
+        || [OPEN, SELECTED, OFF]
+            .iter()
+            .any(|list| state_class(token, list).is_some())
+}
+
 /// Attributes whose value names a state.
 fn names_state(attr: &str) -> bool {
     matches!(
