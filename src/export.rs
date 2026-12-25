@@ -541,7 +541,7 @@ struct DocumentCapture {
 /// Constructs that hide those from a text check (namespace prefixes, character
 /// references, DTD entities, XSLT, CSS escapes, non-UTF-8 encodings) are refused
 /// too. Such files are refused (and reported) instead of rewritten.
-fn svg_hazard(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn svg_hazard(bytes: &[u8]) -> Option<&'static str> {
     static HAZARDS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         [
             // A namespace prefix (`<svg:script>`, `<h:script>`) names the same element.

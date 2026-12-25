@@ -326,3 +326,124 @@ async fn a_site_that_asks_for_fewer_requests_gets_them_and_every_file_arrives() 
     .unwrap();
     server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pictures_from_other_hosts_are_copied_and_nothing_else() {
+    use axum::http::{HeaderMap, StatusCode};
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nmoved";
+    let app = Router::new()
+        .route(
+            "/u/7",
+            get(
+                |Query(q): Query<HashMap<String, String>>, headers: HeaderMap| async move {
+                    let sent = |name: &str| headers[name].to_str().unwrap().to_owned();
+                    assert!(sent("accept").starts_with("image/avif,image/webp"));
+                    assert_eq!(sent("referer"), "http://127.0.0.1:9/");
+                    (
+                        [("content-type", "image/webp")],
+                        format!("seven at {}", q["s"]),
+                    )
+                },
+            ),
+        )
+        .route(
+            "/moved.png",
+            get(|| async { axum::response::Redirect::to("/real") }),
+        )
+        .route(
+            "/real",
+            get(|| async { ([("content-type", "binary/octet-stream")], PNG) }),
+        )
+        .route(
+            "/page.png",
+            get(|| async { axum::response::Html("sign in") }),
+        )
+        .route("/gone.png", get(|| async { StatusCode::NOT_FOUND }))
+        .route(
+            "/{name}",
+            get(
+                |axum::extract::Path(name): axum::extract::Path<String>| async move {
+                    let body = match name.as_str() {
+                        "plain.svg" => "<svg/>",
+                        _ => "<svg><script>1</script></svg>",
+                    };
+                    ([("content-type", "image/svg+xml")], body)
+                },
+            ),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    // The same machine under another name is another host.
+    let site = url::Url::parse("http://127.0.0.1:9/").unwrap();
+    let base = site.clone();
+    let at = move |path: &str| url::Url::parse(&format!("http://localhost:{port}{path}")).unwrap();
+    let urls: BTreeSet<_> = [
+        "/u/7?s=64",
+        "/u/7?s=128",
+        "/moved.png",
+        "/plain.svg",
+        "/script.svg",
+        "/page.png",
+        "/gone.png",
+    ]
+    .iter()
+    .map(|path| at(path))
+    .chain(
+        [
+            "https://www.google-analytics.com/collect?v=1",
+            "http://127.0.0.1:9/own.png",
+        ]
+        .map(|url| url::Url::parse(url).unwrap()),
+    )
+    .collect();
+    let (report, refused) = tokio::task::spawn_blocking(move || {
+        let mut report = mochi::mirror::MirrorReport::default();
+        mochi::external::copy(&base, &root, urls.clone(), 3, &mut report).unwrap();
+        // A public page cannot point at a private network.
+        let mut refused = mochi::mirror::MirrorReport::default();
+        let public = url::Url::parse("https://site.example/").unwrap();
+        mochi::external::copy(&public, &root, urls, 3, &mut refused).unwrap();
+        (report, refused)
+    })
+    .await
+    .unwrap();
+    server.abort();
+    assert_eq!(report.external_fetched, 4);
+    let mut failures: Vec<String> = report
+        .failures
+        .iter()
+        .map(|f| {
+            let name = f["url"].as_str().unwrap().rsplit('/').next().unwrap();
+            format!(
+                "{name} {}",
+                f["error"].as_str().unwrap().split(": ").last().unwrap()
+            )
+        })
+        .collect();
+    failures.sort();
+    assert_eq!(
+        failures,
+        [
+            "gone.png HTTP 404 Not Found",
+            "page.png not a picture, font or media file (\"text/html; charset=utf-8\")",
+            "script.svg script element",
+        ]
+    );
+    assert_eq!(refused.external_fetched, 0);
+    assert_eq!(refused.failures.len(), 8);
+    let index = mochi::responses::Responses::load(tmp.path()).unwrap();
+    for (path, body) in [
+        ("/u/7?s=64", &b"seven at 64"[..]),
+        ("/u/7?s=128", b"seven at 128"),
+        ("/moved.png", PNG),
+        ("/plain.svg", b"<svg/>"),
+    ] {
+        let stored = index.find(&at(path), &site).unwrap();
+        assert!(stored.file.starts_with(".mochi-responses/hosts/localhost/"));
+        assert_eq!(std::fs::read(tmp.path().join(&stored.file)).unwrap(), body);
+    }
+    assert!(index.find(&at("/script.svg"), &site).is_none());
+}

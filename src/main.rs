@@ -262,9 +262,13 @@ fn main() -> Result<()> {
                 crawl::clone_with_options(&url, &out, &options, &pipeline)?
             };
             println!(
-                "Saved {} pages and {} assets to {} ({} failures; see manifest.json)",
+                "Saved {} pages and {} assets{} to {} ({} failures; see manifest.json)",
                 report.saved_pages,
                 report.assets_fetched,
+                match report.external_fetched {
+                    0 => String::new(),
+                    n => format!(", {n} from other hosts,"),
+                },
                 out.display(),
                 report.failures.len()
             );

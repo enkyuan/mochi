@@ -19,6 +19,9 @@ Additional unpublished changes:
 - Pictures from an image service (`/_image?href=…&w=900`, `/_next/image?url=…`) keep one file per
   picture and size; before, every address with the same path showed the first picture. A relative
   `url(..)` in a stylesheet is resolved from that stylesheet.
+- `mochi clone --source-evidence` also copies the pictures, fonts and media that a page takes from
+  other hosts, and a rebuilt page serves them itself. Trackers, scripts and stylesheets of other
+  hosts are not requested; what could not be copied is under `failures` and stays a link.
 - Rebuilt pages keep the spaces and line breaks that `white-space` keeps, as in code samples.
 - A fallback font that is not installed (`src: local("Arial")` only) no longer marks a capture
   incomplete, and neither does a picture the site itself answers 404 for. Both are listed as notes.

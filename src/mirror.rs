@@ -172,7 +172,7 @@ fn place(root: &Path, u: &Url, content_type: &str, bytes: &[u8]) -> Result<PathB
 }
 
 /// Save a response and record which address it answers; `false` when the file was there already.
-fn keep(
+pub(crate) fn keep(
     site: &Path,
     index: &mut Responses,
     base: &Url,
@@ -180,7 +180,17 @@ fn keep(
     bytes: &[u8],
     content_type: String,
 ) -> Result<bool> {
-    let path = place(site, u, &content_type, bytes)?;
+    let path = if same_site(u, base) {
+        place(site, u, &content_type, bytes)?
+    } else {
+        let host = u.host_str().context("address without a host")?;
+        place(
+            &site.join(responses::HOSTS).join(host),
+            u,
+            &content_type,
+            bytes,
+        )?
+    };
     let stored = Stored {
         file: path
             .strip_prefix(site)?
@@ -228,10 +238,31 @@ pub fn fetch(client: &Client, u: &Url, rsc: bool) -> Result<(Vec<u8>, String)> {
     ensure!(bytes.len() as u64 <= MAX_BODY, "response exceeds 64 MiB");
     Ok((bytes, mime))
 }
+/// `f` of every URL at the same time; the results in order.
+pub(crate) fn parallel<T: Send>(
+    urls: &[Url],
+    f: impl Fn(&Url) -> Result<T> + Sync,
+) -> Vec<Result<T>> {
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = urls.iter().map(|u| scope.spawn(|| f(u))).collect();
+        workers
+            .into_iter()
+            .map(|worker| {
+                worker
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("asset worker panicked"))
+                    .and_then(|response| response)
+            })
+            .collect()
+    })
+}
+
 #[derive(Default, serde::Serialize)]
 pub struct MirrorReport {
     pub saved_pages: usize,
     pub assets_fetched: usize,
+    /// Pictures, fonts and media from other hosts.
+    pub external_fetched: usize,
     pub cache_revalidations: usize,
     pub failures: Vec<serde_json::Value>,
 }
@@ -377,32 +408,16 @@ fn mirror_inner(
             batch.push(u);
         }
         let cache_ref = cache.as_ref();
-        let responses: Vec<_> = std::thread::scope(|scope| {
-            let workers: Vec<_> = batch
-                .iter()
-                .map(|u| {
-                    scope.spawn(move || {
-                        if let Some(cache) = cache_ref {
-                            cache.fetch(client, u)
-                        } else {
-                            fetch(client, u, false).map(|(bytes, content_type)| AssetResponse {
-                                bytes,
-                                content_type,
-                                reused: false,
-                            })
-                        }
-                    })
+        let responses = parallel(&batch, |u| {
+            if let Some(cache) = cache_ref {
+                cache.fetch(client, u)
+            } else {
+                fetch(client, u, false).map(|(bytes, content_type)| AssetResponse {
+                    bytes,
+                    content_type,
+                    reused: false,
                 })
-                .collect();
-            workers
-                .into_iter()
-                .map(|worker| {
-                    worker
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("asset worker panicked"))
-                        .and_then(|response| response)
-                })
-                .collect()
+            }
         });
         // Apply in discovery order even when downloads finish in a different order.
         // This preserves collision handling and keeps all filesystem writes sequential.

@@ -241,3 +241,111 @@ async fn what_every_visitor_misses_is_noted_and_what_the_capture_missed_is_an_is
     .unwrap();
     server.abort();
 }
+
+/// From the browser to the project: pictures of an image service, of another host, written by a
+/// script, and named by a stylesheet in a folder of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires installed Chrome; run cargo test --test source_browser -- --ignored"]
+async fn every_picture_a_page_shows_is_in_the_project() {
+    use axum::{Router, extract::Query, response::Html, routing::get};
+    use mochi::semantic::project::{Framework, Options, StyleSource, assemble};
+    use std::collections::HashMap;
+    fn picture(name: &str) -> impl axum::response::IntoResponse + use<> {
+        let svg = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><title>{name}</title></svg>"
+        );
+        ([("content-type", "image/svg+xml")], svg)
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let page = format!(
+        r#"<!doctype html><title>Pictures</title><link rel=stylesheet href=/css/main.css>
+<h1 class=hero>Pictures</h1><img src="/_image?href=/a.png&w=9"><img src="/_image?href=/b.png&w=9">
+<img src="http://localhost:{port}/avatar/7?s=9"><p id=late></p>
+<script>late.innerHTML='<img src="/_image?href=/c.png&w=9" srcset="/_image?href=/c.png&w=9 1x, /_image?href=/c.png&w=18 2x">'</script>"#
+    );
+    let app = Router::new()
+        .route("/", get(move || async { Html(page) }))
+        .route(
+            "/css/main.css",
+            get(|| async {
+                let css = ".hero{background-image:url(../img/hero.svg)}";
+                ([("content-type", "text/css")], css)
+            }),
+        )
+        .route("/img/hero.svg", get(|| async { picture("hero") }))
+        .route("/favicon.ico", get(|| async { picture("icon") }))
+        .route("/avatar/7", get(|| async { picture("seven") }))
+        .route(
+            "/_image",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                picture(&format!("{} at {}", q["href"], q["w"]))
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    tokio::task::spawn_blocking(move || {
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("clone");
+        let options = crawl::Options {
+            max_pages: 1,
+            extract: false,
+            keep_trackers: false,
+            ignore_robots: false,
+        };
+        let source = evidence::CaptureOptions {
+            viewports: vec!["1440x900".parse().unwrap()],
+        };
+        let report = crawl::clone_with_evidence(
+            &format!("http://127.0.0.1:{port}/"),
+            &out,
+            &options,
+            &crawl::PipelineOptions::default(),
+            &source,
+        )
+        .unwrap();
+        assert_eq!(report.external_fetched, 1);
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        let options = Options {
+            framework: Framework::TanstackStart,
+            viewport: None,
+            routes: None,
+            tokens: true,
+            styles: StyleSource::Translated,
+        };
+        let project = assemble(&out, &options).unwrap();
+        let text = |path: &str| {
+            let bytes = project.files.get(path).unwrap_or_else(|| {
+                panic!(
+                    "{path} is not in {:?}",
+                    project.files.keys().collect::<Vec<_>>()
+                )
+            });
+            String::from_utf8(bytes.clone()).unwrap()
+        };
+        for (path, name) in [
+            ("a-9w.svg", "/a.png at 9"),
+            ("b-9w.svg", "/b.png at 9"),
+            ("c-9w.svg", "/c.png at 9"),
+            ("c-18w.svg", "/c.png at 18"),
+            ("img/hero.svg", "hero"),
+            ("external/localhost/avatar/7-9w.svg", "seven"),
+        ] {
+            let svg = text(&format!("public/{path}"));
+            assert!(
+                svg.contains(&format!("<title>{name}</title>")),
+                "{path}: {svg}"
+            );
+        }
+        let page = text("src/pages/home.tsx");
+        assert!(
+            page.contains("srcSet=\"/c-9w.svg 1x, /c-18w.svg 2x\""),
+            "{page}"
+        );
+        assert!(!page.contains("_image") && !page.contains("http"), "{page}");
+        let gaps = project.report.gaps.join("\n");
+        assert!(!gaps.contains("assets:"), "{gaps}");
+    })
+    .await
+    .unwrap();
+    server.abort();
+}

@@ -1,7 +1,7 @@
 use crate::{
-    analysis, edit, evidence, mirror,
+    analysis, edit, evidence, external, mirror,
     pace::{self, Seen},
-    trackers,
+    references, trackers,
 };
 use anyhow::{Context, Result, ensure};
 use headless_chrome::{Browser, LaunchOptions};
@@ -577,17 +577,33 @@ fn clone_internal(
         .map_or(0, |d| d.as_millis() as u64);
     drop(browser);
     ensure!(!pages.is_empty(), "no pages loaded: {skipped:?}");
-    let assets = assets
+    let mut assets = assets
         .lock()
         .map_err(|_| anyhow::anyhow!("capture lock poisoned"))?
         .clone();
+    // What the captured pages show, or would at another width: scripts may have written it.
+    let mut elsewhere = BTreeSet::new();
+    let snapshots = metadata
+        .iter()
+        .filter_map(|page| page["source_evidence"].as_array())
+        .flatten();
+    for snapshot in snapshots.filter_map(Value::as_str) {
+        let capture = evidence::load(out, Path::new(snapshot))?;
+        for url in references::in_capture(&capture) {
+            if mirror::same_site(&url, &base) {
+                assets.insert(url);
+            } else {
+                elsewhere.insert(url);
+            }
+        }
+    }
     let site = out.join("site");
     let mirror = if source.is_some() {
         mirror::mirror_with_client_sources
     } else {
         mirror::mirror_with_options
     };
-    let report = mirror(
+    let mut report = mirror(
         &client,
         &pages,
         assets,
@@ -597,6 +613,9 @@ fn clone_internal(
             cache_dir: pipeline.cache_dir.clone(),
         },
     )?;
+    if !elsewhere.is_empty() {
+        external::copy(&base, &site, elsewhere, pipeline.jobs, &mut report)?;
+    }
     edit::localize(&site, &base)?;
     if !options.keep_trackers {
         trackers::strip(&site)?;
@@ -604,7 +623,7 @@ fn clone_internal(
     std::fs::write(
         out.join("manifest.json"),
         serde_json::to_vec_pretty(
-            &json!({"source":base,"render_backend":if software_gpu{"swiftshader"}else{"default"},"hide_scrollbars":source.is_some(),"browser":browser_version,"capturedAt":captured_at,"pages":metadata,"assets_fetched":report.assets_fetched,"cache_revalidations":report.cache_revalidations,"failures":report.failures,"skipped":skipped,"external_hosts":*external.lock().map_err(|_|anyhow::anyhow!("capture lock poisoned"))?}),
+            &json!({"source":base,"render_backend":if software_gpu{"swiftshader"}else{"default"},"hide_scrollbars":source.is_some(),"browser":browser_version,"capturedAt":captured_at,"pages":metadata,"assets_fetched":report.assets_fetched,"external_fetched":report.external_fetched,"cache_revalidations":report.cache_revalidations,"failures":report.failures,"skipped":skipped,"external_hosts":*external.lock().map_err(|_|anyhow::anyhow!("capture lock poisoned"))?}),
         )?,
     )?;
     ensure!(
