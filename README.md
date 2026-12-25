@@ -54,6 +54,7 @@ example/
     about/index.html
     _next/static/...       # when present on a Next.js site
     assets/...            # original asset paths vary by site
+    .mochi-responses/     # which file answers which address, query strings included
   extract/                # only with --extract
     page-00000.json
     page-00000.txt

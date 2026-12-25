@@ -1,4 +1,7 @@
-use crate::util;
+use crate::{
+    responses::{Responses, Stored},
+    util,
+};
 use axum::{
     Router,
     body::Body,
@@ -7,16 +10,27 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
-async fn file(State(root): State<PathBuf>, mut req: Request) -> Response {
+struct Site {
+    root: PathBuf,
+    responses: Responses,
+}
+
+async fn file(State(site): State<Arc<Site>>, req: Request) -> Response {
+    let root = &site.root;
     let uri = req.uri().clone();
     let url = match url::Url::parse(&format!("http://localhost{uri}")) {
         Ok(u) => u,
         Err(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
+    // Another query of the same path can have another answer.
+    let stored = site.responses.find(&url, &url);
+    if let Some(local) = stored.and_then(|s| Responses::path(root, s).ok()) {
+        return send(req, local, stored).await;
+    }
     let mut path = url.path().to_string();
     if path == "/_next/image"
         && let Some((_, src)) = url.query_pairs().find(|(k, _)| k == "url")
@@ -38,7 +52,7 @@ async fn file(State(root): State<PathBuf>, mut req: Request) -> Response {
             return StatusCode::BAD_REQUEST.into_response();
         }
     }
-    let Ok(mut local) = util::contained(&root, &path) else {
+    let Ok(mut local) = util::contained(root, &path) else {
         return StatusCode::FORBIDDEN.into_response();
     };
     if (url.query_pairs().any(|(k, _)| k == "_rsc")
@@ -50,18 +64,28 @@ async fn file(State(root): State<PathBuf>, mut req: Request) -> Response {
         local = local.join("index.html")
     }
     // Recheck final components, including index files, for symlinks.
-    if util::checked_path(&root, &local).is_err() {
+    if util::checked_path(root, &local).is_err() {
         return StatusCode::FORBIDDEN.into_response();
     }
+    send(req, local, None).await
+}
+
+async fn send(mut req: Request, local: PathBuf, stored: Option<&Stored>) -> Response {
     *req.uri_mut() = Uri::from_static("/");
     match ServeFile::new(&local).oneshot(req).await {
         Ok(response) => {
             let (mut parts, body) = response.into_parts();
-            if local.extension().is_some_and(|s| s == "rsc") {
-                parts.headers.insert(
-                    "content-type",
-                    axum::http::HeaderValue::from_static("text/x-component"),
-                );
+            let content_type = if local.extension().is_some_and(|s| s == "rsc") {
+                Some("text/x-component")
+            } else {
+                stored.map(|s| s.content_type.as_str())
+            };
+            if let Some(value) = content_type
+                && !value.is_empty()
+                && parts.status.is_success()
+                && let Ok(value) = value.parse()
+            {
+                parts.headers.insert("content-type", value);
             }
             Response::from_parts(parts, Body::new(body))
         }
@@ -69,7 +93,13 @@ async fn file(State(root): State<PathBuf>, mut req: Request) -> Response {
     }
 }
 pub fn router(root: PathBuf) -> Router {
-    Router::new().fallback(get(file)).with_state(root)
+    let responses = Responses::load(&root).unwrap_or_else(|error| {
+        eprintln!("answers by query string are not served: {error:#}");
+        Responses::default()
+    });
+    Router::new()
+        .fallback(get(file))
+        .with_state(Arc::new(Site { root, responses }))
 }
 pub async fn serve(path: PathBuf, port: u16) -> anyhow::Result<()> {
     let root = util::site_dir(&path).canonicalize()?;

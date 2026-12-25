@@ -1,7 +1,7 @@
 use axum::{Router, extract::Query, http::HeaderMap, routing::get};
 use std::collections::{BTreeSet, HashMap};
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mirror_preserves_html_rsc_and_reports_asset_collisions() {
+async fn mirror_preserves_html_rsc_and_every_answer_of_an_asset_path() {
     const HTML: &str = r#"<h1>Acme</h1><script>self.__next_f.push([1,"0:null\n"])</script><img src="/image.svg?v=1"><img src="/image.svg?v=2">"#;
     let app = Router::new()
         .route(
@@ -48,15 +48,91 @@ async fn mirror_preserves_html_rsc_and_reports_asset_collisions() {
     .await
     .unwrap();
     assert_eq!(report.saved_pages, 1);
-    assert_eq!(report.assets_fetched, 1);
-    assert_eq!(report.failures.len(), 1);
-    assert!(
-        report.failures[0]["error"]
-            .as_str()
-            .unwrap()
-            .contains("collision")
-    );
+    assert_eq!(report.assets_fetched, 2);
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
     server.abort();
+    for (query, body) in [("?v=1", "1"), ("?v=2", "2"), ("?v=3", "1"), ("", "1")] {
+        let (status, _, got) = served(tmp.path(), &format!("/image.svg{query}")).await;
+        assert_eq!((status, got.as_str()), (200, body), "{query}");
+    }
+}
+
+/// Status, content type and body the preview server answers for `path`.
+async fn served(site: &std::path::Path, path: &str) -> (u16, String, String) {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let request = axum::http::Request::builder()
+        .uri(path)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = mochi::serve::router(site.to_path_buf())
+        .oneshot(request)
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let kind = response.headers().get("content-type");
+    let kind = kind.map_or(String::new(), |v| v.to_str().unwrap().to_owned());
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, kind, String::from_utf8_lossy(&body).into_owned())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_image_service_gives_one_file_per_picture_and_size() {
+    const HTML: &str = r#"<img src="/_image?href=%2Fa.png&amp;w=900"><img src="/_image?href=%2Fb.png&amp;w=900" srcset="/_image?href=%2Fb.png&amp;w=900 1x, /_image?href=%2Fb.png&amp;w=1800 2x"><img src="/avatar/7"><img src="data:image/svg+xml,%3Csvg filter='url(%23noise)'%3E">"#;
+    let app = Router::new()
+        .route("/", get(|| async { axum::response::Html(HTML) }))
+        .route(
+            "/avatar/7",
+            get(|| async { ([("content-type", "image/png")], "seven") }),
+        )
+        .route(
+            "/_image",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                (
+                    [("content-type", "image/webp")],
+                    format!("{} at {}", q["href"], q["w"]),
+                )
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    let report = tokio::task::spawn_blocking(move || {
+        let client = reqwest::blocking::Client::new();
+        mochi::mirror::mirror(&client, &[base], BTreeSet::new(), &root).unwrap()
+    })
+    .await
+    .unwrap();
+    server.abort();
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    let webp = |href: &str, w: u32| (200, "image/webp".to_owned(), format!("{href} at {w}"));
+    let missing = (404, String::new(), String::new());
+    // An edit of the site's text leaves the addresses alone.
+    let edit = mochi::edit::Replacer::new("image", "picture", true, false).unwrap();
+    mochi::edit::replace(tmp.path(), &edit).unwrap();
+    for (path, want) in [
+        ("/_image?href=%2Fa.png&w=900", webp("/a.png", 900)),
+        ("/_image?href=%2Fb.png&w=900", webp("/b.png", 900)),
+        ("/_image?href=%2Fb.png&w=1800", webp("/b.png", 1800)),
+        // No picture rather than another one.
+        ("/_image?href=%2Fc.png&w=900", missing.clone()),
+        ("/_image", missing),
+        (
+            "/avatar/7",
+            (200, "image/png".to_owned(), "seven".to_owned()),
+        ),
+    ] {
+        assert_eq!(served(tmp.path(), path).await, want, "{path}");
+    }
+    let names: Vec<String> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("_image"))
+        .collect();
+    assert_eq!(names.len(), 3);
+    assert!(names.iter().all(|n| n.ends_with(".webp")), "{names:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -117,7 +193,7 @@ fn javascript_url_constructors_are_not_css_resources() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn versioned_javascript_keeps_exact_response_receipts_despite_mirror_collisions() {
+async fn versioned_javascript_keeps_both_versions_and_exact_response_receipts() {
     let app = Router::new()
         .route(
             "/",
@@ -151,9 +227,15 @@ async fn versioned_javascript_keeps_exact_response_receipts_despite_mirror_colli
             &mochi::mirror::DownloadOptions::default(),
         )
         .unwrap();
-        assert_eq!(report.failures.len(), 1, "path collision remains explicit");
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        let index = mochi::responses::Responses::load(root.path()).unwrap();
         for version in [1, 2] {
             let url = base.join(&format!("module.js?v={version}")).unwrap();
+            let stored = index.find(&url, &base).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.path().join(&stored.file)).unwrap(),
+                format!("export const version={version};")
+            );
             let hash = mochi::cache::fingerprint(url.as_str().as_bytes());
             assert_eq!(
                 std::fs::read_to_string(root.path().join(format!(".mochi-source/{hash}.blob")))
