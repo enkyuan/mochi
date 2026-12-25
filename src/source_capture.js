@@ -1,13 +1,20 @@
 async (limits) => {
   window.__mochiCapturedNodes=[];
-  const nodes = [], styles = [], sheets = [], fonts = [], resources = [], issues = [], surfaces = {}, animation_states = {};
+  const nodes = [], styles = [], sheets = [], fonts = [], resources = [], issues = [], notes = [], surfaces = {}, animation_states = {};
   const styleIds = new Map(), seenSheets = new Set(), strings = [], stringIds = new Map();
   const internString = value => { if(stringIds.has(value)) return stringIds.get(value); const id=strings.length; if(!charge(value)) return null; strings.push(value); stringIds.set(value,id); return id; };
   const encoder = new TextEncoder();
   let bytes = 1024, ruleCount = 0, rootRuleCount = 0;
-  const issue = (code, detail, node = null) => {
-    if (issues.length < 32) issues.push({code, detail: Array.from(String(detail)).slice(0, 256).join(''), node});
+  const add = (list, code, detail, node) => {
+    if (list.length < 32) list.push({code, detail: Array.from(String(detail)).slice(0, 256).join(''), node});
   };
+  // An issue is something this capture could not see. A note is something that is missing for every
+  // visitor of the page: what the capture recorded is what the page shows.
+  const issue = (code, detail, node = null) => add(issues, code, detail, node);
+  const note = (code, detail) => { if (!notes.some(n => n.code === code && n.detail === detail)) add(notes, code, detail, null); };
+  const absent = new Set();
+  for (const {name, responseStatus} of performance.getEntriesByType('resource'))
+    if (responseStatus === 404 || responseStatus === 410) absent.add(name);
   const charge = value => {
     const size = encoder.encode(JSON.stringify(value)).length + 2;
     if (bytes + size > limits.bytes - 65536) { issue('byte_limit', 'Source evidence byte budget reached'); return false; }
@@ -181,8 +188,12 @@ async (limits) => {
   const queue = [...document.styleSheets, ...document.adoptedStyleSheets].map(sheet => [sheet, 0]);
   for (const link of document.querySelectorAll('link[rel~="stylesheet"]'))
     if (!link.disabled && !link.sheet) issue('stylesheet_unavailable', link.href || 'Stylesheet has not loaded');
-  for (const image of document.images)
-    if (image.getClientRects().length && (!image.complete || (image.currentSrc && !image.naturalWidth))) issue('image_unavailable', image.currentSrc || image.src);
+  for (const image of document.images) {
+    if (!image.getClientRects().length || (image.complete && (!image.currentSrc || image.naturalWidth))) continue;
+    const url = image.currentSrc || image.src;
+    if (absent.has(url)) note('resource_absent', url);
+    else issue('image_unavailable', url);
+  }
   for (let cursor = 0; cursor < queue.length; cursor++) {
     const [sheet, importDepth] = queue[cursor];
     if (seenSheets.has(sheet)) continue;
@@ -233,16 +244,30 @@ async (limits) => {
     }
     if (ruleCount > limits.rules) break;
   }
-  for (const font of document.fonts)
-    if (font.status === 'error') issue('font_unavailable', font.family);
+  // A face made of `local()` names only fails on every machine without that font, and the text falls
+  // through to the next family: metric fallbacks for a web font (Next.js, Fontaine) all look like this.
+  const familyName = value => value.trim().replace(/^(["'])(.*)\1$/, '$2').toLowerCase();
+  const localOnly = ({src = ''}) => { const names = src.replace(/"[^"]*"|'[^']*'/g, ''); return /\blocal\(/i.test(names) && !/\burl\(/i.test(names); };
+  for (const font of document.fonts) {
+    if (font.status !== 'error') continue;
+    const rules = fonts.map(f => f.descriptors).filter(d => familyName(d['font-family'] || '') === familyName(font.family));
+    const same = rules.filter(d => (d['font-weight'] || 'normal') === font.weight && (d['font-style'] || 'normal') === font.style
+      && (d['unicode-range'] || 'U+0-10FFFF') === font.unicodeRange);
+    const faces = same.length ? same : rules;
+    if (faces.length && faces.every(localOnly)) note('font_not_installed', font.family);
+    else issue('font_unavailable', font.family);
+  }
+  const linkedSheets = new Set(Array.from(document.querySelectorAll('link[rel~="stylesheet"]'), link => link.href));
   const seenResources = new Set();
   for (const resource of performance.getEntriesByType('resource')) {
     if (seenResources.has(resource.name)) continue;
     seenResources.add(resource.name);
     const record = {url: resource.name, initiator: resource.initiatorType,
       response_status: typeof resource.responseStatus === 'number' ? resource.responseStatus : null};
-    if (record.response_status >= 400 && ['link', 'css', 'img'].includes(record.initiator))
-      issue('resource_unavailable', resource.name);
+    if (record.response_status >= 400 && ['link', 'css', 'img'].includes(record.initiator)) {
+      if (absent.has(resource.name) && !linkedSheets.has(resource.name)) note('resource_absent', resource.name);
+      else issue('resource_unavailable', resource.name);
+    }
     if (!bounded(record.url) || !charge(record)) break;
     if (resources.length >= 10000) { issue('resource_limit', 'Resource observation budget reached'); break; }
     resources.push(record);
@@ -252,7 +277,7 @@ async (limits) => {
     viewport: {width: innerWidth, height: innerHeight}, color_scheme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
     state: 'initial', scope: 'light-dom-cssom-before-after',
     nodes, surfaces, animation_states, styles:{strings,maps:styles}, stylesheets: sheets, fonts, resources, screenshot: null,
-    complete: issues.length === 0, issues: issues.map(item => ({...item, node: item.node !== null && item.node < nodes.length ? item.node : null}))};
+    complete: issues.length === 0, issues: issues.map(item => ({...item, node: item.node !== null && item.node < nodes.length ? item.node : null})), notes};
   window.__mochiFramesFrozen=true;
   const output = JSON.stringify(result);
   if (encoder.encode(output).length > limits.bytes) throw new Error('Source evidence exceeds final byte budget');

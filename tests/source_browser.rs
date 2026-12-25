@@ -157,3 +157,87 @@ async fn capture_budgets_and_cross_origin_stylesheets_preserve_evidence() {
     server.abort();
     remote_server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires installed Chrome; run cargo test --test source_browser -- --ignored"]
+async fn what_every_visitor_misses_is_noted_and_what_the_capture_missed_is_an_issue() {
+    use axum::{Router, http::StatusCode, response::Html, routing::get};
+    const FACES: &str = r#"<!doctype html><style>
+        @font-face {font-family: "Body fallback"; src: local("Mochi Font Nobody Installs"); size-adjust: 105%;}
+        @font-face {font-family: Broken; src: local("Mochi Font Nobody Installs"), url(/broken.woff2);}
+        p {font-family: "Body fallback", sans-serif} b {font-family: Broken, serif}</style>"#;
+    let app = Router::new()
+        .route(
+            "/absent",
+            get(|| async {
+                Html(format!(
+                    "{FACES}<p>text</p><img src=/gone.png><img src=/removed.png>"
+                ))
+            }),
+        )
+        .route(
+            "/missed",
+            get(|| async { Html(format!("{FACES}<b>text</b><img src=/busy.png>")) }),
+        )
+        .route("/removed.png", get(|| async { StatusCode::GONE }))
+        .route(
+            "/busy.png",
+            get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+        )
+        .route("/broken.woff2", get(|| async { vec![0u8; 64] }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    tokio::task::spawn_blocking(move || {
+        let browser = launch();
+        let tab = browser.new_tab().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let options = evidence::CaptureOptions {
+            viewports: vec!["375x812".parse().unwrap()],
+        };
+        let capture = |page: usize, path: &str| {
+            tab.navigate_to(base.join(path).unwrap().as_str())
+                .unwrap()
+                .wait_until_navigated()
+                .unwrap();
+            let paths = evidence::capture_page(&tab, root.path(), page, &options, &base).unwrap();
+            evidence::load(root.path(), std::path::Path::new(&paths[0])).unwrap()
+        };
+        let codes = |list: &[evidence::Issue]| {
+            let mut codes: Vec<String> = list
+                .iter()
+                .map(|i| format!("{} {}", i.code, i.detail.rsplit('/').next().unwrap()))
+                .collect();
+            codes.sort();
+            codes.dedup();
+            codes
+        };
+        let absent = capture(0, "absent");
+        assert_eq!(codes(&absent.issues), Vec::<String>::new());
+        assert_eq!(
+            codes(&absent.notes),
+            [
+                "font_not_installed Body fallback",
+                "resource_absent gone.png",
+                "resource_absent removed.png"
+            ]
+        );
+        absent.require_complete().unwrap();
+        let missed = capture(1, "missed");
+        assert_eq!(
+            codes(&missed.issues),
+            [
+                "font_unavailable Broken",
+                "image_unavailable busy.png",
+                "resource_unavailable busy.png"
+            ]
+        );
+        assert!(missed.require_complete().is_err());
+        let report = evidence::inspect(root.path()).unwrap();
+        assert_eq!(report.complete, 1);
+        assert_eq!(report.captures[0].notes.len(), 3, "the report names them");
+    })
+    .await
+    .unwrap();
+    server.abort();
+}

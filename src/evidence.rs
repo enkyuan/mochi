@@ -266,6 +266,11 @@ pub struct Capture {
     pub screenshot: Option<Screenshot>,
     pub complete: bool,
     pub issues: Vec<Issue>,
+    /// What is missing for every visitor, so the capture is complete without it: a fallback font
+    /// that is not installed (`font_not_installed`), a file the site answers 404 or 410 for
+    /// (`resource_absent`). Never a reason to refuse a capture.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Issue>,
 }
 
 fn fields(map: &BTreeMap<String, String>) -> Result<()> {
@@ -315,10 +320,13 @@ impl Capture {
             "complete source capture has no nodes"
         );
         ensure!(
-            self.issues.len() <= 32 && self.nodes.len() <= MAX_NODES && self.styles.len() <= 4096,
+            self.issues.len() <= 32
+                && self.notes.len() <= 32
+                && self.nodes.len() <= MAX_NODES
+                && self.styles.len() <= 4096,
             "source capture limit exceeded"
         );
-        for issue in &self.issues {
+        for issue in self.issues.iter().chain(&self.notes) {
             ensure!(
                 !issue.code.is_empty()
                     && issue.code.len() <= 64
@@ -978,6 +986,9 @@ pub struct PageSummary {
     pub nodes: usize,
     pub complete: bool,
     pub issues: Vec<String>,
+    /// [`Capture::notes`] as `code: detail`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     pub sha256: String,
 }
 #[derive(Debug, Serialize)]
@@ -1403,6 +1414,11 @@ pub(crate) fn inventory(root: &Path) -> Result<Report> {
             nodes: capture.nodes.len(),
             complete,
             issues,
+            notes: capture
+                .notes
+                .into_iter()
+                .map(|n| format!("{}: {}", n.code, n.detail))
+                .collect(),
         });
     }
     report.scrolled = scrolled_inventory(&root, &report.captures, manifest_sha256.as_deref())?;
