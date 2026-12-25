@@ -2,7 +2,7 @@
 //! callers pass `overrides` that replace a node with component JSX. What this
 //! drops or rewrites is counted in [`Stats`] and surfaced in the report.
 use crate::references::{map_css, parse_srcset};
-use crate::semantic::ir::{Doc, NodeId, Whitespace, ascii_ws, collapse_ws};
+use crate::semantic::ir::{Doc, NodeId, Whitespace, ascii_ws, collapse_ws, is_blank};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
@@ -307,6 +307,11 @@ fn jsx_text(s: &str) -> String {
             '>' => out.push_str("{'>'}"),
             // A literal "&amp;" in the text must not be decoded again by JSX.
             '&' if entity_at(&s[i..]) => out.push_str("{'&'}"),
+            // Nobody sees these in the source, and compilers trim them at the end of a line.
+            '\u{a0}' => out.push_str("&nbsp;"),
+            c if !c.is_ascii() && c.is_whitespace() => {
+                out.push_str(&format!("&#x{:x};", u32::from(c)));
+            }
             c => out.push(c),
         }
     }
@@ -1255,7 +1260,7 @@ impl<'a> Jsx<'a> {
     /// A text node as JSX, or `None` when it shows nothing.
     fn text(&self, id: NodeId, text: &str) -> Option<String> {
         let whitespace = self.doc.whitespace(id);
-        if collapse_ws(text).is_empty() {
+        if is_blank(text) {
             return self.blank_shows(id, text).then(|| {
                 let shown = whitespace.shown(text);
                 let blank = if shown.is_empty() { " " } else { &shown };
@@ -1360,7 +1365,7 @@ impl<'a> Jsx<'a> {
             let found = sibs.find_map(|k| {
                 let c = self.doc.node(*k);
                 if let Some(t) = &c.text {
-                    return (!t.trim().is_empty()).then_some(true);
+                    return (!is_blank(t)).then_some(true);
                 }
                 if self.dropped(*k).is_some() {
                     return None;
@@ -1476,7 +1481,7 @@ impl<'a> Jsx<'a> {
             let c = self.doc.node(*k);
             c.text
                 .as_deref()
-                .is_some_and(|t| !t.trim().is_empty() || self.blank_shows(*k, t))
+                .is_some_and(|t| !is_blank(t) || self.blank_shows(*k, t))
                 || (c.is_element() && self.dropped(*k).is_none())
         });
         if (VOID.contains(&tag.as_str()) || !meaningful)

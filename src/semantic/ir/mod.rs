@@ -78,6 +78,11 @@ pub fn ascii_ws(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
 }
 
+/// Does a text show nothing where whitespace collapses? A no-break space does show.
+pub fn is_blank(s: &str) -> bool {
+    s.chars().all(ascii_ws)
+}
+
 /// HTML whitespace collapsing: only ASCII whitespace separates words (a no-break space is text).
 pub fn collapse_ws(s: &str) -> String {
     s.split(ascii_ws)

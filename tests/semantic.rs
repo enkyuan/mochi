@@ -1488,6 +1488,18 @@ fn text_keeps_the_spaces_and_line_breaks_its_white_space_keeps() {
         &[],
     );
     assert_eq!(jsx.matches("<span>{' '}</span>").count(), 1, "{jsx}");
+    // Spaces that never collapse are written so that no compiler trims them.
+    let jsx = page_with_styles(
+        "<body><a href=\"/\">2026&nbsp;</a><p>&nbsp;</p><p>10\u{2009}km &amp;nbsp;</p></body>",
+        &[],
+    );
+    for want in [
+        ">2026&nbsp;</a>",
+        "<p>&nbsp;</p>",
+        "<p>10&#x2009;km {'&'}nbsp;</p>",
+    ] {
+        assert!(jsx.contains(want), "{want}: {jsx}");
+    }
     // Before computed styles, `pre` keeps whitespace and nothing else does.
     let jsx = page_with_styles("<body><pre>one\n  two</pre><p>one\n  two</p></body>", &[]);
     assert!(
@@ -1685,8 +1697,8 @@ fn page_markup_keeps_text_and_drops_what_must_not_run() {
         jsx.contains("/local/a.png 2x, /w_1,h_1/b.png 3x\""),
         "{jsx}"
     );
-    // Text: &nbsp; stays text, a literal "&amp;" is escaped, pre keeps its lines.
-    assert!(jsx.contains("10\u{a0}000"), "{jsx}");
+    // Text: &nbsp; stays what it is, a literal "&amp;" is escaped, pre keeps its lines.
+    assert!(jsx.contains("10&nbsp;000"), "{jsx}");
     assert!(jsx.contains("{'&'}amp;"), "{jsx}");
     assert!(jsx.contains("{'a\\n  b'}"), "{jsx}");
     // Attribute typing: booleans bare, unwritable names and untyped props through a string record.

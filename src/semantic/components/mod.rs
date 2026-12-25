@@ -177,7 +177,7 @@ fn significant_children(doc: &Doc, id: NodeId) -> Vec<NodeId> {
         .filter(|c| {
             let n = doc.node(*c);
             match &n.text {
-                Some(t) => !t.trim().is_empty(),
+                Some(t) => !crate::semantic::ir::is_blank(t),
                 None => !matches!(n.tag.as_str(), "script" | "style" | "template"),
             }
         })
