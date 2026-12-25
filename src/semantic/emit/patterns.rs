@@ -3,7 +3,7 @@
 //! Nothing here invents content: text, links and keys come from the capture;
 //! behavior comes from recovered state machines; what is neither stays a gap.
 use super::jsx::Jsx;
-use super::naming::component_name;
+use super::naming::{component_name, section_name};
 use super::ts::{ex_ts, ident, kebab, ts_string, type_name};
 use super::ui::{self, wrapper_name};
 use super::{
@@ -2131,7 +2131,7 @@ pub fn emit(a: &PageAnalysis, opts: &EmitOptions<'_>) -> Emitted {
             });
             continue;
         }
-        let named = component_name(doc, m).and_then(|(name, src)| {
+        let own = component_name(doc, m).and_then(|(name, src)| {
             if !ui::is_wrapper_name(&name) {
                 return Some((name, src));
             }
@@ -2153,28 +2153,26 @@ pub fn emit(a: &PageAnalysis, opts: &EmitOptions<'_>) -> Emitted {
             (!ui::is_wrapper_name(&qualified))
                 .then(|| (qualified, format!("{src}, qualified by ancestor `{anc}`")))
         });
+        // Identical usage: the same parts with the same keys and visible text.
+        let same_usage = |first: usize| {
+            let sig = |x: &Match| -> Vec<(String, Option<String>, String)> {
+                x.parts
+                    .iter()
+                    .map(|p| (p.part.clone(), p.key.clone(), doc.visible_text(p.node, 80)))
+                    .collect()
+            };
+            let other = &a.recognition.matches[first];
+            other.primitive == m.primitive && other.label == m.label && sig(other) == sig(m)
+        };
+        let free = |name: &str| by_name.get(name).is_none_or(|first| same_usage(*first));
+        let named = own.clone().filter(|(name, _)| free(name)).or_else(|| {
+            section_name(doc, m).filter(|(name, _)| !ui::is_wrapper_name(name) && free(name))
+        });
         match named {
             Some((name, source)) => {
                 name_sources.insert(m.id, source);
                 if let Some(first) = by_name.get(&name) {
-                    // Same name and primitive: only identical usage may share a component.
-                    let a_m = &a.recognition.matches[*first];
-                    // Identical usage: the same parts with the same keys and visible text.
-                    let sig = |x: &Match| -> Vec<(String, Option<String>, String)> {
-                        x.parts
-                            .iter()
-                            .map(|p| (p.part.clone(), p.key.clone(), doc.visible_text(p.node, 80)))
-                            .collect()
-                    };
-                    if a_m.primitive == m.primitive && a_m.label == m.label && sig(a_m) == sig(m) {
-                        also.entry(*first).or_default().push(m.id);
-                        continue;
-                    }
-                    out.skipped.push(Skipped {
-                        match_id: m.id,
-                        primitive: m.primitive,
-                        reason: format!("name `{name}` is already used by a different pattern; no further semantic name is derivable"),
-                    });
+                    also.entry(*first).or_default().push(m.id);
                     continue;
                 }
                 by_name.insert(name.clone(), m.id);
@@ -2184,7 +2182,10 @@ pub fn emit(a: &PageAnalysis, opts: &EmitOptions<'_>) -> Emitted {
             None => out.skipped.push(Skipped {
                 match_id: m.id,
                 primitive: m.primitive,
-                reason: "no semantic name: no data-component, class block or accessible name on the pattern".into(),
+                reason: match own {
+                    Some((name, _)) => format!("name `{name}` is already used by a different pattern; no further semantic name is derivable"),
+                    None => "no semantic name: no data-component, class block, accessible name or section heading on the pattern".into(),
+                },
             }),
         }
     }

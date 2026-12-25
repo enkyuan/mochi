@@ -44,6 +44,11 @@ runnable app: merge them into an exported project (`@/` alias, React 19,
 Every interactive element no rule accepts is listed under *Unrecognized* with
 the reason and the rules that nearly matched.
 
+A component is named after `data-component`, a class of its root that is no utility, its
+accessible name, or the `id` of the one panel it opens. Where that gives nothing, or a name that
+a different control has, the heading of its section is the name (`Themes` → `ThemesTabs`). A
+control without any of these is reported and stays plain markup.
+
 ## Measured (page 0, 1440×900, initial state)
 
 | Site | Controls | Bound to a primitive | Notes |

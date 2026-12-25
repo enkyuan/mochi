@@ -454,6 +454,34 @@ fn unnamed_patterns_are_skipped_with_a_reason_not_given_a_generated_name() {
     );
 }
 
+#[test]
+fn controls_that_share_a_name_or_have_none_are_named_after_their_section() {
+    let tabs = |heading: &str, list: &str, n: u8| {
+        format!(
+            r#"<section><h2>{heading}</h2><div role="tablist" {list}>
+            <button role="tab" id="a{n}" aria-selected="true">First {n}</button>
+            <button role="tab" id="b{n}" aria-selected="false">Second {n}</button></div>
+            <div role="tabpanel" aria-labelledby="a{n}">One</div>
+            <div role="tabpanel" aria-labelledby="b{n}" hidden>Two</div></section>"#
+        )
+    };
+    let shared = r#"class="no-scrollbar" aria-label="Examples""#;
+    let page = [
+        tabs("Zero lock-in", shared, 1),
+        tabs("Themes", shared, 2),
+        tabs("A heading that is a whole sentence", shared, 3),
+        tabs("Integrations", "", 4),
+    ];
+    let doc = Doc::from_html(&page.concat());
+    let a = PageAnalysis::from_parts("x", doc, Vec::new());
+    let e = emit::emit(&a, &EmitOptions::default());
+    let names: Vec<_> = e.components.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["ExamplesTabs", "ThemesTabs", "IntegrationsTabs"]);
+    let reasons: Vec<_> = e.skipped.iter().map(|s| s.reason.as_str()).collect();
+    assert_eq!(reasons.len(), 1, "{reasons:?}");
+    assert!(reasons[0].contains("`ExamplesTabs` is already used"));
+}
+
 // ---- repeated components ------------------------------------------------------------
 
 const CARDS: &str = r#"<section data-component="Team">

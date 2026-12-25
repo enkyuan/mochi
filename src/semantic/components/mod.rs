@@ -150,6 +150,7 @@ const UTILITY_PREFIXES: &[&str] = &[
     "line-clamp",
     "mix-",
     "will-",
+    "no-",
 ];
 
 /// A utility class (Tailwind-style, or an obfuscated one with digits) says how an element

@@ -1,7 +1,7 @@
 //! Component names for emitted compositions: `data-component` of the nearest
 //! element, else the root's BEM class block, else the accessible name, else the
-//! `id` of the one panel it opens; never an index or a hash. Returns the name
-//! with the evidence it came from.
+//! `id` of the one panel it opens, else the heading of its section; never an
+//! index or a hash. Returns the name with the evidence it came from.
 use super::ts::join_words;
 use crate::semantic::ir::Doc;
 use crate::semantic::patterns::{Match, Primitive};
@@ -120,7 +120,29 @@ pub fn component_name(doc: &Doc, m: &Match) -> Option<(String, String)> {
         let id = panel_id(doc, m)?;
         (with_noun(id), format!("panel id `{id}`"))
     };
-    let valid = base.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-        && base.chars().all(|c| c.is_ascii_alphanumeric());
-    valid.then_some((base, source))
+    is_component_name(&base).then_some((base, source))
+}
+
+/// A name from the heading of the section around a match (`Themes` -> `ThemesTabs`): for what has
+/// no name of its own, and to tell apart what shares one. A long heading is a sentence, not a name.
+pub fn section_name(doc: &Doc, m: &Match) -> Option<(String, String)> {
+    let section = doc
+        .ancestors(m.root)
+        .find(|a| matches!(doc.node(*a).tag.as_str(), "section" | "article"))?;
+    let heading = doc
+        .descendants(section)
+        .into_iter()
+        .take_while(|n| *n != m.root)
+        .find(|n| doc.node(*n).role() == Some("heading"))?;
+    let text = doc.visible_text(heading, 60);
+    if crate::semantic::components::words(&text).len() > 4 {
+        return None;
+    }
+    let name = join_words(&[&text, noun(m.primitive)]);
+    is_component_name(&name).then(|| (name, format!("heading `{text}` of its section")))
+}
+
+fn is_component_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_uppercase())
+        && name.chars().all(|c| c.is_ascii_alphanumeric())
 }
