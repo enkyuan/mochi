@@ -5,7 +5,7 @@
 //! motion, canvas/WebGL, scripts) stay explicit placeholders and gap entries in the report.
 //! Nothing here runs or embeds a recovered bundle.
 mod assets;
-mod head;
+pub(crate) mod head;
 mod inventory;
 mod refs;
 mod routes;

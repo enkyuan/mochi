@@ -260,6 +260,7 @@ async fn every_picture_a_page_shows_is_in_the_project() {
     let port = listener.local_addr().unwrap().port();
     let page = format!(
         r#"<!doctype html><title>Pictures</title><link rel=stylesheet href=/css/main.css>
+<link rel=icon href="http://localhost:{port}/avatar/8">
 <h1 class=hero>Pictures</h1><img src="/_image?href=/a.png&w=9"><img src="/_image?href=/b.png&w=9">
 <img src="http://localhost:{port}/avatar/7?s=9"><p id=late></p>
 <script>late.innerHTML='<img src="/_image?href=/c.png&w=9" srcset="/_image?href=/c.png&w=9 1x, /_image?href=/c.png&w=18 2x">'</script>"#
@@ -276,6 +277,7 @@ async fn every_picture_a_page_shows_is_in_the_project() {
         .route("/img/hero.svg", get(|| async { picture("hero") }))
         .route("/favicon.ico", get(|| async { picture("icon") }))
         .route("/avatar/7", get(|| async { picture("seven") }))
+        .route("/avatar/8", get(|| async { picture("eight") }))
         .route(
             "/_image",
             get(|Query(q): Query<HashMap<String, String>>| async move {
@@ -303,7 +305,7 @@ async fn every_picture_a_page_shows_is_in_the_project() {
             &source,
         )
         .unwrap();
-        assert_eq!(report.external_fetched, 1);
+        assert_eq!(report.external_fetched, 2);
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         let options = Options {
             framework: Framework::TanstackStart,
@@ -329,6 +331,7 @@ async fn every_picture_a_page_shows_is_in_the_project() {
             ("c-18w.svg", "/c.png at 18"),
             ("img/hero.svg", "hero"),
             ("external/localhost/avatar/7-9w.svg", "seven"),
+            ("external/localhost/avatar/8.svg", "eight"),
         ] {
             let svg = text(&format!("public/{path}"));
             assert!(

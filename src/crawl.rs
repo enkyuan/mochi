@@ -583,12 +583,19 @@ fn clone_internal(
         .clone();
     // What the captured pages show, or would at another width: scripts may have written it.
     let mut elsewhere = BTreeSet::new();
+    let mut bases = BTreeSet::new();
     let snapshots = metadata
         .iter()
         .filter_map(|page| page["source_evidence"].as_array())
         .flatten();
     for snapshot in snapshots.filter_map(Value::as_str) {
         let capture = evidence::load(out, Path::new(snapshot))?;
+        if let (Ok(page), Ok(base)) = (
+            Url::parse(&capture.url),
+            Url::parse(&capture.metadata.base_url),
+        ) {
+            bases.insert((page, base));
+        }
         for url in references::in_capture(&capture) {
             if mirror::same_site(&url, &base) {
                 assets.insert(url);
@@ -613,6 +620,10 @@ fn clone_internal(
             cache_dir: pipeline.cache_dir.clone(),
         },
     )?;
+    for (page, page_base) in &bases {
+        let icons = references::icons(out, page, page_base).into_iter();
+        elsewhere.extend(icons.filter(|url| !mirror::same_site(url, &base)));
+    }
     if !elsewhere.is_empty() {
         external::copy(&base, &site, elsewhere, pipeline.jobs, &mut report)?;
     }

@@ -254,7 +254,9 @@ pub fn public_name(url: &Url, stored: &Stored, site: &Url) -> String {
         out.push_str(segment);
     }
     out.push_str(&format!("/{stem}{size}"));
-    if let Some(ext) = of_path(&stored.file) {
+    let ext = of_path(&stored.file).filter(|_| names_its_type(&stored.file));
+    let typed = || extension(&stored.content_type, &[]).map(str::to_owned);
+    if let Some(ext) = ext.or_else(typed) {
         out.push_str(&format!(".{ext}"));
     }
     out
@@ -338,6 +340,12 @@ mod tests {
             let url = site.join(url).unwrap();
             assert_eq!(public_name(&url, &stored(file), &site), want);
         }
+        let svg = Stored {
+            content_type: "image/svg+xml".into(),
+            ..stored("avatar/8")
+        };
+        let plain = site.join("/avatar/8").unwrap();
+        assert_eq!(public_name(&plain, &svg, &site), "/avatar/8.svg");
         let long = site.join(&format!("/sig/{}?x", "aB3".repeat(90))).unwrap();
         assert!(public_name(&long, &stored("f.png"), &site).len() < 80);
     }

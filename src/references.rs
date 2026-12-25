@@ -2,10 +2,10 @@
 use crate::{
     evidence::{Capture, Content},
     mirror::same_site,
-    semantic::ir::ascii_ws,
+    semantic::{ir::ascii_ws, project::head},
 };
 use cssparser::{ParseError, Parser, Token};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
 use url::{Position, Url};
 
 /// `css` with the address in every `url(..)` replaced by what `f` answers; `None` keeps it. Found
@@ -219,6 +219,15 @@ pub fn in_capture(capture: &Capture) -> BTreeSet<Url> {
         }
     }
     out
+}
+
+/// The icons of a saved page: links in its head, which a snapshot does not carry.
+pub fn icons(capture_dir: &Path, page: &Url, base: &Url) -> BTreeSet<Url> {
+    let head = head::read(capture_dir, page).map(|html| head::parse(&html));
+    let icons = head.iter().flat_map(|head| &head.icons);
+    icons
+        .filter_map(|icon| at(base, icon.get("href")?))
+        .collect()
 }
 
 #[cfg(test)]
