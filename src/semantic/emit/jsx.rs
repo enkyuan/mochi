@@ -1,7 +1,7 @@
 //! Render a captured subtree as TSX. Pattern parts never come through here:
 //! callers pass `overrides` that replace a node with component JSX. What this
 //! drops or rewrites is counted in [`Stats`] and surfaced in the report.
-use crate::semantic::ir::{Doc, NodeId};
+use crate::semantic::ir::{Doc, NodeId, Whitespace, ascii_ws, collapse_ws};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
@@ -209,15 +209,22 @@ pub fn inline_style_props(value: &str) -> (Vec<(String, String)>, Vec<String>) {
     (kept, dropped)
 }
 
-/// JSX for a text node whose whitespace was collapsed into `collapsed`: a boundary space is kept
-/// as `{' '}` (it separates inline neighbours and is part of an accessible name).
-fn text_with_boundaries(raw: &str, collapsed: &str) -> String {
-    let mut s = jsx_text(collapsed);
-    if raw.starts_with(ascii_ws) {
-        s = format!("{{' '}}{s}");
+/// JSX for a text node that is not blank. A collapsed boundary space is kept as `{' '}` (it
+/// separates inline neighbours and is part of an accessible name); kept spaces and line breaks
+/// need a string expression, because JSX trims lines.
+fn text_jsx(raw: &str, whitespace: Whitespace) -> String {
+    let shown = whitespace.shown(raw);
+    if whitespace != Whitespace::Collapse && collapse_ws(&shown) != shown {
+        return format!("{{{}}}", ts_string(&shown));
     }
-    if raw.ends_with(ascii_ws) {
-        s.push_str("{' '}");
+    let mut s = jsx_text(&shown);
+    if whitespace == Whitespace::Collapse {
+        if raw.starts_with(ascii_ws) {
+            s = format!("{{' '}}{s}");
+        }
+        if raw.ends_with(ascii_ws) {
+            s.push_str("{' '}");
+        }
     }
     s
 }
@@ -321,18 +328,6 @@ pub fn parse_srcset(value: &str) -> Vec<(&str, &str)> {
         }
     }
     out
-}
-
-fn ascii_ws(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
-}
-
-/// HTML whitespace collapsing: only ASCII whitespace separates words (a no-break space is text).
-fn collapse_ws(s: &str) -> String {
-    s.split(ascii_ws)
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// `&` followed by what would parse as a character reference (`&amp;`, `&#38;`).
@@ -1166,11 +1161,46 @@ impl<'a> Jsx<'a> {
         None
     }
 
-    /// Whitespace is significant inside `pre` and `textarea`.
-    fn verbatim(&self, id: NodeId) -> bool {
-        self.doc
-            .ancestors(id)
-            .any(|a| matches!(self.doc.node(a).tag.as_str(), "pre" | "textarea"))
+    /// Does a text node of nothing but spaces and line breaks show? One that keeps them does;
+    /// one that collapses them is a space between two inline neighbours (also in their accessible
+    /// name) and nothing between blocks.
+    fn blank_shows(&self, id: NodeId, text: &str) -> bool {
+        !text.is_empty()
+            && match self.doc.whitespace(id) {
+                Whitespace::Keep => true,
+                Whitespace::KeepBreaks if text.contains('\n') => true,
+                _ => self.inline_neighbour(id, false) && self.inline_neighbour(id, true),
+            }
+    }
+
+    /// A text node as JSX, or `None` when it shows nothing.
+    fn text(&self, id: NodeId, text: &str) -> Option<String> {
+        let whitespace = self.doc.whitespace(id);
+        if collapse_ws(text).is_empty() {
+            return self.blank_shows(id, text).then(|| {
+                let shown = whitespace.shown(text);
+                let blank = if shown.is_empty() { " " } else { &shown };
+                format!("{{{}}}", ts_string(blank))
+            });
+        }
+        Some(text_jsx(text, whitespace))
+    }
+
+    /// Let `slot` (`{title}`) stand for the text run that starts at `first`, with the space the
+    /// page shows at either end of it. Kept whitespace is part of the value.
+    pub fn slot_text(&mut self, first: NodeId, slot: &str) {
+        let run = self.doc.text_run(first);
+        let raw = self.doc.run_text(&run);
+        let collapses = self.doc.whitespace(first) == Whitespace::Collapse;
+        let space = |shown: bool| if collapses && shown { "{' '}" } else { "" };
+        let before = raw.starts_with(ascii_ws) && self.inline_neighbour(first, false);
+        let after = raw.ends_with(ascii_ws)
+            && self.inline_neighbour(run.last().copied().unwrap_or(first), true);
+        let jsx = format!("{}{slot}{}", space(before), space(after));
+        for rest in run {
+            self.text_slots.insert(rest, String::new());
+        }
+        self.text_slots.insert(first, jsx);
     }
 
     pub fn render(&self, id: NodeId, indent: usize) -> String {
@@ -1294,29 +1324,13 @@ impl<'a> Jsx<'a> {
         }
         let pad = Self::pad(indent);
         if let Some(text) = &n.text {
-            if let Some(slot) = self.text_slots.get(&id) {
-                out.push_str(&format!("{pad}{slot}\n"));
-                return;
+            let line = match self.text_slots.get(&id) {
+                Some(slot) => Some(slot.clone()).filter(|s| !s.is_empty()),
+                None => self.text(id, text),
+            };
+            if let Some(line) = line {
+                out.push_str(&format!("{pad}{line}\n"));
             }
-            if self.verbatim(id) {
-                if !text.is_empty() {
-                    out.push_str(&format!("{pad}{{{}}}\n", ts_string(text)));
-                }
-                return;
-            }
-            let t = collapse_ws(text);
-            if t.is_empty() {
-                // Whitespace between two inline neighbours is a space in the rendered text (and in
-                // accessible names); between blocks it is nothing.
-                if !text.is_empty()
-                    && self.inline_neighbour(id, false)
-                    && self.inline_neighbour(id, true)
-                {
-                    out.push_str(&format!("{pad}{{' '}}\n"));
-                }
-                return;
-            }
-            out.push_str(&format!("{pad}{}\n", text_with_boundaries(text, &t)));
             return;
         }
         if let Some(o) = self.overrides.get(&id) {
@@ -1381,7 +1395,9 @@ impl<'a> Jsx<'a> {
         };
         let meaningful = kids.iter().any(|k| {
             let c = self.doc.node(*k);
-            c.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+            c.text
+                .as_deref()
+                .is_some_and(|t| !t.trim().is_empty() || self.blank_shows(*k, t))
                 || (c.is_element() && self.dropped(*k).is_none())
         });
         if (VOID.contains(&tag.as_str()) || !meaningful)
@@ -1403,16 +1419,12 @@ impl<'a> Jsx<'a> {
                 return;
             }
             if let Some(t) = &self.doc.node(kids[0]).text
-                && !self.verbatim(kids[0])
+                && !open.contains('\n')
+                && self.doc.whitespace(kids[0]).shown(t).len() < 60
+                && let Some(text) = self.text(kids[0], t)
             {
-                let collapsed = collapse_ws(t);
-                if collapsed.len() < 60 && !open.contains('\n') && !collapsed.is_empty() {
-                    out.push_str(&format!(
-                        "{pad}{open}>{}</{tag}>\n",
-                        text_with_boundaries(t, &collapsed)
-                    ));
-                    return;
-                }
+                out.push_str(&format!("{pad}{open}>{text}</{tag}>\n"));
+                return;
             }
         }
         out.push_str(&format!("{pad}{open}>\n"));

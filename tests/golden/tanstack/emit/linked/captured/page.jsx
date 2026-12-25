@@ -14,12 +14,8 @@
         <section className="install" id="install">
           <InstallTabs />
           <div className="terminal">
-            <pre className="command command--active" aria-hidden="false">
-              {'npm install mochi'}
-            </pre>
-            <pre className="command" aria-hidden="true">
-              {'bun add mochi'}
-            </pre>
+            <pre className="command command--active" aria-hidden="false">npm install mochi</pre>
+            <pre className="command" aria-hidden="true">bun add mochi</pre>
           </div>
         </section>
       </main>

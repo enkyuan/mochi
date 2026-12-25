@@ -38,6 +38,9 @@ pub const STYLE_KEYS: &[&str] = &[
     "font-weight",
     "line-height",
     "letter-spacing",
+    // The browser lists the longhand; a capture from an older one has only the shorthand.
+    "white-space-collapse",
+    "white-space",
     "border-radius",
     "box-shadow",
     "padding",

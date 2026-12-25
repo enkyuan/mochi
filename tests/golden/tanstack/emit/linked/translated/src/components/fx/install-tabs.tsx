@@ -33,7 +33,7 @@ export function InstallTabs({ defaultValue = 'npm', ...props }: Props) {
           className="tw-pre tw-command"
           keepMounted
         >
-          {'npm install mochi'}
+          npm install mochi
         </TabsPanel>
         <TabsPanel
           value='bun'
@@ -41,7 +41,7 @@ export function InstallTabs({ defaultValue = 'npm', ...props }: Props) {
           className="tw-pre tw-command"
           keepMounted
         >
-          {'bun add mochi'}
+          bun add mochi
         </TabsPanel>
       </div>
     </TabsRoot>

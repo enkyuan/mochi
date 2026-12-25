@@ -329,16 +329,10 @@ fn walk(doc: &Doc, nodes: &[NodeId], path: &mut Vec<usize>, out: &mut Vec<Slot>)
     }
     let first = doc.node(nodes[0]);
     if first.text.is_some() {
+        // The whole run: a framework writes `{count} items` as two text nodes.
         let values: Vec<String> = nodes
             .iter()
-            .map(|n| {
-                doc.node(*n)
-                    .text
-                    .clone()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned()
-            })
+            .map(|n| doc.whitespace(*n).shown(&doc.run_text(&doc.text_run(*n))))
             .collect();
         if values.iter().any(|v| v != &values[0]) {
             out.push(Slot {
@@ -407,10 +401,7 @@ fn walk(doc: &Doc, nodes: &[NodeId], path: &mut Vec<usize>, out: &mut Vec<Slot>)
             ts_type: "string".into(),
         });
     }
-    let kids: Vec<Vec<NodeId>> = nodes
-        .iter()
-        .map(|n| collapse_text(doc, significant_children(doc, *n)))
-        .collect();
+    let kids: Vec<Vec<NodeId>> = nodes.iter().map(|n| aligned_children(doc, *n)).collect();
     for i in 0..kids[0].len() {
         path.push(i);
         let column: Vec<NodeId> = kids.iter().filter_map(|k| k.get(i).copied()).collect();
@@ -419,6 +410,12 @@ fn walk(doc: &Doc, nodes: &[NodeId], path: &mut Vec<usize>, out: &mut Vec<Slot>)
         }
         path.pop();
     }
+}
+
+/// The children two subtrees of one shape have in common, in order: a run of text counts once,
+/// and blank text, scripts and styles not at all.
+pub fn aligned_children(doc: &Doc, id: NodeId) -> Vec<NodeId> {
+    collapse_text(doc, significant_children(doc, id))
 }
 
 fn collapse_text(doc: &Doc, kids: Vec<NodeId>) -> Vec<NodeId> {

@@ -31,6 +31,61 @@ pub enum NameSource {
     Placeholder,
 }
 
+/// What the page does with the spaces and line breaks of a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whitespace {
+    /// A run of them is one space.
+    Collapse,
+    /// Spaces collapse, line breaks stay (`pre-line`).
+    KeepBreaks,
+    /// All of them stay (`pre`, `pre-wrap`, `break-spaces`).
+    Keep,
+}
+
+impl Whitespace {
+    /// The characters of `raw` the page shows. Only `Collapse` drops the spaces at the ends:
+    /// whether they show depends on what is next to the text.
+    pub fn shown(self, raw: &str) -> String {
+        match self {
+            Whitespace::Collapse => collapse_ws(raw),
+            Whitespace::KeepBreaks => {
+                let lines: Vec<&str> = raw.split('\n').collect();
+                let last = lines.len() - 1;
+                let line = |(i, line): (usize, &&str)| {
+                    let mut s = collapse_ws(line);
+                    if !s.is_empty() && i == 0 && line.starts_with(ascii_ws) {
+                        s.insert(0, ' ');
+                    }
+                    if !s.is_empty() && i == last && line.ends_with(ascii_ws) {
+                        s.push(' ');
+                    }
+                    s
+                };
+                lines
+                    .iter()
+                    .enumerate()
+                    .map(line)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+            Whitespace::Keep => raw.to_owned(),
+        }
+    }
+}
+
+/// The characters HTML collapses.
+pub fn ascii_ws(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
+}
+
+/// HTML whitespace collapsing: only ASCII whitespace separates words (a no-break space is text).
+pub fn collapse_ws(s: &str) -> String {
+    s.split(ascii_ws)
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Rect {
     pub x: f64,
@@ -127,6 +182,43 @@ impl Doc {
             stack.extend(self.nodes[n].children.iter().rev().copied());
         }
         out
+    }
+    /// How the text node `id` is shown: the captured `white-space` of the element around it, or
+    /// what the browser does with that element when the source has no computed styles.
+    pub fn whitespace(&self, id: NodeId) -> Whitespace {
+        for a in self.ancestors(id) {
+            let n = &self.nodes[a];
+            let kept = n
+                .style("white-space-collapse")
+                .or_else(|| n.style("white-space"));
+            match kept {
+                Some("collapse" | "normal" | "nowrap") => return Whitespace::Collapse,
+                Some("preserve-breaks" | "pre-line") => return Whitespace::KeepBreaks,
+                Some(_) => return Whitespace::Keep,
+                None if matches!(n.tag.as_str(), "pre" | "textarea") => return Whitespace::Keep,
+                None => {}
+            }
+        }
+        Whitespace::Collapse
+    }
+    /// The text node `id` and the text nodes right after it: one run of text on the page.
+    pub fn text_run(&self, id: NodeId) -> Vec<NodeId> {
+        let siblings = match self.nodes[id].parent {
+            Some(p) => self.nodes[p].children.as_slice(),
+            None => &[],
+        };
+        siblings
+            .iter()
+            .copied()
+            .skip_while(|s| *s != id)
+            .take_while(|s| self.nodes[*s].text.is_some())
+            .collect()
+    }
+    /// The captured characters of a [`Doc::text_run`].
+    pub fn run_text(&self, run: &[NodeId]) -> String {
+        run.iter()
+            .filter_map(|n| self.nodes[*n].text.as_deref())
+            .collect()
     }
     pub fn is_ancestor(&self, ancestor: NodeId, node: NodeId) -> bool {
         self.ancestors(node).any(|a| a == ancestor)

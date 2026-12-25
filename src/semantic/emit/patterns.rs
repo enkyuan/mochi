@@ -1675,12 +1675,13 @@ fn styles_differ(cx: &Cx<'_>, instances: &[NodeId]) -> Option<String> {
                 ));
             }
         }
-        let width = doc.node(first).children.len();
-        if nodes.iter().any(|n| doc.node(*n).children.len() != width) {
-            return None;
-        }
-        for i in 0..width {
-            level.push(nodes.iter().map(|n| doc.node(*n).children[i]).collect());
+        // Blank text may sit in one instance and not in another; the shapes are otherwise equal.
+        let kids: Vec<Vec<NodeId>> = nodes
+            .iter()
+            .map(|n| crate::semantic::components::aligned_children(doc, *n))
+            .collect();
+        for i in 0..kids[0].len() {
+            level.push(kids.iter().filter_map(|k| k.get(i).copied()).collect());
         }
     }
     None
@@ -1802,7 +1803,7 @@ fn group_components(cx: &mut Cx<'_>, taken: &BTreeSet<String>, out: &mut Emitted
             let at = crate::semantic::components::element_at(doc, first, &s.path);
             match (s.kind, s.attr.as_deref()) {
                 (crate::semantic::components::SlotKind::Text, _) => {
-                    jsx.text_slots.insert(at, format!("{{{n}}}"));
+                    jsx.slot_text(at, &format!("{{{n}}}"));
                 }
                 (_, Some(attr)) => {
                     if let Some(js) = super::jsx::attr_name(attr) {

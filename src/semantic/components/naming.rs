@@ -208,7 +208,7 @@ fn name_component(doc: &Doc, instances: &[NodeId]) -> Option<(String, String)> {
 pub fn element_at(doc: &Doc, instance: NodeId, path: &[usize]) -> NodeId {
     let mut cur = instance;
     for &i in path {
-        let kids = super::collapse_text(doc, super::significant_children(doc, cur));
+        let kids = super::aligned_children(doc, cur);
         cur = kids[i];
     }
     cur

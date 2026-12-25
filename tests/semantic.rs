@@ -1397,6 +1397,119 @@ fn inline_styles_whitespace_and_misnested_paragraphs_are_emitted_faithfully() {
     assert!(!jsx.contains("<p>") && !jsx.contains("<p "), "{jsx}");
 }
 
+/// The page body of an HTML source whose elements carry computed values: `(id, property, value)`.
+fn page_with_styles(html: &str, styles: &[(&str, &str, &str)]) -> String {
+    let mut doc = Doc::from_html(html);
+    for (id, property, value) in styles {
+        let node = doc.by_id[*id];
+        doc.nodes[node]
+            .style
+            .insert((*property).into(), (*value).into());
+    }
+    let a = PageAnalysis::from_parts("x", doc, Vec::new());
+    emit::emit(
+        &a,
+        &EmitOptions {
+            page: true,
+            ..EmitOptions::default()
+        },
+    )
+    .page
+    .unwrap()
+    .jsx
+}
+
+#[test]
+fn text_keeps_the_spaces_and_line_breaks_its_white_space_keeps() {
+    let jsx = page_with_styles(
+        "<body><code id=\"code\"><span>import</span><span> </span><span>{ a }</span>\n<span>  from</span></code>\
+         <h1 id=\"title\">Soil,  seeds \n and weather.</h1>\
+         <pre id=\"plain\">one\n  two</pre></body>",
+        &[
+            ("code", "white-space-collapse", "preserve"),
+            ("title", "white-space-collapse", "preserve-breaks"),
+            ("plain", "white-space-collapse", "collapse"),
+        ],
+    );
+    for (why, want) in [
+        (
+            "a span of one space is part of a code sample",
+            "<span>{' '}</span>",
+        ),
+        (
+            "kept text without anything to lose is plain text",
+            "<span>import</span>",
+        ),
+        ("a line break between tokens", "{'\\n'}"),
+        ("an indent", "<span>{'  from'}</span>"),
+        (
+            "`pre-line` keeps the break and collapses the rest",
+            "<h1 id=\"title\">{'Soil, seeds\\nand weather.'}</h1>",
+        ),
+        (
+            "a <pre> that the page lets collapse",
+            "<pre id=\"plain\">one two</pre>",
+        ),
+    ] {
+        assert!(jsx.contains(want), "{why}: {jsx}");
+    }
+
+    // Where whitespace collapses, a span of one space still separates words, and only words.
+    let jsx = page_with_styles(
+        "<body><p>a<span> </span>b</p><div><span> </span></div></body>",
+        &[],
+    );
+    assert_eq!(jsx.matches("<span>{' '}</span>").count(), 1, "{jsx}");
+    // Before computed styles, `pre` keeps whitespace and nothing else does.
+    let jsx = page_with_styles("<body><pre>one\n  two</pre><p>one\n  two</p></body>", &[]);
+    assert!(
+        jsx.contains("<pre>{'one\\n  two'}</pre>") && jsx.contains("<p>one two</p>"),
+        "{jsx}"
+    );
+}
+
+#[test]
+fn a_component_text_keeps_its_whole_run_and_the_spaces_around_it() {
+    // A framework writes `{count} items` as two text nodes: the comment keeps them apart.
+    let card = |name: &str, count: &str, noun: &str| {
+        format!(
+            "<a class=\"card\" data-component=\"ShelfCard\" href=\"/{name}\"><h3>{name}</h3>\
+             <p><b>In stock</b> {count}<!-- --> {noun}\n</p><img src=\"/{name}.png\" alt=\"\"></a>"
+        )
+    };
+    let html = format!(
+        "<body><section>{}{}</section></body>",
+        card("jars", "3", "items"),
+        card("tins", "1", "item")
+    );
+    let a = PageAnalysis::from_parts("shelf", Doc::from_html(&html), Vec::new());
+    let e = emit::emit(
+        &a,
+        &EmitOptions {
+            page: true,
+            ..EmitOptions::default()
+        },
+    );
+    let g = e
+        .group_components
+        .iter()
+        .find(|g| g.name == "ShelfCard")
+        .unwrap_or_else(|| panic!("{:?}", e.skipped_groups));
+    let source = &e.files[&g.file];
+    assert!(
+        source.contains("{' '}{description}\n"),
+        "the space after the bold text, none at the end of the block: {source}"
+    );
+    assert!(
+        !source.contains("item"),
+        "no text of one instance: {source}"
+    );
+    let page = e.page.unwrap().jsx;
+    for want in ["description=\"3 items\"", "description=\"1 item\""] {
+        assert!(page.contains(want), "{want}: {page}");
+    }
+}
+
 #[test]
 fn a_root_around_a_single_captured_element_generates_no_box() {
     let tabs = r#"<div role="tablist" class="t" aria-label="Install method"><button role="tab" id="a" aria-selected="true" aria-controls="pa">One</button><button role="tab" id="b" aria-selected="false" aria-controls="pb">Two</button></div>"#;
@@ -1483,6 +1596,18 @@ fn repeated_style_keys_whitespace_in_cells_and_non_uniform_groups() {
         e.skipped_groups
     );
     let jsx = e.page.unwrap().jsx;
+    // A blank text that only one instance has does not end the comparison.
+    let uneven = CARDS
+        .replacen("<img", " <img", 1)
+        .replacen("<p>CTO", "<p style=\"top: 1px\">CTO", 1)
+        .replacen("<p>CEO", "<p style=\"top: 2px\">CEO", 1)
+        .replacen("<p>COO", "<p style=\"top: 3px\">COO", 1);
+    let a = PageAnalysis::from_parts("cards", Doc::from_html(&uneven), Vec::new());
+    let skipped = emit::emit(&a, &EmitOptions::default()).skipped_groups;
+    assert!(
+        skipped.iter().any(|s| s.contains("inline styles")),
+        "{skipped:?}"
+    );
     assert!(
         jsx.contains("left: '4px'") && jsx.contains("left: '8px'") && jsx.contains("left: '12px'"),
         "{jsx}"
