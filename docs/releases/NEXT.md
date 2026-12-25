@@ -11,6 +11,9 @@ commit; follow [releasing.md](../releasing.md).
 
 Additional unpublished changes:
 
+- `mochi semantic --assemble` rebuilds both states of a control: accordion and disclosure panels,
+  tab panels, pressed toggles, dialogs and `<details>` show their content when operated, also where
+  only its position ties the content to its buttons. Translating a page is 4 to 10 times faster.
 - Reconstruction benchmark suite with separate measurement categories, missing-case
   denominators, exact pixel differences, repeatability checks, and source/build hashes.
 - Calibrated regression fixtures, including one-pixel, typography, asset, SVG,

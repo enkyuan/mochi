@@ -256,7 +256,16 @@ plain CSS need nothing.
    `min-[Wpx]:` utilities for what changed (a declaration that disappears becomes `revert`);
    state layers add `hover:` … utilities for what the state changes, carrying overrides across
    intervals until a delta cancels them. `focus-visible` builds on `focus`.
-3. **Classes.** Each declaration becomes a named utility only when its Tailwind expansion is
+3. **Controls.** `StyleOptions::switches` names the controls of the page that will be operated
+   at run time and which attribute says so on each part (`styles::switches`; `<details>` is found
+   without being named). The original says "open" its own way: a class (`is-open`,
+   `tab--active`), an attribute (`data-state`, `aria-expanded`, `inert`, `hidden`) or an inline
+   style. What it changes is read from members of the same control captured in both states and
+   from the stylesheets (a rule for `.faq-item[data-open]` says what the open item carries). Each
+   element inside the control is then resolved with that edit applied, and the difference from
+   its resting look goes behind the new attribute: `data-open:`, `group-data-open/faq-item:` for
+   an element inside the part, `open:` and `group-open/details:` for `<details>`.
+4. **Classes.** Each declaration becomes a named utility only when its Tailwind expansion is
    exactly that declaration (display, position, flex/align/justify keywords, overflow, text
    alignment/transform, cursor, spacing and sizing on the `--spacing` scale, token colors,
    radii, families, opacity, z-index); everything else is an arbitrary property
@@ -265,7 +274,7 @@ plain CSS need nothing.
    `shadow-*`, `border`, `transition`, `text-<size>`, `select-*`, `px`/`py`, `-z-*`) are never
    used. A theme that defines `--spacing-0`, `--container-4` … changes what `p-0`/`max-w-4`
    mean in Tailwind, so those keys fall back to arbitrary properties.
-4. **Recipes.** Elements with identical utility sets and a component class (`nav__link`, not
+5. **Recipes.** Elements with identical utility sets and a component class (`nav__link`, not
    `px-4`, not `is-open`) share a recipe named after it; elements with pseudo-elements or
    unorderable declarations get a plain-CSS recipe on the same hook. When no component class
    exists the hook is `styled-<tag>`; name clashes are separated by the parent's component class
@@ -280,6 +289,8 @@ threshold and the pixel before it, the captured width) and each forced state (ho
 styles change in some state are re-checked per state, pseudo-elements only at rest), with the elements
 carrying their new class names and no inline `style`. The result must equal the declarations the
 original tokenized stylesheets resolve to in the same environment, value by normalized signature.
+Every element of a control is checked in both of its looks, with the attributes the original's
+script would have set on one side and the ones the rebuilt part carries on the other.
 Without a Tailwind package the same check runs against this crate's model of the utilities, and
 the report says so. The model itself is tested against a real Tailwind build for every utility
 it renders (`utilities_expand_exactly_like_a_real_tailwind`).
@@ -300,9 +311,9 @@ The 375×812 capture follows for widths 374–418 (Natural), 361–760 (Garden) 
 the run of width intervals that activate the same rules as the captured width; other widths use the
 primary capture's cascade.
 
-Translation time on the same machine under heavy load (load average 20–50 on 8 cores, 4
-threads): Natural 83 s, Infinite Garden 3.5 s, Microsoft AI 84 s (was about 2, 0.1 and 4
-minutes). `MOCHI_TOKENS_THREADS=n` sets the worker count, `MOCHI_TOKENS_TIMING=1` prints the
+Assembling whole projects on 4 cores, controls included: Natural (3 pages) 64 s, astro.build
+(3 pages) 90 s. Before the overlap of two property names was remembered these took 4m27s and
+about 16 minutes. `MOCHI_TOKENS_THREADS=n` sets the worker count, `MOCHI_TOKENS_TIMING=1` prints the
 phases.
 
 The check found real problems while it was built (Tailwind's `-z-1` is `calc(1 * -1)`,
@@ -313,16 +324,19 @@ The check found real problems while it was built (Tailwind's `-z-1` is `calc(1 *
 
 - Pseudo-elements other than `::before`/`::after`, and state selectors on an ancestor
   (`.card:hover .title`) or on a pseudo-element, are not translated (counted, with examples).
-- Only one state at a time is forced, on the element itself; combinations and states set by
-  script (open, selected, `aria-*`/`data-state` toggled at runtime) exist only as the capture
-  shows them. Tailwind orders state variants in its own fixed order, not the author's source
+- Only one pointer or focus state at a time is forced, on the element itself; combinations of two
+  are not. Tailwind orders state variants in its own fixed order, not the author's source
   order, so when two states are on at once (pressed + hovered, focused + hovered) a property
   they both set can resolve differently from the original; the check cannot see it.
   `:has(<state>)` selectors are counted with the ancestor-state rules and not translated.
-- Attribute selectors (`[data-state=open]`, `[aria-expanded=true]`, `[data-pressed]`) are resolved
-  against the attributes as captured and baked into each element's classes; styles that depend on
-  an attribute a script toggles later (open/pressed menus, Base UI's `data-open`/`data-popup-open`
-  in place of the original's `data-state`) are only as captured, never re-evaluated in the build.
+- **Controls.** The other state of a control is worked out, not observed: nothing is operated
+  during capture. A control nobody named in `StyleOptions::switches` keeps the captured state,
+  and so does what a script puts into the page only on use (a menu fetched on hover). When neither
+  the stylesheets nor another member say how a hidden part looks when shown, what hides it is
+  dropped and the report lists the part (`shown_by_assumption`); a part for which nothing changes
+  is listed too (`without_a_second_look`). An element outside a control that depends on it (the
+  other questions dimmed by `:has(.item[data-open])`) keeps its resting look and is counted
+  (`changed_by_another_member`). Several nested controls that are on at once are taken to add up.
 - `hover:` utilities and hover recipe states are wrapped in `@media (hover: hover)`; the
   original's sticky `:hover` on touch devices is not reproduced.
 - Viewport height, orientation, resolution, color scheme other than the captured one and

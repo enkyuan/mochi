@@ -91,6 +91,30 @@ one stack and `--frozen-lockfile` stays valid. Nothing under `src/export*` is to
 | Styles | default: the `tokens` workstream's translation of each route's computed author styles (`translate`, per captured page) into Tailwind utilities and shared recipes, applied through `emit::StyleBridge` (`StylePlan::bridge()`). The bridge is asked for **every** emitted element, class-less ones and `<html>`/`<body>` (via `element_props`) included; `js-*` hook classes stay beside the translated classes. One central `src/styles/tokens.css`, the carried `@keyframes`/`@font-face`/`@property` rules (`at-rules.css`, one copy of each) and every route's recipes (`recipes.css`) are imported by `src/styles/app.css` (Tailwind theme and utilities, no preflight), so one Tailwind compilation resolves the `@apply`s. Recipe names are unique across routes (`StyleOptions::reserved_names`); per-route reports and class maps are under `.mochi/provenance/styles/`. `--captured-css` keeps the captured class names and imports the tokenized captured stylesheets instead (also the fallback, with a gap, when the translation fails). Static equality checks only; `url()` in an arbitrary-value class is copied as an asset |
 | Structure | the Base UI parts keep the captured element (`render={<ul />}`, `<li />`, `<section />` …) where it differs from the part's default tag; tabs that hold more than text are written out with their captured children; a bare link in a navigation list is a `NavigationMenu.Link` without an `Item` wrapper |
 
+### Controls that change their look
+
+A capture shows every control in one state. For the controls that become components, the project
+also holds the other one, so a tab shows its panel and a question its answer:
+
+1. `patterns::linked` finds content that no ARIA ties to its buttons. Tabs without a `tabpanel`
+   and rows of `aria-pressed` buttons are matched with a group of like siblings nearby, one per
+   button in the same order, all hidden but the one at the selected button's place. The match
+   report says that position is the only tie.
+2. `semantic::switches` lists each control that is placed in the project, member by member: which
+   element becomes which part and which attribute Base UI sets there (`data-open` on an accordion
+   item, `data-panel-open` on its trigger, `data-active` on a tab, `data-hidden` on its panel).
+3. The style translation resolves every element of a control in both states and writes the
+   difference behind that attribute ([tokens.md](tokens.md), *Controls*).
+4. The emitters leave out the captured state (`data-state`, `aria-hidden`, `--open`). A panel or
+   popup that keeps its box while closed is not hidden by Base UI (`hidden={false}`), or it could
+   not animate open; it stays `inert` where the original was.
+
+Measured in a browser on two captured sites (`/` and `/pay` of Natural, `/` of astro.build): the
+19 hovers and clicks whose content was in the capture but stayed hidden before now show the same
+text as the original. The 11 whose content a script fetches or builds on use still show nothing,
+because the capture operates no control. `--captured-css` keeps the captured class names and with
+them the captured state.
+
 `scripts/semantic/verify-project.sh <project> / /pay ...` runs the three commands and then
 server-renders each route.
 
@@ -168,7 +192,7 @@ original bundles, not by a browser run; the effect of each fix on the parity cou
 | # | Finding | Status |
 | --- | --- | --- |
 | 1 | Natural desktop nav stacked: `NavigationMenu.Root` carried the captured element's classes (`display:flex`) and its `List` wrapper was a plain block between it and the items. | **Fixed.** When one captured element holds the items, `List` keeps it (tag, classes and the attributes the composition carries, box) and `Root` renders a `div` with `contents`, so the items' flex/grid parent is the captured one. Same for tabs whose root is the list (`TabsRoot` gets `contents`). |
-| 2 | Menu panel: the original keeps the mobile-nav sheet in the DOM, `inert`, as a child of `<body>`; the build mounted a portal with `hidden`. | **Fixed as far as Base UI allows.** The dialog popup is `keepMounted` with `hidden={false}` and `inert={!open}`, so it is present, inert, and not display-hidden at rest. Unavoidable: `Dialog.Portal` wraps it in one `div` under `<body>` (`body>div#_R_…>popup` instead of `body>div.mobile-nav-sheet`) and the portal is absent from server HTML. Candidate named equivalence for the parity pipeline: *portal wrapper div*. The open look is not generated (closed-state styles are baked from the capture). |
+| 2 | Menu panel: the original keeps the mobile-nav sheet in the DOM, `inert`, as a child of `<body>`; the build mounted a portal with `hidden`. | **Fixed as far as Base UI allows.** The dialog popup is `keepMounted` with `hidden={false}` and `inert={!open}`, so it is present, inert, and not display-hidden at rest. Unavoidable: `Dialog.Portal` wraps it in one `div` under `<body>` (`body>div#_R_…>popup` instead of `body>div.mobile-nav-sheet`) and the portal is absent from server HTML. Candidate named equivalence for the parity pipeline: *portal wrapper div*. The open look comes from the style translation (*Controls that change their look*, below); with `--captured-css` it does not. |
 | 3 | Garden diagram parts collapse onto one point. | **Fixed (cause: repeated-structure grouping).** The positions were already in the translated classes (`[left:246px]`, the bridge reads inline declarations into the cascade); the collapse came from `edge-network__slot`/`__card` instances being grouped into one component rendered from its first instance. A group whose corresponding elements differ in translated classes or inline style is no longer extracted (listed under `skipped_groups`), so each instance keeps its own. Under `--captured-css` (no translation) inline `style` attributes are emitted as a typed object instead (positions, sizes, custom properties); animation-state declarations (`transform`, `opacity`, `visibility`, `clip-path`, `filter`, `transition*`, `animation*`, stroke dash/opacity, vendor-prefixed forms) are left out there and counted per property in the route gap. The script that sets them is the `edge-network` code in chunk `e3cc149f…js` (`classList.add`, `dataset`). |
 | 4 | Garden small-viewport typography (620 of 633 at 375). | **Cause found for part of it, deferred.** The bundle chooses the layout with `matchMedia("(max-width: 1023px)")` (the diagram code adds `home-engines--compact` or `--wide`; the categories component passes `layout: …?"compact":"wide"`), and `.home-engines--compact … { font-size: 10.384px }` and similar rules explain the 10.384, 11 and 10 px groups; about 120 items (12 → 16, 13 → 16) are not attributed. So the DOM differs per viewport (script-set classes), which the style translation cannot see from one snapshot. Needs the responsive milestone: per-viewport DOM variants for nodes whose classes or inline styles differ between the evidence viewports, selected by a media-query hook whose threshold is read from the bundle, with the tokens bridge asked once per viewport (coordinate with the tokens session). |
 | 5 | Whitespace between inline spans lost. | **Fixed.** A whitespace-only text node between two inline neighbours (captured `display`, tag list otherwise; looking outward through an inline parent; not in flex/grid/table-structure/svg/list parents) is emitted as `{' '}`, and the leading/trailing space of a single-text element (`<span> is</span>`) is no longer collapsed away. |
@@ -191,22 +215,18 @@ reimplemented) and how the frame-time and scroll inputs are taken. Needs review 
 
 ## Known gaps (kept explicit in the report)
 
-- Initial state of one viewport only; states the capture never entered are
-  known only through recovered scripts.
+- Initial state of one viewport only. How a control looks in its other state is worked out from
+  the stylesheets (*Controls that change their look*); content that a script adds on use is absent.
 - Only React/JSX bundles yield script facts; hand-written DOM scripts do not.
-- Tabs without `tabpanel` (Natural) keep panel content outside the component.
+- Tabs without `tabpanel` keep panel content outside the component unless it is found by position.
 - Hover-menu dropdown bodies are rendered by script and absent from the capture.
 - Trigger icons that swap with state, pointer-intent timing: not recovered. Links inside
   a nested accordion that close the dialog get an `onNavigate` prop; close handlers with no
   linked element, or inside repeated-structure components, are listed as gaps.
 - Accordion without a heading emits no `Accordion.Header`; the runtime behavior
   of that arrangement is not exercised.
-- Styles are baked per captured element: the selected tab or the open menu keeps the look the
-  capture showed, no state variant is derived from a single captured state (a tabs gap says
-  when the selected tab's styles differ). The translation takes about 2.5 minutes per page on
-  a release build, and `recipes.css` is large (Natural `/` alone is ~4 MB: plain-CSS recipes
-  repeat the full declaration set per width interval instead of only what changes); both
-  belong to the tokens workstream.
+- A control that is recognized but not placed as a component keeps the state the capture showed;
+  so does everything under `--captured-css` (a tabs gap says when the selected tab's styles differ).
 - Base UI needs a `Root` element around a `List` (Tabs, NavigationMenu): where the capture
   has one element for both, the render has one extra wrapper `div` that generates no box (`contents`).
 - A root-relative asset reference in an emitted file with no file under `public/` is counted as
