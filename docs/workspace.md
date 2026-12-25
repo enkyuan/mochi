@@ -175,8 +175,8 @@ Keeping what you need:
 - Deletion is relative to held directory descriptors, not paths (macOS and Linux; other
   systems refuse to run). The workspace root is opened once and must still be the directory
   that was planned (device and inode); each component down to the candidate is then opened
-  relative to the previous descriptor without following symlinks and must be the planned
-  directory; contents are removed with `unlinkat` relative to descriptors, re-checking each
+  relative to the previous descriptor without following symlinks, and the candidate must be
+  unchanged since planning (next rule); contents are removed with `unlinkat`, re-checking each
   subdirectory for evidence and mount points, and the result is verified before it counts
   as removed. Swapping a parent directory for a symlink while `--apply` runs therefore makes
   the affected rows fail (they are reported) instead of deleting elsewhere. This is covered by
@@ -188,6 +188,16 @@ Keeping what you need:
   build directory at the instant it is being emptied can still lose them (a manifest.json
   beside a site/ is a two-entry layout that cannot be checked atomically); nothing outside the
   workspace is touched.
+- A candidate is removed only if it is still the entry that was planned, unchanged: same device,
+  inode, kind (file or directory), size, modification time and status-change time (`st_ctime`,
+  with nanoseconds). The inode number alone does not show that, because Linux often gives the
+  number of a deleted entry to the next one created. A candidate that was replaced or written to
+  after planning stays in place and its row fails; run the command again to list it as it is now.
+  Changes that `clean` makes itself do not count: the directories above a candidate get new times
+  with every removal, so they are not compared by time, and a file whose other hard link was
+  removed may have a new `st_ctime`. Not detected are a change further down inside a candidate
+  directory, and a replacement made in the same clock tick (a few milliseconds) as the last change
+  to the original.
 - Evidence is never scanned or removed. Evidence directories are those named (ASCII
   case-insensitively) `provenance`, `source-packs`, `semantic-conversion`, `reconstruction`,
   `previous-projects`, `.git`, `handoff`, `references`, `qualification`, `evidence`, or starting
@@ -199,10 +209,10 @@ Keeping what you need:
   build directories.)
 - `--runs` removes through the same held descriptors: the workspace, `generated` or `runs`, then
   `parity-runs` or `logs`, then the entry are each opened without following symlinks, by exact
-  name, on the planned device and inode; a directory entry is surveyed again for evidence and
-  `KEEP` pins right before it is emptied, and swapping an entry for a symlink after planning makes
-  that row fail instead of deleting elsewhere (covered by tests). Retention adds no path that
-  can reach evidence.
+  name, on the planned device; a directory entry is surveyed again for evidence and `KEEP` pins
+  right before it is emptied, and replacing an entry after planning, by a symlink or by anything
+  else, makes that row fail instead of deleting the replacement or what it points to (covered by
+  tests). Retention adds no path that can reach evidence.
 - Build/deps candidates must sit under a project root. A cargo `target` needs its marker file
   and is refused while a build holds a `.cargo-lock` in it (checked with `flock`).
 - An entry that cannot be read is reported and blocks removal of the directory containing it

@@ -23,6 +23,47 @@ use std::{
 /// Device and inode of a directory.
 pub type FileId = (u64, u64);
 
+/// Type of a directory entry; a symlink is not followed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Dir,
+    File,
+    Symlink,
+    Other,
+}
+
+/// What `stat` reports about an entry, never following a symlink.
+#[derive(Clone, Copy, Debug)]
+pub struct Meta {
+    pub id: FileId,
+    pub kind: Kind,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+    /// `st_ctime`: set by the kernel at every change to the entry; programs cannot choose it.
+    pub changed: Option<SystemTime>,
+    /// Number of hard links.
+    pub links: u64,
+}
+impl Meta {
+    /// Whether this is still the entry `planned` describes, unchanged since.
+    ///
+    /// The same device and inode do not show that: Linux often gives the inode number of a
+    /// deleted entry to the next one created. Such a replacement has a newer `st_ctime`.
+    ///
+    /// Only for the candidates themselves. The directories above them, up to the workspace
+    /// root, change each time `clean` removes something from them; compare their [`FileId`].
+    fn is_still(&self, planned: &Meta) -> bool {
+        // Removing one hard link of a file changes the `st_ctime` of the others, and `clean`
+        // may just have done that.
+        let unlinked = planned.kind == Kind::File && self.links < planned.links;
+        self.id == planned.id
+            && self.kind == planned.kind
+            && self.size == planned.size
+            && self.modified == planned.modified
+            && (self.changed == planned.changed || unlinked)
+    }
+}
+
 /// Directory names that always mark evidence (compared ASCII case-insensitively,
 /// so a case-insensitive filesystem cannot alias them). `previous-projects`
 /// holds frozen backups of earlier exports and is protected as a whole.
@@ -133,8 +174,9 @@ pub struct Candidate {
     pub status: Status,
     /// Project root this belongs to (`None` only for cargo target directories).
     pub project: Option<PathBuf>,
-    /// Identity of the directory when it was planned; deletion requires it to match.
-    pub id: Option<FileId>,
+    /// The entry when it was planned. Deletion requires it to be the same one, unchanged, so
+    /// `None` (it could not be read) is never deleted.
+    pub planned: Option<Meta>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -155,6 +197,7 @@ pub struct Options {
 #[derive(Debug)]
 pub struct Plan {
     pub root: PathBuf,
+    /// Not a [`Meta`]: removing a candidate directly below the root changes the root's times.
     pub root_id: FileId,
     pub candidates: Vec<Candidate>,
     /// Unreadable entries, skipped symlinks and protected evidence directories.
@@ -186,7 +229,7 @@ pub struct Report {
 /// Directory handles. Everything below the workspace root is reached through these.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod sys {
-    use super::FileId;
+    use super::{Kind, Meta};
     use rustix::fs::{
         AtFlags, CWD, Dir as RawDir, FileType, FlockOperation, Mode, OFlags, flock, fstat, openat,
         statat, unlinkat,
@@ -199,22 +242,12 @@ mod sys {
         time::{Duration, SystemTime},
     };
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Kind {
-        Dir,
-        File,
-        Symlink,
-        Other,
-    }
-    #[derive(Clone, Copy, Debug)]
-    pub struct Meta {
-        pub id: FileId,
-        pub kind: Kind,
-        pub size: u64,
-        pub modified: Option<SystemTime>,
-    }
     pub struct Dir(OwnedFd);
 
+    fn time(secs: i64, nanos: u32) -> Option<SystemTime> {
+        let secs = u64::try_from(secs).ok()?;
+        Some(SystemTime::UNIX_EPOCH + Duration::new(secs, nanos))
+    }
     fn meta_of(st: &rustix::fs::Stat) -> Meta {
         let kind = match FileType::from_raw_mode(st.st_mode) {
             FileType::Directory => Kind::Dir,
@@ -223,16 +256,16 @@ mod sys {
             _ => Kind::Other,
         };
         #[allow(clippy::unnecessary_cast, clippy::cast_sign_loss)]
-        let (dev, size) = (st.st_dev as u64, st.st_size as u64);
+        let (dev, size, links) = (st.st_dev as u64, st.st_size as u64, st.st_nlink as u64);
         #[allow(clippy::unnecessary_cast, clippy::cast_sign_loss)]
-        let modified = u64::try_from(st.st_mtime)
-            .ok()
-            .map(|s| SystemTime::UNIX_EPOCH + Duration::new(s, st.st_mtime_nsec as u32));
+        let (mtime_nsec, ctime_nsec) = (st.st_mtime_nsec as u32, st.st_ctime_nsec as u32);
         Meta {
             id: (dev, st.st_ino),
             kind,
             size,
-            modified,
+            modified: time(st.st_mtime, mtime_nsec),
+            changed: time(st.st_ctime, ctime_nsec),
+            links,
         }
     }
     const DIR_FLAGS: OFlags = OFlags::RDONLY
@@ -313,27 +346,12 @@ mod sys {
 /// Directory handles are not implemented off macOS and Linux: planning fails.
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod sys {
-    use super::FileId;
+    use super::Meta;
     use std::{
         ffi::{OsStr, OsString},
         io,
         path::Path,
-        time::SystemTime,
     };
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Kind {
-        Dir,
-        File,
-        Symlink,
-        Other,
-    }
-    #[derive(Clone, Copy, Debug)]
-    pub struct Meta {
-        pub id: FileId,
-        pub kind: Kind,
-        pub size: u64,
-        pub modified: Option<SystemTime>,
-    }
     pub struct Dir;
     fn unsupported<T>() -> io::Result<T> {
         Err(io::Error::new(
@@ -371,7 +389,7 @@ mod sys {
         }
     }
 }
-use sys::{Dir, Kind};
+use sys::Dir;
 
 fn lower(name: &str) -> String {
     name.to_ascii_lowercase()
@@ -715,7 +733,7 @@ fn inspect_candidate(
         bytes: 0,
         status: Status::Refused(why),
         project: Some(project_path.to_path_buf()),
-        id: None,
+        planned: None,
     };
     let (dir, path) = match resolve(project, project_path, rel) {
         Ok(Some(found)) => found,
@@ -748,7 +766,7 @@ fn inspect_candidate(
             bytes: tree.bytes,
             status,
             project: Some(project_path.to_path_buf()),
-            id: Some(meta.id),
+            planned: Some(meta),
         },
         meta.modified,
     ))
@@ -855,6 +873,7 @@ fn scan(dir: &Dir, path: &Path, options: &Options, found: &mut Found, depth: usi
             continue;
         }
         if is_cargo_target(&child, &name) {
+            let planned = child.meta().ok();
             let tree = survey(&child, &child_path, Scope::Cargo);
             let status = if let Some(e) = tree.evidence {
                 Status::Refused(format!("contains evidence directory {}", e.display()))
@@ -871,12 +890,12 @@ fn scan(dir: &Dir, path: &Path, options: &Options, found: &mut Found, depth: usi
                 Status::OptIn
             };
             found.cargo.push(Candidate {
-                id: child.meta().ok().map(|m| m.id),
                 path: child_path,
                 class: Class::Cargo,
                 bytes: tree.bytes,
                 status,
                 project: None,
+                planned,
             });
             continue;
         }
@@ -1168,7 +1187,7 @@ fn derived_base(stem: &str) -> Option<&str> {
 /// One direct child of a run directory, inspected but not yet classified.
 struct RunEntry {
     path: PathBuf,
-    id: FileId,
+    planned: Meta,
     bytes: u64,
     newest: Option<SystemTime>,
     /// Refusal found while inspecting it (unreadable, other filesystem).
@@ -1269,7 +1288,7 @@ fn plan_runs(
             }
             let mut entry = RunEntry {
                 path: path.clone(),
-                id: meta.id,
+                planned: meta,
                 bytes: meta.size,
                 newest: meta.modified,
                 refused: None,
@@ -1371,7 +1390,7 @@ fn plan_runs(
                     bytes: m.bytes,
                     status,
                     project: None,
-                    id: Some(m.id),
+                    planned: Some(m.planned),
                 });
             }
         }
@@ -1457,13 +1476,23 @@ pub fn print_table(plan: &Plan, out: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
+/// Refuse `found` unless it is still, unchanged, the entry that was planned for `c`.
+fn ensure_planned(c: &Candidate, found: &Meta) -> Result<()> {
+    ensure!(
+        c.planned.is_some_and(|planned| found.is_still(&planned)),
+        "{} is not the entry that was planned (it was replaced or changed since)",
+        c.path.display()
+    );
+    Ok(())
+}
+
 /// Re-verify a candidate through held directory descriptors, then remove it.
 ///
 /// The workspace root is opened once and checked against the identity recorded when
 /// planning. Every component down to the candidate is then opened relative to the
 /// previous descriptor with `O_NOFOLLOW`, so replacing a component with a symlink
 /// (or anything else) mid-run cannot redirect the deletion. The candidate must be
-/// the directory that was planned (same device and inode), on the workspace's
+/// the directory that was planned, unchanged ([`Meta::is_still`]), on the workspace's
 /// filesystem, and contain no evidence; its contents are removed with `unlinkat`
 /// relative to descriptors, and the result is checked before it counts as removed.
 fn remove_verified(plan: &Plan, c: &Candidate) -> Result<()> {
@@ -1564,14 +1593,7 @@ fn remove_verified(plan: &Plan, c: &Candidate) -> Result<()> {
     }
     let parent = parent.context("candidate has no parent")?;
     let last = below_root.last().context("candidate has no name")?;
-    let meta = current.meta()?;
-    if let Some(planned) = c.id {
-        ensure!(
-            meta.id == planned,
-            "{} is not the directory that was planned",
-            c.path.display()
-        );
-    }
+    ensure_planned(c, &current.meta()?)?;
     let scope = match c.class {
         Class::Build if rel.first().is_none_or(|r| r != "node_modules") => Scope::Build,
         Class::Cargo => Scope::Cargo,
@@ -1686,11 +1708,7 @@ fn remove_run_entry(plan: &Plan, c: &Candidate) -> Result<()> {
         c.path.display()
     );
     let meta = parent.child_meta(last)?;
-    ensure!(
-        c.id == Some(meta.id),
-        "{} is not the entry that was planned",
-        c.path.display()
-    );
+    ensure_planned(c, &meta)?;
     ensure!(
         meta.id.0 == dev,
         "{} is on another filesystem",
@@ -1702,11 +1720,7 @@ fn remove_run_entry(plan: &Plan, c: &Candidate) -> Result<()> {
             .with_context(|| format!("removing {}", c.path.display()))?,
         Kind::Dir => {
             let dir = descend(&parent, last, dev, &c.path)?;
-            ensure!(
-                dir.meta()?.id == meta.id,
-                "{} is not the directory that was planned",
-                c.path.display()
-            );
+            ensure_planned(c, &dir.meta()?)?;
             ensure!(
                 dir.child_meta(OsStr::new(RUN_PIN)).is_err(),
                 "{} is pinned by a {RUN_PIN} file",
