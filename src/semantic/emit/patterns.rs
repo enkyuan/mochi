@@ -12,7 +12,7 @@ use super::{
 use crate::semantic::PageAnalysis;
 use crate::semantic::ir::{Doc, NodeId};
 use crate::semantic::js::{EffectFact, Ex, JsFacts, Lit, StateEffect, StateId};
-use crate::semantic::patterns::{Links, Match, Part, Primitive, StateModel};
+use crate::semantic::patterns::{Linked, Links, Match, Part, Primitive, StateModel};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub fn supported(p: Primitive) -> bool {
@@ -87,6 +87,19 @@ impl<'a> Cx<'a> {
         } else {
             format!("@/data/{}/{}", self.ns, kebab(name))
         }
+    }
+
+    /// The class strings hold the looks of every state (see [`StyleBridge::translates_states`]).
+    fn states(&self) -> bool {
+        self.opts.style.translates_states()
+    }
+
+    /// Content tied to the control by position alone. It is bound only when the styles can show
+    /// each piece in turn: with the captured class names all but one would stay hidden.
+    ///
+    /// [`StyleBridge::translates_states`]: super::StyleBridge::translates_states
+    fn linked<'m>(&self, m: &'m Match) -> Option<&'m Linked> {
+        m.linked.as_ref().filter(|_| self.states())
     }
 
     fn jsx(&self) -> Jsx<'a> {
@@ -167,10 +180,66 @@ const OWNED: &[&str] = &[
     "rel",
 ];
 
+/// Attributes that say a state. Base UI sets its own as the state changes and a captured value
+/// would win over them for good; the ones of other libraries have nothing left that updates them.
+const STATE_ATTRS: &[&str] = &[
+    "data-open",
+    "data-closed",
+    "data-panel-open",
+    "data-popup-open",
+    "data-active",
+    "data-pressed",
+    "data-checked",
+    "data-unchecked",
+    "data-hidden",
+    "data-selected",
+    "data-expanded",
+    "data-state",
+    "data-headlessui-state",
+];
+
 fn part_attrs(jsx: &Jsx<'_>, node: NodeId, extra: &[String]) -> Vec<String> {
-    let mut v = jsx.part_attributes(node, OWNED);
+    attrs_without(jsx, node, OWNED, extra)
+}
+
+/// Attributes of a part that shows and hides: a captured `aria-hidden` says how it was then.
+fn content_attrs(jsx: &Jsx<'_>, node: NodeId) -> Vec<String> {
+    let mut skip = OWNED.to_vec();
+    if jsx.style.translates_states() {
+        skip.push("aria-hidden");
+    }
+    attrs_without(jsx, node, &skip, &[])
+}
+
+/// Attributes of the element that holds a control. No part refers to it, so an `id` on it is the
+/// page's own (the target of a link).
+fn frame_attrs(jsx: &Jsx<'_>, node: NodeId) -> Vec<String> {
+    let skip: Vec<&str> = OWNED.iter().copied().filter(|a| *a != "id").collect();
+    attrs_without(jsx, node, &skip, &[])
+}
+
+fn attrs_without(jsx: &Jsx<'_>, node: NodeId, skip: &[&str], extra: &[String]) -> Vec<String> {
+    let mut skip = skip.to_vec();
+    if jsx.style.translates_states() {
+        skip.extend(STATE_ATTRS);
+    }
+    let mut v = jsx.part_attributes(node, &skip);
     v.extend(extra.iter().cloned());
     v
+}
+
+/// Does the element keep its box in the capture? One that is collapsed or transparent does; Base
+/// UI's `hidden` on a closed part would take the box away and with it the way it opens.
+fn laid_out(doc: &Doc, node: NodeId) -> bool {
+    doc.node(node).style("display").is_some_and(|d| d != "none")
+}
+
+/// `render`/`nativeButton` for a part that Base UI renders as a `<button>` and the capture does not.
+fn button_tag(doc: &Doc, node: NodeId) -> Vec<String> {
+    match keep_tag(doc, node, "button") {
+        Some(render) => vec!["nativeButton={false}".to_owned(), render],
+        None => Vec::new(),
+    }
 }
 
 fn import_line(p: Primitive, names: &BTreeSet<String>) -> String {
@@ -209,7 +278,8 @@ fn tabs(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
     let jsx = cx.jsx();
     let mut gaps = m.gaps.clone();
     let list = parts(m, "List")[0].node;
-    let root = parts(m, "Root")[0].node;
+    let linked = cx.linked(m);
+    let root = linked.map_or(parts(m, "Root")[0].node, |l| l.scope);
     let mut items = String::new();
     let mut union = Vec::new();
     for t in &tabs {
@@ -258,16 +328,33 @@ fn tabs(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
         }
         a
     };
-    let tab_panels = parts(m, "Panel");
-    let all_panels = tab_panels.len() == tabs.len();
+    let panels: Vec<(String, NodeId)> = match linked {
+        Some(l) => l
+            .groups
+            .iter()
+            .flat_map(|g| tabs.iter().zip(g))
+            .filter_map(|(t, n)| Some((t.key.clone()?, *n)))
+            .collect(),
+        None => parts(m, "Panel")
+            .iter()
+            .filter_map(|p| Some((p.key.clone()?, p.node)))
+            .collect(),
+    };
+    let without_panel = tabs
+        .iter()
+        .filter(|t| !panels.iter().any(|(k, _)| Some(k) == t.key.as_ref()))
+        .count();
+    let all_panels = without_panel == 0;
     let differing_tab_classes = tabs
         .iter()
-        .filter(|t| t.key != selected_key)
+        .filter(|t| cx.states() || t.key != selected_key)
         .any(|t| jsx.class_value(t.node) != tab_class);
-    if differing_tab_classes {
+    if differing_tab_classes && !cx.states() {
         gaps.push("tabs carry different class lists after dropping state classes; the first unselected tab's classes are used".into());
     }
-    if let Some(sel) = tabs
+    if cx.states() {
+        // Each tab's classes hold both of its looks.
+    } else if let Some(sel) = tabs
         .iter()
         .find(|t| t.key.is_some() && t.key == selected_key)
         && jsx.class_value(sel.node) != tab_class
@@ -276,11 +363,6 @@ fn tabs(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
     }
     let default = m.props.get("defaultValue").cloned();
     let list_class = jsx.class_value(list);
-    let root_class = if root == list {
-        String::new()
-    } else {
-        jsx.class_value(root)
-    };
     let list_attrs = {
         let mut a: Vec<String> = keep_tag(doc, list, "div").into_iter().collect();
         if !list_class.is_empty() {
@@ -294,14 +376,14 @@ fn tabs(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
     // One captured element holds the tabs: the list keeps its box (and the tablist role), and the
     // `Root` Base UI needs around it generates none (`display: contents`), so the parent's layout
     // sees the same child as in the capture.
-    let mut root_attrs: Vec<String> = if root == list {
+    let root_own: Vec<String> = if root == list {
         vec!["className=\"contents\"".to_owned()]
     } else {
-        keep_tag(doc, root, "div").into_iter().collect()
+        keep_tag(doc, root, "div")
+            .into_iter()
+            .chain(frame_attrs(&jsx, root))
+            .collect()
     };
-    if !root_class.is_empty() {
-        root_attrs.push(format!("className={}", super::jsx::attr_value(&root_class)));
-    }
     let (props_ty, sig, root_extra) = {
         (
             format!(
@@ -321,23 +403,29 @@ fn tabs(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
             vec!["defaultValue={defaultValue}".to_owned()],
         )
     };
-    let mut root_all = root_attrs;
+    let mut root_all = root_own;
     root_all.extend(root_extra);
     root_all.push("{...props}".to_owned());
-    // A tab that holds more than text (an icon, a wrapper) cannot be a `{ value, label }` row:
-    // each tab is then written out with the children the capture shows.
-    let rich_tabs = tabs.iter().any(|t| {
-        doc.descendants(t.node)
-            .into_iter()
-            .any(|d| doc.node(d).is_element())
-    });
+    // A tab that holds more than text (an icon, a wrapper) cannot be a `{ value, label }` row,
+    // nor can one with classes of its own: each tab is then written out as the capture has it.
+    let rich_tabs = (cx.states() && differing_tab_classes)
+        || tabs.iter().any(|t| {
+            doc.descendants(t.node)
+                .into_iter()
+                .any(|d| doc.node(d).is_element())
+        });
     let list_el = if rich_tabs {
         let mut written = String::new();
         for t in &tabs {
             let key = t.key.clone().ok_or("tab without key")?;
             let mut attrs = vec![format!("value={}", ts_string(&key))];
-            if !tab_class.is_empty() {
-                attrs.push(format!("className={}", super::jsx::attr_value(&tab_class)));
+            let own_class = if cx.states() {
+                jsx.class_value(t.node)
+            } else {
+                tab_class.clone()
+            };
+            if !own_class.is_empty() {
+                attrs.push(format!("className={}", super::jsx::attr_value(&own_class)));
             }
             if t.render_as.as_deref() == Some("a") {
                 attrs.push("nativeButton={false}".to_owned());
@@ -376,29 +464,36 @@ fn tabs(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
     body_jsx.overrides.insert(list, list_el.clone());
     if all_panels {
         tab_imports.push("TabsPanel");
-        for p in &tab_panels {
-            let key = p.key.clone().ok_or("tab panel without key")?;
-            let mut pattrs = vec![format!("value={}", ts_string(&key))];
-            pattrs.extend(keep_tag(doc, p.node, "div"));
-            pattrs.extend(part_attrs(&jsx, p.node, &[]));
-            // Panels the capture holds while their tab is not selected stay mounted.
-            if doc.inert(p.node) || doc.hidden(p.node) {
+        // The capture holds the panels of tabs that are not selected, so none is unmounted.
+        let closed: Vec<NodeId> = panels
+            .iter()
+            .filter(|(k, _)| Some(k) != selected_key.as_ref())
+            .map(|(_, n)| *n)
+            .collect();
+        let keep_box = cx.states() && closed.iter().any(|n| laid_out(doc, *n));
+        for (key, node) in &panels {
+            let mut pattrs = vec![format!("value={}", ts_string(key))];
+            pattrs.extend(keep_tag(doc, *node, "div"));
+            pattrs.extend(content_attrs(&jsx, *node));
+            if !closed.is_empty() {
                 pattrs.push("keepMounted".into());
             }
+            if keep_box {
+                pattrs.push("hidden={false}".into());
+            }
             body_jsx.overrides.insert(
-                p.node,
+                *node,
                 element(
                     &w(Primitive::Tabs, "Panel"),
                     &pattrs,
-                    Some(&jsx.children(p.node, 1)),
+                    Some(&jsx.children(*node, 1)),
                     0,
                 ),
             );
         }
     } else {
         gaps.push(format!(
-            "{} of {} tabs have no tabpanel in the DOM/ARIA: panel content is supplied by the caller as `children`",
-            tabs.len() - tab_panels.len(),
+            "{without_panel} of {} tabs have no tabpanel in the DOM/ARIA: panel content is supplied by the caller as `children`",
             tabs.len()
         ));
     }
@@ -466,11 +561,15 @@ fn toggle_group(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
             ),
         );
     }
-    let body = group_jsx.children(root, 3);
     let mut root_attrs: Vec<String> = keep_tag(cx.doc, root, "div").into_iter().collect();
-    root_attrs.extend(part_attrs(&jsx, root, &[]));
-    let ty = type_name(name);
+    root_attrs.extend(frame_attrs(&jsx, root));
     let keys: Vec<String> = items.iter().filter_map(|t| t.key.clone()).collect();
+    if let Some(linked) = cx.linked(m) {
+        let group = (root, root_attrs, group_jsx.children(root, 1));
+        return Ok(switching_group(cx, m, name, linked, &keys, group));
+    }
+    let body = group_jsx.children(root, 3);
+    let ty = type_name(name);
     // The caller may control it with value/onValueChange; the captured selection is the default.
     let multiple = m.props.get("multiple").map(String::as_str) == Some("true");
     root_attrs.push(format!("multiple={{{multiple}}}"));
@@ -514,6 +613,99 @@ fn toggle_group(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
         gaps,
         ..Default::default()
     })
+}
+
+/// A single-choice toggle group together with what it switches: the component keeps the value and
+/// marks the chosen piece with `data-active`, as Base UI marks its own parts. `group` is the
+/// captured group element with its attributes and children.
+fn switching_group(
+    cx: &Cx<'_>,
+    m: &Match,
+    name: &str,
+    linked: &Linked,
+    keys: &[String],
+    (root, mut group_attrs, toggles): (NodeId, Vec<String>, String),
+) -> Comp {
+    let doc = cx.doc;
+    let (id, ty) = (ident(name), type_name(name));
+    let mut jsx = cx.jsx();
+    jsx.overrides.remove(&linked.scope);
+    jsx.override_component.remove(&linked.scope);
+    group_attrs.push("value={[value]}".to_owned());
+    // Pressing the pressed toggle would empty the value; the group always shows something.
+    group_attrs.push(format!(
+        "onValueChange={{([next]) => next && setValue(next as {ty}Value)}}"
+    ));
+    let chosen = m
+        .parts
+        .iter()
+        .filter(|p| p.part == "Toggle")
+        .find(|p| doc.node(p.node).aria_bool("aria-pressed") == Some(true))
+        .and_then(|p| p.key.clone())
+        .unwrap_or_else(|| keys[0].clone());
+    for group in &linked.groups {
+        for (node, key) in group.iter().zip(keys) {
+            let shown = format!("value === {}", ts_string(key));
+            let mut attrs = attrs_without(
+                &jsx,
+                *node,
+                &["aria-hidden", "inert", "hidden"],
+                &[format!("data-active={{{shown} ? '' : undefined}}")],
+            );
+            // What told the hidden ones apart keeps doing so.
+            let hidden = format!("value !== {}", ts_string(key));
+            for name in ["aria-hidden", "inert", "hidden"] {
+                let on = |n: &NodeId| match name {
+                    "aria-hidden" => doc.node(*n).aria_bool(name) == Some(true),
+                    _ => doc.node(*n).attr(name).is_some_and(|v| v != "false"),
+                };
+                if group.iter().any(on) {
+                    attrs.push(format!("{name}={{{hidden}}}"));
+                }
+            }
+            let el = element(
+                &doc.node(*node).tag,
+                &attrs,
+                Some(&jsx.children(*node, 1)),
+                0,
+            );
+            jsx.overrides.insert(*node, el);
+        }
+    }
+    jsx.overrides.insert(
+        root,
+        element(
+            &w(Primitive::ToggleGroup, ""),
+            &group_attrs,
+            Some(&toggles),
+            0,
+        ),
+    );
+    let body = jsx.render(linked.scope, 2);
+    let source = format!(
+        "import {{ useState }} from 'react'\n{ig}{it}\nexport const {id}Values = [{vals}] as const\nexport type {ty}Value = (typeof {id}Values)[number]\n\n/** Exactly one toggle is pressed; what it stands for is shown beside the group. */\nexport function {name}({{ defaultValue = {chosen} }}: {{ defaultValue?: {ty}Value }}) {{\n  const [value, setValue] = useState<{ty}Value>(defaultValue)\n  return (\n{body}  )\n}}\n",
+        ig = import_line(
+            Primitive::ToggleGroup,
+            &[w(Primitive::ToggleGroup, "")].into_iter().collect()
+        ),
+        it = import_line(
+            Primitive::Toggle,
+            &[w(Primitive::Toggle, "")].into_iter().collect()
+        ),
+        vals = keys
+            .iter()
+            .map(|k| ts_string(k))
+            .collect::<Vec<_>>()
+            .join(", "),
+        chosen = ts_string(&chosen),
+    );
+    Comp {
+        source,
+        ui: [Primitive::ToggleGroup, Primitive::Toggle].into(),
+        gaps: m.gaps.clone(),
+        interactive: true,
+        ..Default::default()
+    }
 }
 
 fn toggle(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
@@ -589,6 +781,34 @@ fn disclosure(
     let id = ident(name);
     let ty = type_name(name);
     let controlled = matches!(m.state, StateModel::Controlled { .. });
+    // How a closed panel is kept in the capture: with its box (collapsed or transparent) and
+    // `inert`, or without one.
+    let closed: Vec<NodeId> = triggers
+        .iter()
+        .zip(&panels)
+        .filter(|(t, _)| doc.node(t.node).aria_bool("aria-expanded") != Some(true))
+        .map(|(_, p)| p.node)
+        .collect();
+    let keep_box = cx.states() && keep && closed.iter().any(|n| laid_out(doc, *n));
+    let closed_inert = keep_box && closed.iter().any(|n| doc.node(*n).has_attr("inert"));
+    let panel_attrs = |jsx: &Jsx<'_>, node: NodeId| -> Vec<String> {
+        let tag = doc.node(node).tag.as_str();
+        let mut v: Vec<String> = if closed_inert {
+            vec![format!(
+                "render={{(panel, {{ open }}) => <{tag} {{...panel}} inert={{!open}} />}}"
+            )]
+        } else {
+            keep_tag(doc, node, "div").into_iter().collect()
+        };
+        v.extend(content_attrs(jsx, node));
+        if keep {
+            v.push("keepMounted".into());
+        }
+        if keep_box {
+            v.push("hidden={false}".into());
+        }
+        v
+    };
     let mut body = String::new();
     let mut keys = Vec::new();
     let mut uses_header = false;
@@ -602,9 +822,10 @@ fn disclosure(
             if let Some(tag) = &item.render_as {
                 iattrs.push(format!("render={{<{tag} />}}"));
             }
-            iattrs.extend(part_attrs(&jsx, item.node, &[]));
+            iattrs.extend(frame_attrs(&jsx, item.node));
             let t = triggers[i];
             let mut tattrs = part_attrs(&jsx, t.node, &[]);
+            tattrs.extend(button_tag(doc, t.node));
             tattrs.sort();
             let trigger_el = element(&w(p, "Trigger"), &tattrs, Some(&jsx.children(t.node, 1)), 0);
             let header = parts(m, "Header")
@@ -615,12 +836,14 @@ fn disclosure(
             match header {
                 Some(h) => {
                     uses_header = true;
+                    let mut hattrs = vec![format!(
+                        "render={{<{} />}}",
+                        h.render_as.clone().unwrap_or_else(|| "h3".into())
+                    )];
+                    hattrs.extend(part_attrs(&jsx, h.node, &[]));
                     let header_el = element(
                         &w(p, "Header"),
-                        &[format!(
-                            "render={{<{} />}}",
-                            h.render_as.clone().unwrap_or_else(|| "h3".into())
-                        )],
+                        &hattrs,
                         Some(&indent_block(&trigger_el, 1)),
                         0,
                     );
@@ -630,15 +853,9 @@ fn disclosure(
                     jsx.overrides.insert(t.node, trigger_el);
                 }
             }
-            let mut pattrs: Vec<String> =
-                keep_tag(doc, panels[i].node, "div").into_iter().collect();
-            pattrs.extend(part_attrs(&jsx, panels[i].node, &[]));
-            if keep {
-                pattrs.push("keepMounted".into());
-            }
             let panel_el = element(
                 &w(p, "Panel"),
-                &pattrs,
+                &panel_attrs(&jsx, panels[i].node),
                 Some(&jsx.children(panels[i].node, 1)),
                 0,
             );
@@ -661,12 +878,9 @@ fn disclosure(
     } else {
         let t = triggers[0];
         let mut tattrs = part_attrs(&jsx, t.node, &[]);
+        tattrs.extend(button_tag(doc, t.node));
         tattrs.sort();
-        let mut pattrs: Vec<String> = keep_tag(doc, panels[0].node, "div").into_iter().collect();
-        pattrs.extend(part_attrs(&jsx, panels[0].node, &[]));
-        if keep {
-            pattrs.push("keepMounted".into());
-        }
+        let pattrs = panel_attrs(&jsx, panels[0].node);
         let trigger_el = element(&w(p, "Trigger"), &tattrs, Some(&jsx.children(t.node, 1)), 0);
         if root != t.node && doc.is_ancestor(root, panels[0].node) {
             // Trigger and panel replace their nodes; the rest of the root stays in place.
@@ -695,7 +909,7 @@ fn disclosure(
         Vec::new()
     } else {
         let mut a: Vec<String> = keep_tag(doc, root, "div").into_iter().collect();
-        a.extend(part_attrs(&jsx, root, &[]));
+        a.extend(frame_attrs(&jsx, root));
         a
     };
 
@@ -1267,9 +1481,17 @@ fn dialog(
             ),
         }
     }
-    let mounted_inert = doc.node(popup).has_attr("inert") && !doc.node(popup).has_attr("hidden");
+    let mounted_inert = !doc.node(popup).has_attr("hidden")
+        && (doc.node(popup).has_attr("inert") || (cx.states() && laid_out(doc, popup)));
     if mounted_inert {
-        gaps.push("the popup is mounted while closed (keepMounted, `inert`, not `hidden`) in a portal: Base UI wraps it in one extra `div` under <body> that the capture does not have; its styles are the closed-state ones baked from the capture, so the open look is not generated".into());
+        gaps.push(format!(
+            "the popup is mounted while closed (keepMounted, `inert`, not `hidden`) in a portal: Base UI wraps it in one extra `div` under <body> that the capture does not have{}",
+            if cx.states() {
+                ""
+            } else {
+                "; its styles are the closed-state ones baked from the capture, so the open look is not generated"
+            }
+        ));
     }
     gaps.push("trigger children (the icon) are emitted as captured in the closed state; whether the bundle renders different children when open is not analyzed".into());
     if let Some(unwired) = cx.unwired_closers.get(&m.id) {
@@ -1297,7 +1519,7 @@ fn dialog(
             ));
         }
     }
-    let mut popup_attrs = part_attrs(&jsx_probe, popup, &[]);
+    let mut popup_attrs = content_attrs(&jsx_probe, popup);
     if mounted_inert {
         // Written below as `inert={!open}`: the captured bare `inert` would be a duplicate.
         popup_attrs.retain(|a| a != "inert");
@@ -1478,6 +1700,11 @@ fn group_components(cx: &mut Cx<'_>, taken: &BTreeSet<String>, out: &mut Emitted
                 .iter()
                 .map(|p| p.node)
                 .chain(std::iter::once(m.root))
+                .chain(
+                    cx.linked(m)
+                        .into_iter()
+                        .flat_map(|l| l.groups.iter().flatten().copied()),
+                )
         })
         .collect();
     let mut used: BTreeSet<String> = taken.clone();
@@ -1961,10 +2188,15 @@ pub fn emit(a: &PageAnalysis, opts: &EmitOptions<'_>) -> Emitted {
             Primitive::Collapsible => parts(m, "Trigger").iter().all(|t| t.node != m.root),
             _ => false,
         };
-        let root_node = parts(m, "Root")
-            .first()
-            .or(parts(m, "").first())
-            .map(|p| p.node);
+        let root_of = |m: &Match| {
+            cx.linked(m).map(|l| l.scope).or_else(|| {
+                parts(m, "Root")
+                    .first()
+                    .or(parts(m, "").first())
+                    .map(|p| p.node)
+            })
+        };
+        let root_node = root_of(m);
         let is_other_part = a
             .recognition
             .matches
@@ -1972,19 +2204,18 @@ pub fn emit(a: &PageAnalysis, opts: &EmitOptions<'_>) -> Emitted {
             .any(|o| o.id != m.id && o.parts.iter().any(|p| Some(p.node) == root_node));
         if let (true, Some(node)) = (seed && !is_other_part, root_node) {
             let name = cx.names[&m.id].clone();
-            cx.group_calls
-                .entry(node)
-                .or_insert((name.clone(), format!("<{name} />")));
             // Identical usages elsewhere on the page render the same component.
-            for dup in also.get(&m.id).into_iter().flatten() {
-                let dup_root = parts(&a.recognition.matches[*dup], "Root")
-                    .first()
-                    .or(parts(&a.recognition.matches[*dup], "").first())
-                    .map(|p| p.node);
-                if let Some(n) = dup_root {
-                    cx.group_calls
-                        .entry(n)
-                        .or_insert((name.clone(), format!("<{name} />")));
+            let usages = std::iter::once((m.id, node)).chain(
+                also.get(&m.id)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|dup| Some((*dup, root_of(&a.recognition.matches[*dup])?))),
+            );
+            for (id, node) in usages.collect::<Vec<_>>() {
+                if let std::collections::hash_map::Entry::Vacant(slot) = cx.group_calls.entry(node)
+                {
+                    slot.insert((name.clone(), format!("<{name} />")));
+                    out.placed_matches.insert(id);
                 }
             }
         }
@@ -2099,7 +2330,13 @@ pub fn emit(a: &PageAnalysis, opts: &EmitOptions<'_>) -> Emitted {
     }
     let _ = nested_ids;
     if opts.page {
-        out.page = Some(render_page(&cx, &infos, &also_all, &out));
+        let page = render_page(&cx, &infos, &also_all, &out);
+        out.placed_matches
+            .extend(page.placements.iter().map(|p| p.match_id));
+        out.page = Some(page);
+    }
+    for s in &out.skipped {
+        out.placed_matches.remove(&s.match_id);
     }
     {
         let st = cx.stats.borrow();

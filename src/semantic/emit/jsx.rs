@@ -16,6 +16,12 @@ pub trait StyleBridge {
     fn translates_inline_styles(&self) -> bool {
         false
     }
+    /// Does the class string of a part, and of anything inside one, hold the looks of all the
+    /// part's states, told apart by the attributes Base UI sets? (Captured class names show the
+    /// one state the capture was in.)
+    fn translates_states(&self) -> bool {
+        false
+    }
 }
 
 /// Maps an asset URL as written in the capture to the path the project serves it from.

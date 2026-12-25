@@ -137,6 +137,10 @@ pub struct Emitted {
     pub custom_elements: BTreeSet<String>,
     pub custom_attributes: usize,
     pub page: Option<PageBody>,
+    /// Matches the project renders as components: in the page, or inside another component. The
+    /// markup of every other match is plain, in the state the capture shows.
+    #[serde(skip)]
+    pub placed_matches: BTreeSet<usize>,
 }
 
 pub struct EmitOptions<'a> {

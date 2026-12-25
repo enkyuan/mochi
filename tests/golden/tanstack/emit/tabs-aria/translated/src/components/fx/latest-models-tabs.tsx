@@ -26,7 +26,7 @@ export function LatestModelsTabs({ defaultValue = 'alpha', ...props }: Props) {
             </TabsTab>
         ))}
       </TabsList>
-      <TabsPanel value='alpha' className="tw-div">
+      <TabsPanel value='alpha' className="tw-div" keepMounted>
         <h3 className="tw-h3">Alpha</h3>
       </TabsPanel>
       <TabsPanel value='beta' className="tw-div" keepMounted>

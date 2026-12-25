@@ -1821,6 +1821,9 @@ impl emit::StyleBridge for Translated {
     fn translates_inline_styles(&self) -> bool {
         true
     }
+    fn translates_states(&self) -> bool {
+        true
+    }
 }
 
 /// What the fixture files do not hold: a lone toggle, a disclosure, inline styles (kept and
@@ -1876,6 +1879,7 @@ fn golden_cases() -> Vec<(&'static str, PageAnalysis)> {
                 vec![route_dialog],
             ),
         ),
+        ("linked", analysis("linked.html", &[])),
         (
             "markup",
             PageAnalysis::from_parts("markup", golden_markup(), Vec::new()),
@@ -2117,6 +2121,170 @@ const FRAMEWORK_LITERALS: [&str; 11] = [
     "motion/react",
     "from 'react'",
 ];
+
+// ---- the looks of a control's states ----------------------------------------------------------
+//
+// With a bridge that translates states a part starts from its captured look and Base UI's own
+// attributes switch it, so nothing the capture says about a state may be written beside them.
+
+/// The source of the only component of a page, emitted for translated styles. `display` holds
+/// computed values by `id`: an HTML source has none.
+fn with_states(html: &str, display: &[(&str, &str)]) -> (emit::EmittedComponent, String) {
+    let mut doc = Doc::from_html(html);
+    for (id, value) in display {
+        let node = doc.by_id[*id];
+        doc.nodes[node]
+            .style
+            .insert("display".into(), (*value).into());
+    }
+    let a = PageAnalysis::from_parts("states", doc, Vec::new());
+    let mut e = emit::emit(
+        &a,
+        &EmitOptions {
+            style: &Translated,
+            page: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(e.components.len(), 1, "{:?}", e.skipped);
+    let c = e.components.remove(0);
+    let source = e.files.remove(&c.file).unwrap();
+    (c, source)
+}
+
+#[test]
+fn captured_state_attributes_never_sit_beside_the_ones_base_ui_sets() {
+    let html = r#"<div class="faq"><div class="item" data-open data-row="1"><h4 class="head" data-state="open"><button aria-expanded="true" aria-controls="a" data-state="open">One</button></h4><div id="a" data-state="open" aria-hidden="false">x</div></div>
+<div class="item" data-row="2"><h4 class="head" data-state="closed"><button aria-expanded="false" aria-controls="b" data-state="closed">Two</button></h4><div id="b" data-state="closed" aria-hidden="true">y</div></div></div>"#;
+    let (_, src) = with_states(html, &[]);
+    for gone in ["data-state", "data-open", "aria-hidden"] {
+        assert!(!src.contains(gone), "{gone}: {src}");
+    }
+    assert!(
+        src.contains("data-row=\"2\""),
+        "other attributes stay: {src}"
+    );
+    assert!(
+        src.contains("<AccordionHeader render={<h4 />} className=\"tw-h4 tw-head\">"),
+        "a header keeps its look, or the browser's own heading margins show: {src}"
+    );
+}
+
+#[test]
+fn a_closed_panel_that_keeps_its_box_opens_by_its_styles() {
+    let html = r#"<ul class="faq"><li><button aria-expanded="false" aria-controls="a">One</button><div id="a" class="answer" inert>x</div></li><li><button aria-expanded="false" aria-controls="b">Two</button><div id="b" class="answer" inert>y</div></li></ul>"#;
+    let (_, src) = with_states(html, &[("a", "grid"), ("b", "grid")]);
+    assert_eq!(
+        src.matches("render={(panel, { open }) => <div {...panel} inert={!open} />}")
+            .count(),
+        2,
+        "{src}"
+    );
+    assert!(src.contains("hidden={false}"), "{src}");
+    // One the original hides altogether is left to Base UI.
+    let (_, src) = with_states(html, &[("a", "none"), ("b", "none")]);
+    assert!(
+        !src.contains("hidden={false}") && !src.contains("inert"),
+        "{src}"
+    );
+    assert!(src.contains("keepMounted"), "{src}");
+}
+
+#[test]
+fn a_closed_dialog_that_keeps_its_box_is_out_of_reach_until_it_opens() {
+    let mut a = dialog_analysis();
+    let popup = a.recognition.matches[0].parts.iter();
+    let popup = popup.clone().find(|p| p.part == "Popup").unwrap().node;
+    // Off the screen, not `inert`: nothing but its place says that it is closed.
+    let node = &mut a.doc.nodes[popup];
+    node.attrs.remove("inert");
+    node.attrs.insert("aria-hidden".into(), "true".into());
+    node.style.insert("display".into(), "flex".into());
+    let e = emit::emit(
+        &a,
+        &EmitOptions {
+            style: &Translated,
+            ..Default::default()
+        },
+    );
+    let src = &e.files["src/components/nav-sheet.tsx"];
+    assert!(
+        src.contains("hidden={false}") && src.contains("inert={!open}"),
+        "{src}"
+    );
+    assert!(!src.contains("aria-hidden"), "{src}");
+}
+
+#[test]
+fn a_control_that_is_not_a_button_keeps_its_element() {
+    let html = r#"<div class="plans"><span role="button" tabindex="0" class="more" aria-expanded="false" aria-controls="p">Plans</span><div id="p" hidden>Pro</div></div>"#;
+    let (_, src) = with_states(html, &[]);
+    assert!(
+        src.contains("nativeButton={false}") && src.contains("render={<span />}"),
+        "{src}"
+    );
+}
+
+#[test]
+fn a_disclosure_nobody_named_takes_the_name_of_its_panel() {
+    let page = |id: &str| {
+        format!(
+            r#"<div><button aria-expanded="false" aria-controls="{id}">m</button><div id="{id}" style="display: none"><a href="/a">A</a></div></div>"#
+        )
+    };
+    let (c, _) = with_states(&page("site-header-drawer"), &[]);
+    assert_eq!(c.name, "SiteHeaderDrawer");
+    assert_eq!(c.name_source, "panel id `site-header-drawer`");
+    // An id a framework made up says nothing.
+    for id in ["radix-:r1:", "panel-2", "x"] {
+        let a = PageAnalysis::from_parts("ids", Doc::from_html(&page(id)), Vec::new());
+        let e = emit::emit(&a, &EmitOptions::default());
+        assert!(e.components.is_empty(), "{id}: {:?}", e.components);
+    }
+}
+
+#[test]
+fn a_link_target_on_the_element_around_a_control_survives() {
+    let html = r#"<section class="faq" id="questions"><div id="q1"><button aria-expanded="false" aria-controls="a">One</button><p id="a" hidden>x</p></div><div id="q2"><button aria-expanded="false" aria-controls="b">Two</button><p id="b" hidden>y</p></div></section>"#;
+    let (_, src) = with_states(html, &[]);
+    for id in ["questions", "q1", "q2"] {
+        assert!(src.contains(&format!("id=\"{id}\"")), "{id}: {src}");
+    }
+    // Base UI ties triggers and panels together with ids of its own.
+    assert!(
+        !src.contains("id=\"a\"") && !src.contains("aria-controls"),
+        "{src}"
+    );
+}
+
+#[test]
+fn content_tied_to_buttons_by_position_needs_styles_that_can_show_it() {
+    let a = analysis("linked.html", &[]);
+    let render = |style: &dyn emit::StyleBridge| {
+        let e = emit::emit(
+            &a,
+            &EmitOptions {
+                style,
+                page: true,
+                ..Default::default()
+            },
+        );
+        let page = e.page.as_ref().unwrap().jsx.clone();
+        let files: String = e.files.values().cloned().collect();
+        (page, files)
+    };
+    let (page, files) = render(&Translated);
+    assert!(files.contains("data-active={value === 'move-money' ? '' : undefined}"));
+    assert_eq!(files.matches("<TabsPanel\n").count(), 2, "{files}");
+    assert!(
+        !page.contains("bun add"),
+        "the component renders both pieces: {page}"
+    );
+    // With the captured class names every piece but one would stay hidden for good.
+    let (page, files) = render(&emit::OriginalClasses);
+    assert!(page.contains("bun add"), "{page}");
+    assert!(!files.contains("data-active"), "{files}");
+}
 
 /// A ratchet beside the goldens: per file, the number of framework literals may fall but not
 /// rise above `tests/golden/tanstack/coupling.json`. It counts text (comments and tests too),
