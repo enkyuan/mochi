@@ -19,8 +19,9 @@ const FIRST_WAIT: Duration = Duration::from_secs(5);
 const MAX_WAIT: Duration = Duration::from_secs(120);
 /// All waits for one host together. A few addresses that always refuse must not hold up the rest.
 const MAX_WAITED: Duration = Duration::from_secs(600);
-/// How long a host that kept refusing is left alone.
+/// How long a host that kept refusing is left alone, and at most one that asks for longer.
 const REST: Duration = Duration::from_secs(600);
+const MAX_REST: Duration = Duration::from_secs(24 * 3600);
 /// Between two requests, once a host has refused one: at first, and at most.
 const GAP: (Duration, Duration) = (Duration::from_millis(100), Duration::from_secs(5));
 
@@ -201,7 +202,7 @@ impl Pace {
             host.gap = (host.gap * 2).clamp(GAP.0, GAP.1);
             if wait > MAX_WAIT {
                 let why = format!("{name} answers HTTP {status} and asks to wait {wait:?}");
-                host.closed = Some((now + wait, why));
+                host.closed = Some((now + wait.min(MAX_REST), why));
             } else if in_a_row || host.waited + wait > MAX_WAITED {
                 let why = format!("{name} keeps answering HTTP {status} (too many requests)");
                 host.closed = Some((now + REST, why));
@@ -363,6 +364,11 @@ mod tests {
         let site = url("b.test");
         let at = pace.turn(&site).unwrap();
         assert!(!pace.refused(&site, at, &answer(503, &[])).unwrap());
+        // Nor is there a clock that counts this far.
+        let forever = u64::MAX.to_string();
+        let at = pace.turn(&site).unwrap();
+        let _ = pace.refused(&site, at, &answer(429, &[("retry-after", &forever)]));
+        assert!(pace.closed(&site).is_some());
     }
 
     #[test]
