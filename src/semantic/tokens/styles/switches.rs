@@ -1,0 +1,1730 @@
+//! Controls that open, select or press: what the original changes in the DOM when one is
+//! operated, and the run-time attribute the rebuilt control carries instead.
+//!
+//! A capture shows every control in one state. The look of the other state is in the
+//! stylesheets, behind classes and attributes the original's script sets
+//! (`.faq-item[data-open] .faq-content`, `.tab--active`). For every control the project rebuilds
+//! ([`Switch`]) this module finds those changes ([`Edit`]) from the captured markup and from the
+//! selectors of the stylesheets, so the cascade can be resolved with the control on and off, and
+//! names the condition the rebuilt control satisfies ([`Gate`]): `data-open:` on the part itself,
+//! `group-data-open/<name>:` on anything inside it.
+//!
+//! Every edit says what a slot (a class token, an attribute, an inline declaration) holds in both
+//! states, so either state can be written over whichever one the capture shows. An edit needs
+//! evidence: the captured value of a state attribute, a member of the same control captured in the
+//! other state, or a stylesheet rule that starts (or stops) matching inside the control when the
+//! token is set. A state the script reaches in another way (inline sizes it measures, children it
+//! renders) is not found here; `run` then only removes what would keep the content hidden.
+
+use super::super::capture::Snapshot;
+use super::super::cascade::Cascade;
+use super::super::css;
+use super::super::inventory::{looks_like_utility, semantic_class};
+use super::super::selector::{
+    AttrOp, Complex, Compound, Dom, SelectorList, Simple, Tri, complex_match,
+};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchKind {
+    /// Shows something: accordion items, collapsibles, dialogs, `<details>`.
+    Open,
+    /// Is chosen or pressed: tabs, toggles, switches.
+    Select,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// Holds the control and what it shows (an accordion item).
+    Root,
+    /// What the visitor operates (a trigger, a tab, a toggle).
+    Control,
+    /// What is shown (a panel, a dialog's popup, the graphic a toggle selects).
+    Content,
+}
+
+/// A part of the rebuilt control that carries a run-time attribute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    pub node: usize,
+    pub role: Role,
+    /// The attribute the component library (or the browser) puts on the part: `data-open`, `open`.
+    pub attr: &'static str,
+    /// The attribute is there while the switch is *off* (`data-hidden` on a tab panel).
+    pub inverted: bool,
+    /// The part is rendered elsewhere in the page (a dialog's popup): no ancestor of the captured
+    /// place is its ancestor at run time.
+    pub portal: bool,
+    /// What to call the part when no class names it.
+    pub noun: &'static str,
+}
+
+/// One control, or one member of a control (an accordion item, a tab): off or on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Switch {
+    /// For reports: ``Tabs `install` ``.
+    pub label: String,
+    pub kind: SwitchKind,
+    /// Members of one control share a number.
+    pub control: usize,
+    /// The word that tells this member from the others; a class that contains it is identity.
+    pub key: Option<String>,
+    /// The capture shows it on.
+    pub on: bool,
+    pub holders: Vec<Holder>,
+}
+
+/// The run-time condition of a look: an attribute on the element itself, or on the part it sits in.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Gate {
+    /// Name of the marker class on the part (`group/<name>`); `None` = the element is the part.
+    pub group: Option<String>,
+    pub attr: String,
+}
+
+impl Gate {
+    /// The Tailwind variant: `data-open`, `group-data-open/faq-item`, `open`, `group-open/details`.
+    pub fn variant(&self) -> String {
+        match &self.group {
+            None => self.attr.clone(),
+            Some(name) => format!("group-{}/{name}", self.attr),
+        }
+    }
+
+    pub fn parse(variant: &str) -> Option<Gate> {
+        let known = |attr: &str| {
+            attr == "open"
+                || attr.strip_prefix("data-").is_some_and(|rest| {
+                    !rest.is_empty() && rest.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+                })
+        };
+        if let Some(rest) = variant.strip_prefix("group-") {
+            let (attr, name) = rest.split_once('/')?;
+            return (known(attr) && !name.is_empty()).then(|| Gate {
+                group: Some(name.to_string()),
+                attr: attr.to_string(),
+            });
+        }
+        known(variant).then(|| Gate {
+            group: None,
+            attr: variant.to_string(),
+        })
+    }
+
+    /// The selector of `own` under this condition, with the specificity of one more attribute.
+    pub fn selector(&self, own: &str) -> String {
+        match &self.group {
+            None => format!("{own}[{}]", self.attr),
+            Some(name) => format!(":where(.group\\/{name})[{}] {own}", self.attr),
+        }
+    }
+}
+
+/// Where an edit writes.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Slot {
+    Class(String),
+    Attr(String),
+    Style(String),
+}
+
+/// What a slot holds while the switch is on and while it is off (`None` = absent; a class token
+/// that is there holds the empty string).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edit {
+    pub node: usize,
+    pub slot: Slot,
+    pub on: Option<String>,
+    pub off: Option<String>,
+}
+
+/// Attribute values that replace the captured ones (`None` = the attribute is absent).
+pub type Overrides = HashMap<usize, BTreeMap<String, Option<String>>>;
+
+/// A DOM with some attributes replaced.
+pub struct EditedDom<'a, D: Dom + ?Sized> {
+    pub inner: &'a D,
+    pub overrides: &'a Overrides,
+}
+
+impl<D: Dom + ?Sized> Dom for EditedDom<'_, D> {
+    fn tag(&self, node: usize) -> &str {
+        self.inner.tag(node)
+    }
+    fn attr(&self, node: usize, name: &str) -> Option<&str> {
+        match self.overrides.get(&node).and_then(|m| m.get(name)) {
+            Some(value) => value.as_deref(),
+            None => self.inner.attr(node, name),
+        }
+    }
+    fn parent(&self, node: usize) -> Option<usize> {
+        self.inner.parent(node)
+    }
+    fn element_children(&self, node: usize) -> &[usize] {
+        self.inner.element_children(node)
+    }
+    fn is_empty(&self, node: usize) -> bool {
+        self.inner.is_empty(node)
+    }
+    fn state(&self, node: usize, name: &str) -> Tri {
+        if name == "open"
+            && self
+                .overrides
+                .get(&node)
+                .is_some_and(|m| m.contains_key(name))
+        {
+            return (matches!(self.tag(node), "details" | "dialog")
+                && self.attr(node, name).is_some())
+            .into();
+        }
+        self.inner.state(node, name)
+    }
+}
+
+/// A gate of one element.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeGate {
+    pub gate: Gate,
+    pub switch: usize,
+    /// The look behind the gate is the *off* one.
+    pub inverted: bool,
+}
+
+/// One look of an element: which of the switches it belongs to are on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// No gate holds: what the unconditional classes give.
+    Resting,
+    /// Only this one of the element's gates holds.
+    Gated(usize),
+}
+
+impl Look {
+    /// Position in [`SwitchPlan::looks`].
+    pub fn index(self) -> usize {
+        match self {
+            Look::Resting => 0,
+            Look::Gated(at) => at + 1,
+        }
+    }
+}
+
+/// Every switch of a page with its edits, and what they mean for each element.
+#[derive(Debug, Default)]
+pub struct SwitchPlan {
+    pub switches: Vec<Switch>,
+    pub edits: Vec<Vec<Edit>>,
+    gates: HashMap<usize, Vec<NodeGate>>,
+    /// Marker name of each part (`group/<name>` is written on it when something reads it).
+    pub markers: HashMap<usize, String>,
+    /// Elements whose only purpose is to hold what a switch shows (the panel, wrappers around it,
+    /// the only child inside it): node -> index of the switch's gate in [`SwitchPlan::gates`].
+    pub shown_by: HashMap<usize, usize>,
+}
+
+// ----- words ---------------------------------------------------------------------------------
+
+/// Best evidence first.
+const OPEN: &[&str] = &[
+    "open", "opened", "expanded", "unfolded", "shown", "show", "visible", "active", "on", "entered",
+];
+const SELECTED: &[&str] = &[
+    "active", "selected", "current", "pressed", "checked", "on", "shown", "show", "visible",
+    "open", "opened",
+];
+const OFF: &[&str] = &[
+    "closed",
+    "close",
+    "collapsed",
+    "inactive",
+    "hidden",
+    "hide",
+    "unselected",
+    "unchecked",
+    "invisible",
+    "off",
+];
+
+/// Utilities that hide the element that carries them.
+const HIDING_UTILITIES: &[&str] = &[
+    "hidden",
+    "invisible",
+    "collapse",
+    "opacity-0",
+    "h-0",
+    "max-h-0",
+    "scale-0",
+    "scale-y-0",
+    "grid-rows-[0fr]",
+    "pointer-events-none",
+];
+
+/// Values of a state attribute that come in pairs, on first.
+const PAIRS: &[(&str, &str)] = &[
+    ("open", "closed"),
+    ("active", "inactive"),
+    ("selected", "unselected"),
+    ("checked", "unchecked"),
+    ("expanded", "collapsed"),
+    ("visible", "hidden"),
+    ("on", "off"),
+    ("true", "false"),
+];
+
+fn pair_of(value: &str) -> Option<(&'static str, &'static str)> {
+    PAIRS
+        .iter()
+        .find(|(on, off)| value == *on || value == *off)
+        .copied()
+}
+
+/// The words of a token: `is-open`, `isOpen`, `faq__item--open`.
+fn words(token: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut lower = false;
+    for (i, c) in token.char_indices() {
+        if !c.is_ascii_alphanumeric() {
+            if let Some(s) = start.take() {
+                out.push((s, &token[s..i]));
+            }
+        } else if let Some(s) = start.filter(|_| c.is_ascii_uppercase() && lower) {
+            out.push((s, &token[s..i]));
+            start = Some(i);
+        } else if start.is_none() {
+            start = Some(i);
+        }
+        lower = c.is_ascii_lowercase();
+    }
+    if let Some(s) = start {
+        out.push((s, &token[s..]));
+    }
+    out
+}
+
+fn rank_of(word: &str, list: &[&str]) -> Option<usize> {
+    list.iter().position(|w| word.eq_ignore_ascii_case(w))
+}
+
+/// `Accordion_itemOpen__x3F2a` -> (`Accordion`, `itemOpen`): a class of a CSS module.
+fn css_module(token: &str) -> Option<(&str, &str)> {
+    let (head, hash) = token.rsplit_once("__")?;
+    let (module, local) = head.split_once('_')?;
+    (hash.len() >= 4
+        && hash
+            .chars()
+            .any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+        && !module.is_empty()
+        && !local.is_empty())
+    .then_some((module, local))
+}
+
+/// A class token that says a state: what it modifies (`faq-item` in `faq-item--open`, nothing in
+/// `is-open`) and how good the word is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StateClass {
+    module: Option<String>,
+    stem: Option<String>,
+    rank: usize,
+}
+
+fn state_class(token: &str, list: &[&str]) -> Option<StateClass> {
+    // A utility with a variant or an arbitrary value says how, not whether.
+    if token.contains([':', '[', ']', '/', '(', ')', '.', '%', '!', '@', '#', '&']) {
+        return None;
+    }
+    let (module, local) = match css_module(token) {
+        Some((m, l)) => (Some(m.to_string()), l),
+        None => (None, token),
+    };
+    let (at, last) = *words(local).last()?;
+    let rank = rank_of(last, list)?;
+    let head = local[..at].trim_end_matches(['-', '_']);
+    let generic = matches!(
+        head.to_ascii_lowercase().as_str(),
+        "" | "is" | "has" | "js" | "w" | "u" | "state" | "s"
+    );
+    Some(StateClass {
+        module,
+        stem: (!generic).then(|| head.to_string()),
+        rank,
+    })
+}
+
+/// Attributes whose value names a state.
+fn names_state(attr: &str) -> bool {
+    matches!(
+        attr,
+        "data-state" | "data-status" | "data-headlessui-state" | "data-visibility"
+    )
+}
+
+/// A `data-*` condition that says a state, and the value that satisfies it.
+fn state_attr(name: &str, op: AttrOp, value: &str, list: &[&str]) -> Option<(usize, String)> {
+    if names_state(name) {
+        return matches!(op, AttrOp::Equals | AttrOp::Includes)
+            .then(|| rank_of(value, list).map(|r| (r, value.to_string())))
+            .flatten();
+    }
+    let data = name.strip_prefix("data-")?;
+    let (_, last) = *words(data).last()?;
+    let rank = rank_of(last, list)?;
+    match op {
+        AttrOp::Exists => Some((rank, String::new())),
+        AttrOp::Equals if value.is_empty() || value == "true" => Some((rank, value.to_string())),
+        _ => None,
+    }
+}
+
+// ----- evidence in the stylesheets -----------------------------------------------------------
+
+/// A token a selector asks for beside something that names the element.
+#[derive(Debug, Clone)]
+struct Token {
+    slot: Slot,
+    value: String,
+    class: Option<StateClass>,
+}
+
+/// One compound of a rule's selector that asks for a state.
+struct StateCompound {
+    rule: usize,
+    /// The compound without the state.
+    bare: Compound,
+    tokens: Vec<Token>,
+    rank: usize,
+    /// Other compounds of the selector name something.
+    placed: bool,
+}
+
+fn pointer_state(name: &str) -> bool {
+    matches!(
+        name,
+        "hover" | "active" | "focus" | "focus-visible" | "focus-within"
+    )
+}
+
+fn token_of(simple: &Simple, list: &[&str]) -> Option<(usize, Token)> {
+    match simple {
+        Simple::Class(name) => state_class(name, list).map(|class| {
+            (
+                class.rank,
+                Token {
+                    slot: Slot::Class(name.clone()),
+                    value: String::new(),
+                    class: Some(class),
+                },
+            )
+        }),
+        Simple::Attr {
+            name, op, value, ..
+        } => state_attr(name, *op, value, list).map(|(rank, value)| {
+            (
+                rank,
+                Token {
+                    slot: Slot::Attr(name.clone()),
+                    value,
+                    class: None,
+                },
+            )
+        }),
+        _ => None,
+    }
+}
+
+fn state_compounds(cascade: &Cascade, list: &[&str]) -> Vec<StateCompound> {
+    fn visit(
+        compound: &Compound,
+        rule: usize,
+        placed: bool,
+        list: &[&str],
+        out: &mut Vec<StateCompound>,
+    ) {
+        let mut bare = Compound::default();
+        let mut tokens: Vec<(usize, Token)> = Vec::new();
+        let mut absent: Vec<(usize, Token)> = Vec::new();
+        for simple in &compound.simples {
+            if let Some(token) = token_of(simple, list) {
+                tokens.push(token);
+                continue;
+            }
+            match simple {
+                Simple::Pseudo(name) if pointer_state(name) => continue,
+                Simple::PseudoElement { .. } => continue,
+                Simple::Not(l) => {
+                    let found: Vec<(usize, Token)> =
+                        l.0.iter()
+                            .filter(|c| c.compounds.len() == 1)
+                            .flat_map(|c| c.compounds[0].simples.iter())
+                            .filter_map(|s| token_of(s, list))
+                            .collect();
+                    if !found.is_empty() {
+                        absent.extend(found);
+                        continue;
+                    }
+                }
+                Simple::Is(l) | Simple::Where(l) => {
+                    for complex in &l.0 {
+                        let placed = placed || complex.compounds.len() > 1;
+                        for inner in &complex.compounds {
+                            visit(inner, rule, placed, list, out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            bare.simples.push(simple.clone());
+        }
+        // `:not(.is-open)` is evidence too: a rule that stops matching.
+        let absent = absent.into_iter().map(|t| vec![t]);
+        for tokens in std::iter::once(tokens).chain(absent) {
+            if let Some(rank) = tokens.iter().map(|(r, _)| *r).min() {
+                out.push(StateCompound {
+                    rule,
+                    bare: bare.clone(),
+                    tokens: tokens.into_iter().map(|(_, t)| t).collect(),
+                    rank,
+                    placed,
+                });
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (i, rule) in cascade.rules.iter().enumerate() {
+        let compounds = &rule.complex.compounds;
+        for (k, compound) in compounds.iter().enumerate() {
+            let placed = compounds
+                .iter()
+                .enumerate()
+                .any(|(j, c)| j != k && !c.simples.is_empty());
+            visit(compound, i, placed, list, &mut out);
+        }
+    }
+    out
+}
+
+/// The selector without pointer states and pseudo-elements: `.item.is-open:hover::after` is
+/// evidence for `is-open` whatever the pointer does.
+fn relaxed(complex: &Complex) -> Complex {
+    fn list(l: &SelectorList) -> SelectorList {
+        SelectorList(l.0.iter().map(relaxed).collect())
+    }
+    Complex {
+        leading: complex.leading,
+        compounds: complex
+            .compounds
+            .iter()
+            .map(|c| Compound {
+                simples: c
+                    .simples
+                    .iter()
+                    .filter(|s| match s {
+                        Simple::Pseudo(name) => !pointer_state(name),
+                        Simple::PseudoElement { .. } => false,
+                        _ => true,
+                    })
+                    .map(|s| match s {
+                        Simple::Is(l) => Simple::Is(list(l)),
+                        Simple::Where(l) => Simple::Where(list(l)),
+                        other => other.clone(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+        combinators: complex.combinators.clone(),
+    }
+}
+
+fn single(compound: &Compound) -> Complex {
+    Complex {
+        leading: None,
+        compounds: vec![compound.clone()],
+        combinators: Vec::new(),
+    }
+}
+
+// ----- the page's switches -------------------------------------------------------------------
+
+/// Every `<details>` of the page: the browser sets `open` on it without any script.
+pub fn native_details(snap: &Snapshot, first_control: usize) -> Vec<Switch> {
+    snap.elements()
+        .filter(|&n| snap.tag(n) == "details")
+        .enumerate()
+        .map(|(i, node)| Switch {
+            label: "details".into(),
+            kind: SwitchKind::Open,
+            control: first_control + i,
+            key: None,
+            on: snap.attr(node, "open").is_some(),
+            holders: vec![Holder {
+                node,
+                role: Role::Root,
+                attr: "open",
+                inverted: false,
+                portal: false,
+                noun: "details",
+            }],
+        })
+        .collect()
+}
+
+/// A part of a switch an element sits in (or is).
+#[derive(Debug, Clone, Copy)]
+struct Seat {
+    switch: usize,
+    holder: usize,
+    /// The element is the part.
+    own: bool,
+    /// Depth of the outermost part of the switch that contains the element.
+    depth: usize,
+}
+
+struct Finder<'a> {
+    snap: &'a Snapshot,
+    cascade: &'a Cascade,
+    switches: &'a [Switch],
+    seats: HashMap<usize, Vec<Seat>>,
+    /// Elements below the parts of each switch, parts included.
+    regions: Vec<Vec<usize>>,
+}
+
+fn depth(snap: &Snapshot, node: usize) -> usize {
+    std::iter::successors(snap.parent(node), |&p| snap.parent(p)).count()
+}
+
+/// The declarations of an element's `style` attribute.
+fn inline(snap: &Snapshot, node: usize) -> BTreeMap<String, String> {
+    snap.attr(node, "style")
+        .map(css::parse_declarations)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|d| (d.name.clone(), css::to_css(&css::trim(&d.value))))
+        .collect()
+}
+
+fn ancestors(snap: &Snapshot, node: usize) -> impl Iterator<Item = usize> + '_ {
+    std::iter::successors(snap.parent(node), |&p| snap.parent(p))
+}
+
+impl<'a> Finder<'a> {
+    fn new(snap: &'a Snapshot, cascade: &'a Cascade, switches: &'a [Switch]) -> Finder<'a> {
+        let portals: HashSet<usize> = switches
+            .iter()
+            .flat_map(|s| s.holders.iter())
+            .filter(|h| h.portal)
+            .map(|h| h.node)
+            .collect();
+        let mut seats: HashMap<usize, Vec<Seat>> = HashMap::new();
+        let mut regions = Vec::new();
+        for (switch, s) in switches.iter().enumerate() {
+            let part_at: HashMap<usize, usize> = s
+                .holders
+                .iter()
+                .enumerate()
+                .map(|(i, h)| (h.node, i))
+                .collect();
+            let mut region = Vec::new();
+            for (outer, h) in s.holders.iter().enumerate() {
+                let nested = !h.portal
+                    && ancestors(snap, h.node)
+                        .take_while(|a| !portals.contains(a))
+                        .any(|a| part_at.contains_key(&a));
+                if nested || part_at[&h.node] != outer {
+                    continue;
+                }
+                let depth = depth(snap, h.node);
+                let mut stack = vec![h.node];
+                while let Some(n) = stack.pop() {
+                    if n != h.node && portals.contains(&n) {
+                        continue;
+                    }
+                    let own = part_at.get(&n).copied();
+                    seats.entry(n).or_default().push(Seat {
+                        switch,
+                        holder: own.unwrap_or(outer),
+                        own: own.is_some(),
+                        depth,
+                    });
+                    region.push(n);
+                    stack.extend(snap.element_children(n));
+                }
+            }
+            regions.push(region);
+        }
+        for list in seats.values_mut() {
+            list.sort_by_key(|s| (s.depth, s.own, s.switch));
+        }
+        Finder {
+            snap,
+            cascade,
+            switches,
+            seats,
+            regions,
+        }
+    }
+
+    /// The innermost switch an element belongs to: a state word found on it is that one's.
+    fn owner(&self, node: usize) -> Option<usize> {
+        self.seats.get(&node)?.last().map(|s| s.switch)
+    }
+
+    fn parts(&self, switch: usize, role: Role) -> impl Iterator<Item = usize> + '_ {
+        self.switches[switch]
+            .holders
+            .iter()
+            .filter(move |h| h.role == role)
+            .map(|h| h.node)
+    }
+
+    /// Wrappers between the root of a switch and one of its parts.
+    fn wrappers(&self, switch: usize, part: usize) -> Vec<usize> {
+        let Some(root) = self.parts(switch, Role::Root).next() else {
+            return Vec::new();
+        };
+        let up: Vec<usize> = ancestors(self.snap, part)
+            .take_while(|a| *a != root)
+            .collect();
+        // The part is not inside the root: nothing lies between them.
+        if up.last().and_then(|l| self.snap.parent(*l)) != Some(root) {
+            return Vec::new();
+        }
+        up
+    }
+
+    /// The only element below a part, and the only one below that.
+    fn only_children(&self, part: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut at = part;
+        while let [child] = self.snap.element_children(at)
+            && !self.snap.has_own_text(at)
+        {
+            out.push(*child);
+            at = *child;
+        }
+        out
+    }
+
+    /// What exists only to show the content: the parts themselves, wrappers around them that do
+    /// not hold the control, and the only child inside them.
+    fn showing(&self, switch: usize) -> Vec<usize> {
+        let controls: Vec<usize> = self.parts(switch, Role::Control).collect();
+        let mut out = Vec::new();
+        for content in self.parts(switch, Role::Content) {
+            out.push(content);
+            out.extend(self.wrappers(switch, content).into_iter().filter(|w| {
+                !controls
+                    .iter()
+                    .any(|c| c == w || ancestors(self.snap, *c).any(|a| a == *w))
+            }));
+            out.extend(self.only_children(content));
+        }
+        out.retain(|n| self.owner(*n) == Some(switch));
+        out.dedup();
+        out
+    }
+
+    /// Elements a state token may sit on, best place first.
+    fn candidates(&self, switch: usize) -> Vec<usize> {
+        let mut out: Vec<usize> = self.switches[switch]
+            .holders
+            .iter()
+            .map(|h| h.node)
+            .collect();
+        let mut more = self.showing(switch);
+        for control in self.parts(switch, Role::Control) {
+            more.extend(self.wrappers(switch, control));
+            let mut stack: Vec<usize> = self.snap.element_children(control).to_vec();
+            while let Some(n) = stack.pop() {
+                more.push(n);
+                stack.extend(self.snap.element_children(n));
+            }
+        }
+        more.retain(|n| self.owner(*n) == Some(switch));
+        out.extend(more);
+        let mut seen = HashSet::new();
+        out.retain(|n| seen.insert(*n));
+        out
+    }
+
+    fn tokens(&self, node: usize) -> Vec<&'a str> {
+        self.snap
+            .attr(node, "class")
+            .unwrap_or("")
+            .split_ascii_whitespace()
+            .collect()
+    }
+
+    /// State attributes the parts carry in the capture, with the value of either state.
+    fn attribute_edits(&self, switch: usize, siblings: &[usize], out: &mut Vec<Edit>) {
+        let s = &self.switches[switch];
+        let text = |v: &str| Some(v.to_string());
+        for h in &s.holders {
+            let get = |name: &str| self.snap.attr(h.node, name);
+            for name in [
+                "aria-expanded",
+                "aria-selected",
+                "aria-pressed",
+                "aria-checked",
+            ] {
+                if get(name).is_some() {
+                    out.push(Edit {
+                        node: h.node,
+                        slot: Slot::Attr(name.into()),
+                        on: text("true"),
+                        off: text("false"),
+                    });
+                }
+            }
+            if h.attr == "open" {
+                out.push(Edit {
+                    node: h.node,
+                    slot: Slot::Attr("open".into()),
+                    on: text(""),
+                    off: None,
+                });
+            }
+            let Some(element) = self.snap.element(h.node) else {
+                continue;
+            };
+            for (name, value) in &element.attributes {
+                if let Some((on, off)) = pair_of(value).filter(|_| {
+                    names_state(name)
+                        || name
+                            .strip_prefix("data-")
+                            .and_then(|d| words(d).last().map(|(_, w)| *w))
+                            .is_some_and(|w| {
+                                rank_of(w, OPEN).is_some() || rank_of(w, SELECTED).is_some()
+                            })
+                }) {
+                    out.push(Edit {
+                        node: h.node,
+                        slot: Slot::Attr(name.clone()),
+                        on: text(on),
+                        off: text(off),
+                    });
+                }
+            }
+            // `data-closed` while off, `data-open` while on (Base UI, Headless UI).
+            for (on, off) in PAIRS.iter().filter(|(on, _)| *on != "true") {
+                let (on, off) = (format!("data-{on}"), format!("data-{off}"));
+                let shown = get(if s.on { &on } else { &off });
+                if shown != Some("") {
+                    continue;
+                }
+                for (name, on, off) in [(on, text(""), None), (off, None, text(""))] {
+                    out.push(Edit {
+                        node: h.node,
+                        slot: Slot::Attr(name),
+                        on,
+                        off,
+                    });
+                }
+            }
+            if h.role != Role::Content {
+                continue;
+            }
+            if get("aria-hidden").is_some() {
+                out.push(Edit {
+                    node: h.node,
+                    slot: Slot::Attr("aria-hidden".into()),
+                    on: text("false"),
+                    off: text("true"),
+                });
+            }
+            for name in ["inert", "hidden"] {
+                // A panel captured open is closed the way a closed one of the same control is.
+                let elsewhere = siblings.iter().find_map(|&o| {
+                    self.parts(o, Role::Content)
+                        .find_map(|n| self.snap.attr(n, name))
+                });
+                let off = if s.on { elsewhere } else { get(name) };
+                if let Some(off) = off {
+                    out.push(Edit {
+                        node: h.node,
+                        slot: Slot::Attr(name.into()),
+                        on: None,
+                        off: text(off),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Tokens that say "off" and inline declarations that hide, on the parts of a switch captured
+    /// off: both go away when it turns on.
+    fn hidden_edits(&self, switch: usize, out: &mut Vec<Edit>) {
+        if self.switches[switch].on {
+            return;
+        }
+        let showing = self.showing(switch);
+        for node in self.candidates(switch) {
+            let shows = showing.contains(&node);
+            for token in self.tokens(node) {
+                if state_class(token, OFF).is_some_and(|c| shows || c.stem.is_some())
+                    || (shows && HIDING_UTILITIES.contains(&token))
+                {
+                    out.push(Edit {
+                        node,
+                        slot: Slot::Class(token.into()),
+                        on: None,
+                        off: Some(String::new()),
+                    });
+                }
+            }
+            if !shows {
+                continue;
+            }
+            for name in ["inert", "hidden"] {
+                if let Some(value) = self.snap.attr(node, name) {
+                    out.push(Edit {
+                        node,
+                        slot: Slot::Attr(name.into()),
+                        on: None,
+                        off: Some(value.to_string()),
+                    });
+                }
+            }
+            for (prop, value) in inline(self.snap, node) {
+                if hides(&prop, &value) {
+                    out.push(Edit {
+                        node,
+                        slot: Slot::Style(prop),
+                        on: None,
+                        off: Some(value),
+                    });
+                }
+            }
+        }
+    }
+
+    /// State tokens on the parts of a switch captured on, when no other member shows what off
+    /// looks like: without them.
+    fn shown_edits(&self, switch: usize, out: &mut Vec<Edit>) {
+        let s = &self.switches[switch];
+        if !s.on {
+            return;
+        }
+        let list = word_list(s.kind);
+        for node in self.candidates(switch) {
+            for token in self.tokens(node) {
+                if state_class(token, list).is_some() {
+                    out.push(Edit {
+                        node,
+                        slot: Slot::Class(token.into()),
+                        on: Some(String::new()),
+                        off: None,
+                    });
+                }
+            }
+            let Some(element) = self.snap.element(node) else {
+                continue;
+            };
+            for (name, value) in &element.attributes {
+                if value.is_empty() && state_attr(name, AttrOp::Exists, "", list).is_some() {
+                    out.push(Edit {
+                        node,
+                        slot: Slot::Attr(name.clone()),
+                        on: Some(String::new()),
+                        off: None,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Differences between members captured on and off, at the same place of each part.
+    fn member_edits(&self, members: &[usize], out: &mut HashMap<usize, Vec<Edit>>) -> bool {
+        let (on, off): (Vec<usize>, Vec<usize>) =
+            members.iter().partition(|m| self.switches[**m].on);
+        let (Some(first), false) = (on.first(), off.is_empty()) else {
+            return false;
+        };
+        let mut found = false;
+        for (i, h) in self.switches[*first].holders.iter().enumerate() {
+            let same = |m: &usize| {
+                self.switches[*m]
+                    .holders
+                    .get(i)
+                    .filter(|x| x.role == h.role)
+                    .map(|x| x.node)
+            };
+            let (Some(ons), Some(offs)): (Option<Vec<usize>>, Option<Vec<usize>>) = (
+                on.iter().map(same).collect(),
+                off.iter().map(same).collect(),
+            ) else {
+                continue;
+            };
+            let keys: Vec<&str> = members
+                .iter()
+                .filter_map(|m| self.switches[*m].key.as_deref())
+                .collect();
+            let mut path = Vec::new();
+            let mut differences = Vec::new();
+            self.compare(
+                &ons,
+                &offs,
+                h.role,
+                true,
+                &keys,
+                &mut path,
+                &mut differences,
+            );
+            found |= !differences.is_empty();
+            for m in members {
+                let Some(part) = same(m) else { continue };
+                for (path, slot, on, off) in &differences {
+                    let node = path
+                        .iter()
+                        .try_fold(part, |n, i| self.snap.element_children(n).get(*i).copied());
+                    // The same place inside a nested switch belongs to that one.
+                    if let Some(node) = node.filter(|n| *n == part || self.owner(*n) == Some(*m)) {
+                        out.entry(*m).or_default().push(Edit {
+                            node,
+                            slot: slot.clone(),
+                            on: on.clone(),
+                            off: off.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn compare(
+        &self,
+        on: &[usize],
+        off: &[usize],
+        role: Role,
+        // The part itself or its only child: every difference counts, not only state words.
+        near: bool,
+        keys: &[&str],
+        path: &mut Vec<usize>,
+        out: &mut Vec<(Vec<usize>, Slot, Option<String>, Option<String>)>,
+    ) {
+        let agreed = |nodes: &[usize], get: &dyn Fn(usize) -> Option<String>| {
+            let first = get(nodes[0]);
+            nodes[1..].iter().all(|n| get(*n) == first).then_some(first)
+        };
+        let near = near || role == Role::Control;
+        let several = off.len() >= 2 || on.len() >= 2;
+        let identity = |token: &str| {
+            let lower = token.to_ascii_lowercase();
+            keys.iter()
+                .any(|k| !k.is_empty() && lower.contains(&k.to_ascii_lowercase()))
+        };
+        // Classes.
+        let has = |n: usize, t: &str| self.tokens(n).contains(&t);
+        let union: BTreeSet<&str> = on.iter().chain(off).flat_map(|n| self.tokens(*n)).collect();
+        for token in union {
+            let (in_on, in_off) = (
+                on.iter().filter(|n| has(**n, token)).count(),
+                off.iter().filter(|n| has(**n, token)).count(),
+            );
+            let decided = (in_on == on.len() && in_off == 0) || (in_on == 0 && in_off == off.len());
+            let stateful = [OPEN, SELECTED, OFF]
+                .iter()
+                .any(|l| state_class(token, l).is_some());
+            let utility = looks_like_utility(token);
+            if decided && (stateful || near && !identity(token) && (several || utility)) {
+                let present = |yes: bool| yes.then(String::new);
+                out.push((
+                    path.clone(),
+                    Slot::Class(token.to_string()),
+                    present(in_on > 0),
+                    present(in_off > 0),
+                ));
+            }
+        }
+        // Attributes that say a state.
+        let names: BTreeSet<&str> = on
+            .iter()
+            .chain(off)
+            .filter_map(|n| self.snap.element(*n))
+            .flat_map(|e| e.attributes.iter().map(|(k, _)| k.as_str()))
+            .filter(|k| {
+                names_state(k)
+                    || matches!(*k, "aria-hidden" | "aria-current" | "hidden" | "inert")
+                    || k.strip_prefix("data-").is_some_and(|d| {
+                        words(d).last().is_some_and(|(_, w)| {
+                            [OPEN, SELECTED, OFF]
+                                .iter()
+                                .any(|l| rank_of(w, l).is_some())
+                        })
+                    })
+            })
+            .collect();
+        for name in names {
+            let get = |n: usize| self.snap.attr(n, name).map(str::to_string);
+            if let (Some(a), Some(b)) = (agreed(on, &get), agreed(off, &get))
+                && a != b
+            {
+                out.push((path.clone(), Slot::Attr(name.to_string()), a, b));
+            }
+        }
+        // Inline declarations.
+        let props: BTreeSet<String> = on
+            .iter()
+            .chain(off)
+            .flat_map(|n| inline(self.snap, *n).into_keys())
+            .filter(|p| near || matches!(p.as_str(), "display" | "visibility" | "opacity"))
+            .collect();
+        for prop in props {
+            let get = |n: usize| inline(self.snap, n).get(&prop).cloned();
+            if let (Some(a), Some(b)) = (agreed(on, &get), agreed(off, &get))
+                && a != b
+            {
+                out.push((path.clone(), Slot::Style(prop.clone()), a, b));
+            }
+        }
+        // The same place one level down, while the members have the same structure.
+        let kids = |n: usize| self.snap.element_children(n);
+        let width = kids(on[0]).len();
+        if on.iter().chain(off).any(|n| kids(*n).len() != width) || path.len() > 12 {
+            return;
+        }
+        for i in 0..width {
+            let tag = self.snap.tag(kids(on[0])[i]);
+            let below =
+                |nodes: &[usize]| -> Vec<usize> { nodes.iter().map(|n| kids(*n)[i]).collect() };
+            let (on, off) = (below(on), below(off));
+            if on.iter().chain(&off).any(|n| self.snap.tag(*n) != tag) {
+                continue;
+            }
+            path.push(i);
+            self.compare(&on, &off, role, near && width == 1, keys, path, out);
+            path.pop();
+        }
+    }
+
+    /// State tokens the stylesheets ask for on the parts of a switch: `.faq-item[data-open]`.
+    fn css_edits(&self, switch: usize, asked: &[StateCompound], out: &mut Vec<Edit>) {
+        let s = &self.switches[switch];
+        // Everything that fits the elements of the control, whatever it does.
+        let mut fitting: Vec<(usize, &StateCompound)> = Vec::new();
+        for node in self.candidates(switch) {
+            let part = s.holders.iter().any(|h| h.node == node);
+            let classes = self.tokens(node);
+            for asks in asked {
+                let present = |t: &Token| match &t.slot {
+                    Slot::Class(c) => classes.contains(&c.as_str()),
+                    Slot::Attr(a) => self.snap.attr(node, a).is_some(),
+                    Slot::Style(_) => false,
+                };
+                if asks.tokens.iter().any(present) {
+                    continue;
+                }
+                let names = !asks.bare.simples.is_empty();
+                let modifies = asks.tokens.iter().any(|t| {
+                    t.class
+                        .as_ref()
+                        .is_some_and(|c| match (&c.module, &c.stem) {
+                            (None, Some(stem)) => classes.contains(&stem.as_str()),
+                            (Some(module), stem) => classes
+                                .iter()
+                                .filter_map(|k| css_module(k))
+                                .any(|(m, local)| {
+                                    m == module && stem.as_deref().map_or(part, |s| s == local)
+                                }),
+                            (None, None) => false,
+                        })
+                });
+                let fits = if names {
+                    complex_match(&single(&asks.bare), self.snap, node) != Tri::No
+                } else {
+                    // Nothing but the state (`.tabs .active`): only a part can be meant.
+                    modifies
+                        || (part
+                            && asks.placed
+                            && asks.tokens.iter().all(|t| {
+                                t.class
+                                    .as_ref()
+                                    .is_none_or(|c| c.stem.is_none() && c.module.is_none())
+                            }))
+                };
+                if fits {
+                    fitting.push((node, asks));
+                }
+            }
+        }
+        if fitting.is_empty() {
+            return;
+        }
+        // With all of them set at once, which ones make a rule start (or stop) matching inside
+        // the control?
+        let mut on: Vec<Edit> = out.clone();
+        for (node, asks) in &fitting {
+            for t in &asks.tokens {
+                on.push(Edit {
+                    node: *node,
+                    slot: t.slot.clone(),
+                    on: Some(t.value.clone()),
+                    off: None,
+                });
+            }
+        }
+        let with = write(self.snap, &[(&on, true)], Some);
+        let mut counted: HashMap<usize, Vec<(usize, &StateCompound)>> = HashMap::new();
+        for (node, asks) in &fitting {
+            let without_it: Vec<Edit> = on
+                .iter()
+                .filter(|e| e.node != *node || !asks.tokens.iter().any(|t| t.slot == e.slot))
+                .cloned()
+                .collect();
+            let without = write(self.snap, &[(&without_it, true)], Some);
+            let rule = relaxed(&self.cascade.rules[asks.rule].complex);
+            let matches = |overrides: &Overrides, n: usize| {
+                complex_match(
+                    &rule,
+                    &EditedDom {
+                        inner: self.snap,
+                        overrides,
+                    },
+                    n,
+                ) == Tri::Yes
+            };
+            let changes = self.regions[switch]
+                .iter()
+                .any(|&n| matches(&with, n) != matches(&without, n));
+            if changes {
+                counted.entry(*node).or_default().push((asks.rank, asks));
+            }
+        }
+        for node in self.candidates(switch) {
+            let Some(list) = counted.get(&node) else {
+                continue;
+            };
+            let best = list.iter().map(|(r, _)| *r).min().unwrap_or(0);
+            for (_, asks) in list.iter().filter(|(r, _)| *r == best) {
+                for t in &asks.tokens {
+                    out.push(Edit {
+                        node,
+                        slot: t.slot.clone(),
+                        on: Some(t.value.clone()),
+                        off: None,
+                    });
+                }
+            }
+        }
+    }
+
+    fn edits(&self) -> Vec<Vec<Edit>> {
+        let mut controls: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (i, s) in self.switches.iter().enumerate() {
+            controls.entry(s.control).or_default().push(i);
+        }
+        let mut asked: HashMap<bool, Vec<StateCompound>> = HashMap::new();
+        let mut out: Vec<Vec<Edit>> = vec![Vec::new(); self.switches.len()];
+        for members in controls.values() {
+            let mut from_members: HashMap<usize, Vec<Edit>> = HashMap::new();
+            let compared = self.member_edits(members, &mut from_members);
+            for &m in members {
+                let s = &self.switches[m];
+                let mut edits = Vec::new();
+                self.attribute_edits(m, members, &mut edits);
+                edits.extend(from_members.remove(&m).unwrap_or_default());
+                // `<details>` needs no script: its `open` is all there is.
+                let scripted = s.holders.iter().any(|h| h.attr != "open");
+                if scripted {
+                    self.hidden_edits(m, &mut edits);
+                }
+                if scripted && !compared {
+                    self.shown_edits(m, &mut edits);
+                    if !s.on {
+                        let asked = asked
+                            .entry(s.kind == SwitchKind::Open)
+                            .or_insert_with(|| state_compounds(self.cascade, word_list(s.kind)));
+                        self.css_edits(m, asked, &mut edits);
+                    }
+                }
+                let mut seen = HashSet::new();
+                edits.retain(|e| seen.insert((e.node, e.slot.clone())));
+                out[m] = edits;
+            }
+        }
+        out
+    }
+}
+
+fn word_list(kind: SwitchKind) -> &'static [&'static str] {
+    match kind {
+        SwitchKind::Open => OPEN,
+        SwitchKind::Select => SELECTED,
+    }
+}
+
+/// Does this declaration keep its element from being seen?
+pub fn hides(prop: &str, value: &str) -> bool {
+    let v = value.trim();
+    let zero = || {
+        let digits = v.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
+        digits.parse::<f64>() == Ok(0.0)
+    };
+    match prop {
+        "display" => v == "none",
+        "visibility" => matches!(v, "hidden" | "collapse"),
+        "opacity" => super::super::cascade::opacity_is_zero(v),
+        "height" | "max-height" | "block-size" | "max-block-size" => zero(),
+        "grid-template-rows" => v == "0fr" || v == "minmax(0, 0fr)",
+        "content-visibility" => v == "hidden",
+        _ => false,
+    }
+}
+
+/// What a hiding declaration becomes when nothing in the capture says what replaces it.
+pub fn shown_value(prop: &str) -> Option<&'static str> {
+    Some(match prop {
+        "display" => super::layers::REVERT,
+        "visibility" => "visible",
+        "opacity" => "1",
+        "height" | "block-size" => "auto",
+        "max-height" | "max-block-size" => "none",
+        "grid-template-rows" => "1fr",
+        "content-visibility" => "visible",
+        _ => return None,
+    })
+}
+
+/// Apply edits to a snapshot's attributes, in order, each list in its on or off state. `place`
+/// maps a node of the edits to a node of `snap` (another capture of the same page).
+fn write(
+    snap: &Snapshot,
+    lists: &[(&[Edit], bool)],
+    place: impl Fn(usize) -> Option<usize>,
+) -> Overrides {
+    let mut classes: HashMap<usize, Vec<String>> = HashMap::new();
+    let mut styles: HashMap<usize, Vec<(String, String)>> = HashMap::new();
+    let mut out: Overrides = HashMap::new();
+    for (edits, on) in lists {
+        for e in *edits {
+            let Some(node) = place(e.node) else { continue };
+            let value = if *on { &e.on } else { &e.off };
+            match &e.slot {
+                Slot::Class(token) => {
+                    let list = classes.entry(node).or_insert_with(|| {
+                        snap.attr(node, "class")
+                            .unwrap_or("")
+                            .split_ascii_whitespace()
+                            .map(str::to_string)
+                            .collect()
+                    });
+                    match value {
+                        Some(_) if !list.contains(token) => list.push(token.clone()),
+                        None => list.retain(|t| t != token),
+                        _ => {}
+                    }
+                }
+                Slot::Style(prop) => {
+                    let list = styles.entry(node).or_insert_with(|| {
+                        snap.attr(node, "style")
+                            .map(css::parse_declarations)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|d| {
+                                let bang = if d.important { " !important" } else { "" };
+                                let value = css::to_css(&css::trim(&d.value));
+                                (d.name, format!("{value}{bang}"))
+                            })
+                            .collect()
+                    });
+                    list.retain(|(p, _)| p != prop);
+                    if let Some(v) = value {
+                        list.push((prop.clone(), v.clone()));
+                    }
+                }
+                Slot::Attr(name) => {
+                    out.entry(node)
+                        .or_default()
+                        .insert(name.clone(), value.clone());
+                }
+            }
+        }
+    }
+    for (node, list) in classes {
+        out.entry(node)
+            .or_default()
+            .insert("class".into(), Some(list.join(" ")));
+    }
+    for (node, list) in styles {
+        let text: Vec<String> = list.iter().map(|(p, v)| format!("{p}: {v}")).collect();
+        out.entry(node)
+            .or_default()
+            .insert("style".into(), Some(text.join("; ")));
+    }
+    out
+}
+
+impl SwitchPlan {
+    pub fn new(snap: &Snapshot, cascade: &Cascade, switches: Vec<Switch>) -> SwitchPlan {
+        if switches.is_empty() {
+            return SwitchPlan::default();
+        }
+        let finder = Finder::new(snap, cascade, &switches);
+        let edits = finder.edits();
+        let markers = markers(snap, &switches);
+        let mut gates: HashMap<usize, Vec<NodeGate>> = HashMap::new();
+        for (node, seats) in &finder.seats {
+            let mut list: Vec<NodeGate> = Vec::new();
+            for seat in seats {
+                let h = &switches[seat.switch].holders[seat.holder];
+                let gate = Gate {
+                    group: (!seat.own).then(|| markers[&h.node].clone()),
+                    attr: h.attr.to_string(),
+                };
+                // Two controls on one part cannot be told apart by one attribute.
+                if list.iter().all(|g| g.gate != gate) {
+                    list.push(NodeGate {
+                        gate,
+                        switch: seat.switch,
+                        inverted: h.inverted,
+                    });
+                }
+            }
+            gates.insert(*node, list);
+        }
+        let mut shown_by = HashMap::new();
+        for (i, s) in switches.iter().enumerate() {
+            if s.holders.iter().all(|h| h.role != Role::Content) {
+                continue;
+            }
+            for node in finder.showing(i) {
+                if let Some(at) = gates[&node].iter().position(|g| g.switch == i) {
+                    shown_by.insert(node, at);
+                }
+            }
+        }
+        SwitchPlan {
+            edits,
+            gates,
+            markers,
+            shown_by,
+            switches,
+        }
+    }
+
+    /// The gates of an element, outermost switch first; empty outside every control.
+    pub fn gates(&self, node: usize) -> &[NodeGate] {
+        self.gates.get(&node).map_or(&[], Vec::as_slice)
+    }
+
+    /// The switches that are on in the element's unconditional look: those whose gate holds
+    /// while they are off.
+    pub fn resting(&self, node: usize) -> Vec<usize> {
+        let mut out: Vec<usize> = self
+            .gates(node)
+            .iter()
+            .filter(|g| g.inverted)
+            .map(|g| g.switch)
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// The switches that are on while the element's gate `at` holds and no other does.
+    pub fn gated(&self, node: usize, at: usize) -> Vec<usize> {
+        let switch = self.gates(node)[at].switch;
+        let mut out = self.resting(node);
+        match out.iter().position(|s| *s == switch) {
+            Some(i) => {
+                out.remove(i);
+            }
+            None => {
+                out.push(switch);
+                out.sort_unstable();
+            }
+        }
+        out
+    }
+
+    /// The switches the capture shows on.
+    pub fn shown(&self) -> Vec<bool> {
+        self.switches.iter().map(|s| s.on).collect()
+    }
+
+    /// The switches another capture of the page shows on: the state most of their slots hold there.
+    pub fn shown_in(&self, snap: &Snapshot, place: impl Fn(usize) -> Option<usize>) -> Vec<bool> {
+        let holds = |e: &Edit, node: usize, value: &Option<String>| match &e.slot {
+            Slot::Class(token) => {
+                let there = snap
+                    .attr(node, "class")
+                    .is_some_and(|c| c.split_ascii_whitespace().any(|t| t == token));
+                there == value.is_some()
+            }
+            Slot::Attr(name) => snap.attr(node, name) == value.as_deref(),
+            Slot::Style(prop) => inline(snap, node).get(prop) == value.as_ref(),
+        };
+        self.switches
+            .iter()
+            .zip(&self.edits)
+            .map(|(s, edits)| {
+                let (mut on, mut off) = (0, 0);
+                for e in edits.iter().filter(|e| e.on != e.off) {
+                    if let Some(node) = place(e.node) {
+                        on += usize::from(holds(e, node, &e.on));
+                        off += usize::from(holds(e, node, &e.off));
+                    }
+                }
+                if on == off { s.on } else { on > off }
+            })
+            .collect()
+    }
+
+    /// The switches of the element's gates among those a capture shows on.
+    pub fn captured(&self, node: usize, shown: &[bool]) -> Vec<usize> {
+        let mut out: Vec<usize> = self
+            .gates(node)
+            .iter()
+            .map(|g| g.switch)
+            .filter(|s| shown[*s])
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// The looks of an element with the switches that are on in each: at rest, then behind each
+    /// gate.
+    pub fn looks(&self, node: usize) -> Vec<(Look, Vec<usize>)> {
+        let mut out = vec![(Look::Resting, self.resting(node))];
+        for at in 0..self.gates(node).len() {
+            out.push((Look::Gated(at), self.gated(node, at)));
+        }
+        out
+    }
+
+    /// Which look a capture shows (see [`SwitchPlan::shown`]); `None` for a combination that is
+    /// none of them, such as two nested controls captured open.
+    pub fn captured_look(&self, node: usize, shown: &[bool]) -> Option<Look> {
+        let captured = self.captured(node, shown);
+        self.looks(node)
+            .into_iter()
+            .find(|(_, on)| *on == captured)
+            .map(|(look, _)| look)
+    }
+
+    /// Every combination of switches the elements of the page are resolved in.
+    pub fn combinations(&self) -> BTreeSet<Vec<usize>> {
+        let shown = self.shown();
+        self.gates
+            .keys()
+            .flat_map(|&n| {
+                self.looks(n)
+                    .into_iter()
+                    .map(|(_, on)| on)
+                    .chain([self.captured(n, &shown)])
+            })
+            .collect()
+    }
+
+    /// The parts whose marker class is read, given the gates the elements use: the same part of
+    /// every member of the control, so that they keep one class string.
+    pub fn marked(&self, used: &[(usize, usize)]) -> BTreeSet<usize> {
+        let read: HashSet<(usize, &str)> = used
+            .iter()
+            .filter_map(|&(node, at)| {
+                let g = &self.gates(node)[at];
+                Some((self.switches[g.switch].control, g.gate.group.as_deref()?))
+            })
+            .collect();
+        self.switches
+            .iter()
+            .flat_map(|s| s.holders.iter().map(move |h| (s.control, h.node)))
+            .filter(|(control, node)| read.contains(&(*control, self.markers[node].as_str())))
+            .map(|(_, node)| node)
+            .collect()
+    }
+
+    /// The original's DOM with exactly the switches of `on` on.
+    pub fn original(
+        &self,
+        snap: &Snapshot,
+        on: &[usize],
+        place: impl Fn(usize) -> Option<usize>,
+    ) -> Overrides {
+        let lists: Vec<(&[Edit], bool)> = (0..self.switches.len())
+            .filter(|s| !on.contains(s))
+            .map(|s| (self.edits[s].as_slice(), false))
+            .chain(on.iter().map(|&s| (self.edits[s].as_slice(), true)))
+            .collect();
+        write(snap, &lists, place)
+    }
+
+    /// The rebuilt page's DOM with exactly the switches of `on` on: the parts' own attributes.
+    pub fn rebuilt(&self, on: &[usize]) -> Overrides {
+        let mut out: Overrides = HashMap::new();
+        for (i, s) in self.switches.iter().enumerate() {
+            for h in &s.holders {
+                let there = on.contains(&i) != h.inverted;
+                out.entry(h.node)
+                    .or_default()
+                    .insert(h.attr.to_string(), there.then(String::new));
+            }
+        }
+        out
+    }
+}
+
+/// A name for every part, the same on the members of one control and different from the names of
+/// the parts around it: `group-data-open/item:` would otherwise also answer for an outer item.
+fn markers(snap: &Snapshot, switches: &[Switch]) -> HashMap<usize, String> {
+    let mut controls: BTreeMap<usize, Vec<&Switch>> = BTreeMap::new();
+    for s in switches {
+        controls.entry(s.control).or_default().push(s);
+    }
+    let mut order: Vec<(usize, &Vec<&Switch>)> = controls
+        .values()
+        .map(|members| {
+            let top = members
+                .iter()
+                .flat_map(|s| s.holders.iter())
+                .map(|h| depth(snap, h.node))
+                .min()
+                .unwrap_or(0);
+            (top, members)
+        })
+        .collect();
+    order.sort_by_key(|(top, _)| *top);
+    let mut out: HashMap<usize, String> = HashMap::new();
+    for (_, members) in order {
+        let places = members.iter().map(|s| s.holders.len()).max().unwrap_or(0);
+        for i in 0..places {
+            let parts: Vec<&Holder> = members.iter().filter_map(|s| s.holders.get(i)).collect();
+            let base = parts
+                .iter()
+                .find_map(|h| {
+                    let class = snap.attr(h.node, "class")?;
+                    let tokens: Vec<&str> = class
+                        .split_ascii_whitespace()
+                        .filter(|t| {
+                            !matches!(*t, "group" | "peer")
+                                // Hashed names (`css-1x2y3z`) say nothing; a module's do.
+                                && (css_module(t).is_some()
+                                    || !crate::semantic::components::is_utility_class(t))
+                                && [OPEN, SELECTED, OFF]
+                                    .iter()
+                                    .all(|l| state_class(t, l).is_none())
+                        })
+                        .collect();
+                    semantic_class(&tokens)
+                })
+                .map(|name| match css_module(&name) {
+                    Some((module, local)) => format!("{module}-{local}").to_ascii_lowercase(),
+                    None => name,
+                })
+                .unwrap_or_else(|| parts[0].noun.to_string());
+            let around: HashSet<String> = parts
+                .iter()
+                .flat_map(|h| ancestors(snap, h.node))
+                .filter_map(|a| out.get(&a).cloned())
+                .collect();
+            let mut name = base.clone();
+            let mut n = 2;
+            while around.contains(&name) {
+                name = format!("{base}-{n}");
+                n += 1;
+            }
+            for h in parts {
+                out.insert(h.node, name.clone());
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_words_are_read_from_class_tokens() {
+        let class = |t: &str| state_class(t, OPEN).map(|c| (c.module, c.stem));
+        assert_eq!(
+            class("faq-item--open"),
+            Some((None, Some("faq-item".into())))
+        );
+        assert_eq!(class("is-open"), Some((None, None)));
+        assert_eq!(class("isOpen"), Some((None, None)));
+        assert_eq!(class("w--open"), Some((None, None)));
+        assert_eq!(class("menuOpen"), Some((None, Some("menu".into()))));
+        assert_eq!(
+            class("Accordion_itemOpen__x3F2a"),
+            Some((Some("Accordion".into()), Some("item".into())))
+        );
+        for no in [
+            "opening",
+            "open-sans",
+            "data-[open]:block",
+            "openers",
+            "group-open:flex",
+        ] {
+            assert_eq!(class(no), None, "{no}");
+        }
+        assert!(state_class("tab--inactive", OFF).is_some());
+        assert!(state_class("tab--inactive", SELECTED).is_none());
+    }
+
+    #[test]
+    fn state_attributes_need_a_state_word_and_a_plain_value() {
+        let attr = |n: &str, op, v: &str| state_attr(n, op, v, OPEN).map(|(_, v)| v);
+        assert_eq!(attr("data-open", AttrOp::Exists, ""), Some(String::new()));
+        assert_eq!(
+            attr("data-panel-open", AttrOp::Exists, ""),
+            Some(String::new())
+        );
+        assert_eq!(
+            attr("data-state", AttrOp::Equals, "open"),
+            Some("open".into())
+        );
+        assert_eq!(
+            attr("data-open", AttrOp::Equals, "true"),
+            Some("true".into())
+        );
+        assert_eq!(attr("data-open", AttrOp::Equals, "false"), None);
+        assert_eq!(attr("data-state", AttrOp::Equals, "closed"), None);
+        assert_eq!(attr("data-theme", AttrOp::Exists, ""), None);
+        assert_eq!(attr("open", AttrOp::Exists, ""), None);
+    }
+
+    #[test]
+    fn gates_read_back_from_their_variants() {
+        for variant in [
+            "data-open",
+            "open",
+            "group-data-open/faq-item",
+            "group-open/details",
+        ] {
+            assert_eq!(Gate::parse(variant).unwrap().variant(), variant);
+        }
+        for no in [
+            "hover",
+            "md",
+            "group-hover",
+            "data-[state=open]",
+            "group-data-open",
+        ] {
+            assert_eq!(Gate::parse(no), None, "{no}");
+        }
+        let own = Gate::parse("data-open").unwrap();
+        assert_eq!(own.selector(".a"), ".a[data-open]");
+        let inside = Gate::parse("group-data-open/x").unwrap();
+        assert_eq!(inside.selector(".a"), ":where(.group\\/x)[data-open] .a");
+    }
+
+    #[test]
+    fn hiding_declarations_and_their_replacements() {
+        for (p, v) in [
+            ("display", "none"),
+            ("opacity", ".0"),
+            ("max-height", "0px"),
+            ("height", "0"),
+            ("grid-template-rows", "0fr"),
+            ("visibility", "hidden"),
+        ] {
+            assert!(hides(p, v), "{p}: {v}");
+            assert!(shown_value(p).is_some_and(|s| !hides(p, s)), "{p}");
+        }
+        assert!(!hides("max-height", "40px"));
+        assert!(!hides("height", "auto"));
+        assert!(!hides("color", "0"));
+    }
+}

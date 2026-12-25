@@ -6,5 +6,6 @@ pub mod emit;
 pub mod layers;
 pub mod par;
 pub mod run;
+pub mod switches;
 pub mod tailwind;
 pub mod verify;

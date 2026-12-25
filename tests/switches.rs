@@ -1,0 +1,631 @@
+//! Controls of a captured page: the open, selected and pressed looks its stylesheets describe
+//! become variants on the attributes the rebuilt controls carry, proven equal to the original's
+//! cascade in both states. Runs against a real Tailwind when one is found (see `styles.rs`).
+
+use mochi::semantic::tokens::styles::run::{StyleOptions, StylePlan, translate};
+use mochi::semantic::tokens::styles::switches::{Holder, Role, Switch, SwitchKind};
+use serde_json::{Value, json};
+use std::path::Path;
+
+/// One element: parent, tag, attributes.
+type El<'a> = (Option<usize>, &'a str, &'a [(&'a str, &'a str)]);
+
+struct Page<'a> {
+    viewport: (u32, u32),
+    /// html is node 0 and body node 1; these follow.
+    nodes: &'a [El<'a>],
+    computed: &'a [(&'a str, &'a str)],
+    /// Computed values of single nodes that differ from `computed`.
+    own: &'a [(usize, &'a str, &'a str)],
+    rules: &'a [&'a str],
+}
+
+impl Page<'_> {
+    fn json(&self) -> Value {
+        let mut strings: Vec<String> = Vec::new();
+        let mut maps: Vec<Vec<[usize; 2]>> = Vec::new();
+        let total = self.nodes.len() + 2;
+        for node in 0..total {
+            let mut map = Vec::new();
+            for (k, v) in self.computed.iter().copied().chain([("font-size", "16px")]) {
+                let v = self
+                    .own
+                    .iter()
+                    .find(|(n, p, _)| *n == node && *p == k)
+                    .map_or(v, |(.., v)| *v);
+                strings.extend([k.to_string(), v.to_string()]);
+                map.push([strings.len() - 2, strings.len() - 1]);
+            }
+            maps.push(map);
+        }
+        let base: [El<'_>; 2] = [(None, "html", &[]), (Some(0), "body", &[])];
+        let nodes: Vec<Value> = base
+            .iter()
+            .chain(self.nodes)
+            .enumerate()
+            .map(|(i, (parent, tag, attributes))| {
+                let attributes: Vec<Value> = attributes
+                    .iter()
+                    .map(|(name, value)| json!({"name": name, "value": value}))
+                    .collect();
+                json!({"parent": parent, "kind": "element", "tag": tag,
+                       "attributes": attributes, "style": i, "pseudo": {}})
+            })
+            .collect();
+        json!({
+            "url": "https://t.test/", "color_scheme": "light",
+            "viewport": {"width": self.viewport.0, "height": self.viewport.1},
+            "nodes": nodes,
+            "styles": {"strings": strings, "maps": maps},
+            "stylesheets": [{"href": null, "rules": self.rules}],
+        })
+    }
+}
+
+/// Translate the first page; the others are captures of it at other widths.
+fn plan(pages: &[Page<'_>], switches: Vec<Switch>) -> StylePlan {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("reconstruction/pages");
+    std::fs::create_dir_all(&out).unwrap();
+    let name = |p: &Page<'_>| format!("page-00000-{}x{}.json", p.viewport.0, p.viewport.1);
+    for page in pages {
+        std::fs::write(out.join(name(page)), page.json().to_string()).unwrap();
+    }
+    let options = StyleOptions {
+        switches,
+        ..StyleOptions::standard()
+    };
+    let page = Path::new("reconstruction/pages").join(name(&pages[0]));
+    translate(dir.path(), &page, &options).unwrap()
+}
+
+fn proven(plan: &StylePlan) {
+    let r = &plan.report;
+    assert_eq!(r.check.different, 0, "{:#?}", r.check.samples);
+    assert!(r.check.compared > 0);
+}
+
+fn holder(node: usize, role: Role, attr: &'static str) -> Holder {
+    Holder {
+        node,
+        role,
+        attr,
+        inverted: false,
+        portal: false,
+        noun: "part",
+    }
+}
+
+fn item(control: usize, on: bool, root: usize, trigger: usize, panel: usize) -> Switch {
+    Switch {
+        label: format!("Accordion item {root}"),
+        kind: SwitchKind::Open,
+        control,
+        key: None,
+        on,
+        holders: vec![
+            holder(root, Role::Root, "data-open"),
+            holder(trigger, Role::Control, "data-panel-open"),
+            holder(panel, Role::Content, "data-open"),
+        ],
+    }
+}
+
+/// The class string of a node, with the recipe it names written out.
+fn look(plan: &StylePlan, node: usize) -> String {
+    let own = &plan.classes[&node];
+    let recipes = &plan.files["src/styles/recipes.css"];
+    let mut out = own.clone();
+    for name in own.split(' ') {
+        if let Some(at) = recipes.find(&format!(".{name} {{")) {
+            let rule = &recipes[at..];
+            out.push('\n');
+            out.push_str(&rule[..rule.find("\n}").map_or(rule.len(), |e| e + 2)]);
+        }
+    }
+    out
+}
+
+#[track_caller]
+fn has(plan: &StylePlan, node: usize, classes: &[&str]) {
+    let text = look(plan, node);
+    for c in classes {
+        let found = text
+            .split(|ch: char| ch.is_whitespace() || ch == ';')
+            .any(|t| t == *c || (c.ends_with(':') && t.starts_with(c)));
+        assert!(found, "node {node} has no `{c}`: {text}");
+    }
+}
+
+const FAQ: &[&str] = &[
+    ".faq-item { border-bottom: 1px solid gray }",
+    ".faq-trigger { display: flex; color: black; cursor: pointer }",
+    ".faq-icon { transform: rotate(0deg); transition: transform 0.2s }",
+    ".faq-content { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 0.2s }",
+    ".faq-inner { overflow: hidden; opacity: 0; transform: translateY(-4px) }",
+    ".faq-item[data-open] .faq-content { grid-template-rows: 1fr }",
+    ".faq-item[data-open] .faq-inner { opacity: 1; transform: none }",
+    ".faq-item[data-open] .faq-icon { transform: rotate(45deg) }",
+    "@media (min-width: 800px) { .faq-item[data-open] .faq-inner { padding-bottom: 24px } }",
+    ".faq-list:has(.faq-item[data-open]) .faq-item:not([data-open]) .faq-trigger { color: gray }",
+];
+
+/// Two closed items: list 2, items 3 and 8, each trigger > icon, panel > inner.
+const FAQ_NODES: &[El<'_>] = &[
+    (Some(1), "div", &[("class", "faq-list")]),
+    (Some(2), "div", &[("class", "faq-item")]),
+    (
+        Some(3),
+        "button",
+        &[("class", "faq-trigger"), ("aria-expanded", "false")],
+    ),
+    (Some(4), "svg", &[("class", "faq-icon")]),
+    (Some(3), "div", &[("class", "faq-content"), ("inert", "")]),
+    (Some(6), "div", &[("class", "faq-inner")]),
+    (Some(2), "div", &[("class", "faq-item")]),
+    (
+        Some(8),
+        "button",
+        &[("class", "faq-trigger"), ("aria-expanded", "false")],
+    ),
+    (Some(9), "svg", &[("class", "faq-icon")]),
+    (Some(8), "div", &[("class", "faq-content"), ("inert", "")]),
+    (Some(11), "div", &[("class", "faq-inner")]),
+];
+
+/// `.faq-item[data-open] .faq-content`: nothing in the capture is open, only the stylesheet knows.
+#[test]
+fn the_open_look_of_a_closed_accordion_comes_from_the_stylesheet() {
+    let page = Page {
+        viewport: (1000, 800),
+        nodes: FAQ_NODES,
+        computed: &[],
+        own: &[],
+        rules: FAQ,
+    };
+    let p = plan(
+        &[page],
+        vec![item(0, false, 3, 4, 6), item(0, false, 8, 9, 11)],
+    );
+    proven(&p);
+    for (item, icon, panel, inner) in [(3, 5, 6, 7), (8, 10, 11, 12)] {
+        has(&p, item, &["group/faq-item"]);
+        has(&p, panel, &["data-open:[grid-template-rows:1fr]"]);
+        has(
+            &p,
+            inner,
+            &[
+                "group-data-open/faq-item:opacity-100",
+                "min-[800px]:group-data-open/faq-item:pb-6",
+            ],
+        );
+        has(&p, icon, &["group-data-open/faq-item:"]);
+    }
+    let stats = &p.report.switches;
+    assert_eq!((stats.members, stats.captured_on), (2, 0));
+    assert!(stats.shown_by_assumption.is_empty(), "{stats:?}");
+    assert!(stats.without_a_second_look.is_empty(), "{stats:?}");
+}
+
+/// The first item is captured open: its closed look, and the open look of the others, come from
+/// the difference between the members.
+#[test]
+fn members_captured_open_and_closed_explain_each_other() {
+    let mut nodes = FAQ_NODES.to_vec();
+    nodes[1].2 = &[("class", "faq-item"), ("data-open", "")];
+    nodes[2].2 = &[("class", "faq-trigger"), ("aria-expanded", "true")];
+    nodes[4].2 = &[("class", "faq-content")];
+    let page = Page {
+        viewport: (1000, 800),
+        nodes: &nodes,
+        computed: &[],
+        own: &[],
+        rules: FAQ,
+    };
+    let p = plan(
+        &[page],
+        vec![item(0, true, 3, 4, 6), item(0, false, 8, 9, 11)],
+    );
+    proven(&p);
+    // Both members end up with the same classes.
+    for (a, b) in [(3, 8), (4, 9), (5, 10), (6, 11), (7, 12)] {
+        assert_eq!(p.classes[&a], p.classes[&b], "nodes {a} and {b}");
+    }
+    has(
+        &p,
+        7,
+        &["opacity-0", "group-data-open/faq-item:opacity-100"],
+    );
+    // The dimmed trigger of the closed item belongs to the open one, not to a state of its own.
+    assert_eq!(p.report.switches.changed_by_another_member, 1);
+    assert!(!look(&p, 9).contains("gray"), "{}", look(&p, 9));
+}
+
+fn toggle(on: bool, node: usize, content: Option<usize>, key: &str) -> Switch {
+    let mut holders = vec![holder(node, Role::Control, "data-pressed")];
+    holders.extend(content.map(|c| holder(c, Role::Content, "data-active")));
+    Switch {
+        label: format!("Toggle `{key}`"),
+        kind: SwitchKind::Select,
+        control: 0,
+        key: Some(key.into()),
+        on,
+        holders,
+    }
+}
+
+/// Class tokens a script swaps (`tab--active`, `tab--inactive`), the label inside that only one
+/// of them styles, and the picture each toggle shows.
+#[test]
+fn a_toggle_shows_its_own_text_and_the_picture_it_selects() {
+    let page = Page {
+        viewport: (1000, 800),
+        nodes: &[
+            (Some(1), "div", &[("class", "flows")]),
+            (
+                Some(2),
+                "button",
+                &[("class", "tab tab--active"), ("aria-pressed", "true")],
+            ),
+            (Some(3), "span", &[("class", "tab-text")]),
+            (
+                Some(2),
+                "button",
+                &[("class", "tab tab--inactive"), ("aria-pressed", "false")],
+            ),
+            (Some(5), "span", &[("class", "tab-text")]),
+            (
+                Some(2),
+                "button",
+                &[("class", "tab tab--inactive"), ("aria-pressed", "false")],
+            ),
+            (Some(7), "span", &[("class", "tab-text")]),
+            (
+                Some(1),
+                "div",
+                &[("class", "picture picture--active"), ("data-flow", "send")],
+            ),
+            (
+                Some(1),
+                "div",
+                &[("class", "picture"), ("data-flow", "receive")],
+            ),
+            (
+                Some(1),
+                "div",
+                &[("class", "picture"), ("data-flow", "hold")],
+            ),
+        ],
+        computed: &[],
+        own: &[],
+        rules: &[
+            ".tab { padding: 8px; color: black }",
+            ".tab--inactive { cursor: pointer }",
+            ".tab--inactive .tab-text { display: none }",
+            ".tab--inactive:hover { color: blue }",
+            ".tab--active { border-top: 2px solid blue }",
+            ".picture { opacity: 0; transform: translateY(8px); pointer-events: none }",
+            ".picture--active { opacity: 1; transform: translateY(0); pointer-events: auto }",
+        ],
+    };
+    let p = plan(
+        &[page],
+        vec![
+            toggle(true, 3, Some(9), "send"),
+            toggle(false, 5, Some(10), "receive"),
+            toggle(false, 7, Some(11), "hold"),
+        ],
+    );
+    proven(&p);
+    for (a, b) in [(3, 5), (5, 7), (4, 6), (6, 8), (9, 10), (10, 11)] {
+        assert_eq!(p.classes[&a], p.classes[&b], "nodes {a} and {b}");
+    }
+    has(
+        &p,
+        4,
+        &["hidden", "group-data-pressed/tab:[display:revert]"],
+    );
+    has(&p, 9, &["opacity-0", "data-active:opacity-100"]);
+    // Hovering the pressed one does not turn it blue.
+    has(&p, 3, &["hover:", "data-pressed:hover:"]);
+}
+
+/// The browser opens a `<details>`: nothing has to be recognised for its rules to survive.
+#[test]
+fn details_keep_the_rules_of_their_open_attribute() {
+    let page = Page {
+        viewport: (1000, 800),
+        nodes: &[
+            (Some(1), "details", &[("class", "group relative")]),
+            (Some(2), "summary", &[("class", "menu-title")]),
+            (Some(3), "svg", &[("class", "group-open:rotate")]),
+            (Some(2), "ul", &[("class", "group-open:visible")]),
+            (Some(5), "li", &[("class", "entry")]),
+        ],
+        computed: &[],
+        own: &[],
+        rules: &[
+            ".relative { position: relative }",
+            ".group-open\\:visible { visibility: hidden; opacity: 0 }",
+            ".group[open] .group-open\\:visible { visibility: visible; opacity: 1 }",
+            ".group[open] .group-open\\:rotate { rotate: 180deg }",
+            "details[open] > summary { color: red }",
+        ],
+    };
+    let p = plan(&[page], Vec::new());
+    proven(&p);
+    has(&p, 2, &["group/details", "relative"]);
+    has(&p, 3, &["group-open/details:"]);
+    has(&p, 4, &["group-open/details:"]);
+    has(
+        &p,
+        5,
+        &[
+            "invisible",
+            "group-open/details:visible",
+            "group-open/details:opacity-100",
+        ],
+    );
+    assert_eq!(p.classes[&6], "", "nothing on the entry changes");
+}
+
+/// Panels a script sizes or shows with inline styles: no rule says what open looks like, so what
+/// hides them is dropped, and the report says so.
+#[test]
+fn a_panel_nothing_explains_is_shown_by_dropping_what_hides_it() {
+    let page = Page {
+        viewport: (1000, 800),
+        nodes: &[
+            (Some(1), "div", &[("class", "section")]),
+            (
+                Some(2),
+                "button",
+                &[("class", "handle"), ("aria-expanded", "false")],
+            ),
+            (Some(2), "div", &[("class", "drawer")]),
+            (Some(4), "p", &[("class", "text")]),
+            (Some(1), "div", &[("class", "section")]),
+            (
+                Some(6),
+                "button",
+                &[("class", "handle"), ("aria-expanded", "false")],
+            ),
+            (
+                Some(6),
+                "div",
+                &[("class", "menu"), ("style", "display: none; color: red")],
+            ),
+        ],
+        computed: &[],
+        own: &[],
+        rules: &[
+            ".drawer { height: 0; overflow: hidden; transition: height 0.2s }",
+            ".menu { display: flex }",
+        ],
+    };
+    let p = plan(
+        &[page],
+        vec![item(0, false, 2, 3, 4), item(1, false, 6, 7, 8)],
+    );
+    proven(&p);
+    has(&p, 4, &["[height:0]", "data-open:h-auto"]);
+    has(&p, 8, &["hidden", "data-open:flex"]);
+    let assumed = &p.report.switches.shown_by_assumption;
+    assert_eq!(assumed.len(), 1, "{assumed:?}");
+    assert!(assumed[0].contains("height"), "{assumed:?}");
+    assert!(
+        p.report
+            .gaps
+            .iter()
+            .any(|g| g.contains("are shown when the control opens")),
+        "{:?}",
+        p.report.gaps
+    );
+}
+
+/// A tab panel carries `data-hidden` while it is not shown: what is unconditional is the shown
+/// look.
+#[test]
+fn a_tab_panel_is_written_as_shown_and_hidden_by_its_attribute() {
+    let tab = |on: bool, node: usize, panel: usize, key: &str| Switch {
+        label: format!("Tabs `{key}`"),
+        kind: SwitchKind::Select,
+        control: 0,
+        key: Some(key.into()),
+        on,
+        holders: vec![
+            holder(node, Role::Control, "data-active"),
+            Holder {
+                inverted: true,
+                ..holder(panel, Role::Content, "data-hidden")
+            },
+        ],
+    };
+    let page = Page {
+        viewport: (1000, 800),
+        nodes: &[
+            (Some(1), "div", &[("class", "tabs")]),
+            (
+                Some(2),
+                "button",
+                &[("class", "tab is-active"), ("aria-selected", "true")],
+            ),
+            (
+                Some(2),
+                "button",
+                &[("class", "tab"), ("aria-selected", "false")],
+            ),
+            (Some(1), "div", &[("class", "panel is-active")]),
+            (Some(5), "p", &[("class", "panel-text")]),
+            (Some(1), "div", &[("class", "panel")]),
+            (Some(7), "p", &[("class", "panel-text")]),
+        ],
+        computed: &[],
+        own: &[],
+        rules: &[
+            ".tab { color: gray }",
+            ".tabs .is-active { color: black }",
+            ".panel { display: none; padding: 8px }",
+            ".panel.is-active { display: block }",
+            ".is-active .panel-text { opacity: 1 }",
+            ".panel-text { opacity: 0.2 }",
+        ],
+    };
+    let p = plan(&[page], vec![tab(true, 3, 5, "a"), tab(false, 4, 7, "b")]);
+    proven(&p);
+    assert_eq!(p.classes[&5], p.classes[&7]);
+    has(&p, 5, &["block", "data-hidden:hidden"]);
+    has(&p, 6, &["group-data-hidden/panel:"]);
+    has(&p, 3, &["data-active:"]);
+}
+
+/// The phone capture of the same page has its own rules for the open look, and shows the item open
+/// where the wide capture shows it closed.
+#[test]
+fn another_viewport_contributes_both_looks() {
+    let nodes = |expanded, menu| -> Vec<El<'static>> {
+        vec![
+            (Some(1), "div", &[("class", "bar")]),
+            (Some(2), "button", expanded),
+            (Some(2), "nav", menu),
+        ]
+    };
+    let wide = nodes(
+        &[("class", "handle"), ("aria-expanded", "false")],
+        &[("class", "menu")],
+    );
+    let phone = nodes(
+        &[("class", "handle"), ("aria-expanded", "true")],
+        &[("class", "menu is-open"), ("style", "margin-top: 4px")],
+    );
+    let pages: Vec<Page<'_>> = [((1000, 800), &wide), ((400, 800), &phone)]
+        .into_iter()
+        .map(|(viewport, nodes)| Page {
+            viewport,
+            nodes,
+            computed: &[],
+            own: &[],
+            rules: &[
+                ".menu { display: none; padding: 8px }",
+                ".menu.is-open { display: grid; padding: 12px }",
+                "@media (min-width: 600px) { .menu { color: red } }",
+            ],
+        })
+        .collect();
+    let p = plan(&pages, vec![item(0, false, 2, 3, 4)]);
+    proven(&p);
+    assert!(p.report.check.overlay_compared > 0);
+    has(
+        &p,
+        4,
+        &[
+            "hidden",
+            "p-2",
+            "[margin-top:4px]",
+            "data-open:grid",
+            "data-open:p-3",
+        ],
+    );
+}
+
+/// An element inside a control that a scroll script revealed stays revealed in both states; a
+/// panel that a control hides is not mistaken for one.
+#[test]
+fn reveals_and_controls_do_not_mix() {
+    let page = Page {
+        viewport: (1000, 800),
+        nodes: &[
+            (Some(1), "div", &[("class", "item")]),
+            (
+                Some(2),
+                "button",
+                &[("class", "handle fade-up"), ("aria-expanded", "false")],
+            ),
+            (Some(2), "div", &[("class", "panel reveal")]),
+        ],
+        computed: &[("opacity", "1")],
+        own: &[(4, "opacity", "0")],
+        rules: &[
+            ".fade-up { opacity: 0 }",
+            ".panel { opacity: 0 }",
+            ".item.is-open .panel { opacity: 1 }",
+        ],
+    };
+    let p = plan(&[page], vec![item(0, false, 2, 3, 4)]);
+    proven(&p);
+    assert_eq!(p.classes[&3], "opacity-100");
+    has(&p, 4, &["opacity-0", "data-open:opacity-100"]);
+}
+
+/// `::after` only exists while the item is open.
+#[test]
+fn a_pseudo_element_of_the_open_state_is_written() {
+    let page = Page {
+        viewport: (1000, 800),
+        nodes: &[
+            (Some(1), "div", &[("class", "item")]),
+            (
+                Some(2),
+                "button",
+                &[("class", "handle"), ("aria-expanded", "false")],
+            ),
+            (Some(2), "div", &[("class", "panel")]),
+        ],
+        computed: &[],
+        own: &[],
+        rules: &[
+            ".panel { display: none }",
+            ".item.is-open .panel { display: block }",
+            ".item.is-open .handle::after { content: \"-\"; color: red }",
+        ],
+    };
+    let p = plan(&[page], vec![item(0, false, 2, 3, 4)]);
+    proven(&p);
+    assert!(p.report.check.pseudo_elements > 0);
+    let recipes = &p.files["src/styles/recipes.css"];
+    assert!(
+        recipes.contains(".handle[data-panel-open]::after {\n  content: \"-\""),
+        "{recipes}"
+    );
+}
+
+/// An item inside an item: each reacts to its own state only.
+#[test]
+fn nested_controls_have_names_of_their_own() {
+    let page = Page {
+        viewport: (1000, 800),
+        nodes: &[
+            (Some(1), "div", &[("class", "item")]),
+            (
+                Some(2),
+                "button",
+                &[("class", "handle"), ("aria-expanded", "false")],
+            ),
+            (Some(2), "div", &[("class", "panel")]),
+            (Some(4), "div", &[("class", "item")]),
+            (
+                Some(5),
+                "button",
+                &[("class", "handle"), ("aria-expanded", "false")],
+            ),
+            (Some(6), "svg", &[("class", "chevron")]),
+            (Some(5), "div", &[("class", "panel")]),
+        ],
+        computed: &[],
+        own: &[],
+        rules: &[
+            ".panel { display: none }",
+            ".item.is-open > .panel { display: block }",
+            ".item.is-open > .handle > .chevron { rotate: 180deg }",
+        ],
+    };
+    let p = plan(
+        &[page],
+        vec![item(0, false, 2, 3, 4), item(1, false, 5, 6, 8)],
+    );
+    proven(&p);
+    let chevron = look(&p, 7);
+    assert!(chevron.contains("group-data-open/item-2:"), "{chevron}");
+    assert!(!chevron.contains("group-data-open/item:"), "{chevron}");
+    has(&p, 5, &["group/item-2"]);
+}
