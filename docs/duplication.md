@@ -1,0 +1,92 @@
+# How close is a copy?
+
+One command takes a site, rebuilds it, and says how much of it the copy has: the look, what its
+controls do, and whether a person can work with the source.
+
+```sh
+bun install --cwd benchmarks --frozen-lockfile
+cargo build --release
+bun benchmarks/src/duplication/cli.ts --site https://example.com/ \
+  --mochi target/release/mochi --out .mochi/duplication/example
+```
+
+It clones the site, rebuilds it once with the captured CSS and once with Tailwind classes,
+installs and type-checks both projects, builds the second, serves it beside the capture, and
+opens both in a browser. A step that fails ends the run; its output is under `logs/`. The result
+is `report.md`, `report.json` and `pictures/` in the new folder that `--out` names. Exit code 0
+means that every target is met, 1 that one is not, 2 that the options make no sense.
+
+The browser is the one that `playwright-core` installs, or the one that `MOCHI_CHROME` names.
+
+| Option | What it does |
+| --- | --- |
+| `--site <url or folder>` | Start from a site, or from a folder of files with `--start /page/` |
+| `--capture <folder>` | Start from what `mochi clone --source-evidence` saved |
+| `--project <folder>` | Only compare a project that is already installed and built |
+| `--pages 3` | Clone at most this many pages |
+| `--viewports 375x812,768x1024,1440x900` | Sizes to capture and compare; controls are tried at the first and the last |
+| `--controls 12` | Try at most this many different controls per page |
+| `--jobs <n>` | Comparisons at the same time; one per processor unless given |
+| `--known-gaps <file>` | Misses that are known; see below |
+
+## Targets
+
+| Check | Target | How it is measured |
+| --- | --- | --- |
+| Look: pixels | 90% | Of the pixels painted on either side, those within 24 of 255 in every channel |
+| Look: text | 95% | Of the characters the original shows, those within 4 px of their place |
+| Behaviour | 90% | Of the hovers and clicks that change the original, those that show, hide or lead to the same |
+| Legible: components | 90% | Of the HTML elements, those written in a named component instead of a page |
+| Legible: classes | 90% | Of the classes, those that are Tailwind utilities with a named value |
+| Legible: once | 0 | Headers, footers, navigations and components that are written again in another file |
+| Legible: length | 300 lines | The longest `.tsx` file |
+
+The two checks of the look take the worst place: every page is looked at in up to eight places,
+from top to bottom, at every size, and each place has to reach the target. An average would let
+a long easy page hide a broken section. Empty background, in the original's most common colour,
+earns nothing.
+
+There is no overall score, and nothing to measure is a miss.
+
+## Reading the report
+
+**Itself** compares the original with a second visit to itself. A video or an animation differs on
+every visit; such a place says nothing about the copy and is not judged.
+
+**As captured** compares the texts of the original with those of the visit that the copy was made
+from. A site that shuffles its cards on every request, or tries two headlines, gave the capture's
+files another page than that visit. Below 90%, the page is not judged at that width. The report
+counts how many places were not judged for either reason.
+
+**Alike after it** is the look after a hover or a click, of the pixels that it changed. It is
+there to find what went wrong and decides nothing.
+
+`--known-gaps` names a JSON file with the misses that are already known:
+
+```json
+{ "why": "pages are not split into sections yet", "values": { "components": 50.6 } }
+```
+
+A check that misses its target passes as long as it is no worse than recorded there. When a
+change makes it better, record the new value.
+
+## What it does not see
+
+- Effects while scrolling, the keyboard, forms, and a second click on the same control. Only
+  controls that are visible at first are tried, not those inside a menu that has to open.
+- A hover that changes a colour but no text.
+- WebGL scenes after their first three seconds. A software renderer needs the whole processor for
+  them, on both sides.
+- What the capture misses, and pages that were not cloned. The original is the capture, not the
+  live site, which may have changed since. Only `--site <folder>` compares with the site itself.
+
+[Parity](parity.md) is stricter and answers another question: it compares every element and names
+each difference. Use it to find a cause, and this to see how far a site is.
+
+## In CI
+
+CI runs the command on `tests/fixtures/site`, with
+[recorded misses](../benchmarks/fixtures/duplication-gaps.json) for legibility, and attaches the
+report to the run. That site is small and made for the purpose. A pass says that a change broke
+nothing it can see; it says nothing about how close the copy of a real site is. Measure real sites
+by hand, and do not commit their captures.

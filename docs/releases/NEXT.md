@@ -22,9 +22,20 @@ Additional unpublished changes:
 - `mochi clone --source-evidence` also copies the pictures, fonts and media that a page takes from
   other hosts, and a rebuilt page serves them itself. Trackers, scripts and stylesheets of other
   hosts are not requested; what could not be copied is under `failures` and stays a link.
-- Rebuilt pages keep the spaces and line breaks that `white-space` keeps, as in code samples.
+- Rebuilt pages keep the spaces and line breaks that `white-space` keeps, as in code samples, and
+  no-break spaces at the end of a text.
+- Gradients of a site made with a Tailwind before 4 show again: its `--tw-*` names no longer meet
+  the ones that Tailwind 4 registers in the project.
+- Two controls with the same class or label are both rebuilt; the second is named after the heading
+  of its section. Before, it stayed plain markup that did nothing.
 - A fallback font that is not installed (`src: local("Arial")` only) no longer marks a capture
   incomplete, and neither does a picture the site itself answers 404 for. Both are listed as notes.
+- A rebuilt switch keeps its knob, and a native checkbox with that role stays a checkbox.
+- Attribute values are written the way React's types accept them (`aria-valuenow={3}`), and values
+  outside those types are passed on as captured. Before, a project with one failed its type check.
+- One command reports how close a copy is: [duplication](../duplication.md). It rebuilds a site,
+  type-checks and builds the project, and holds matching pixels, text in place, what hovers and
+  clicks do, and the legibility of the source against targets. CI runs it on the test site.
 - Reconstruction benchmark suite with separate measurement categories, missing-case
   denominators, exact pixel differences, repeatability checks, and source/build hashes.
 - Calibrated regression fixtures, including one-pixel, typography, asset, SVG,

@@ -1,0 +1,216 @@
+// Is the copy good enough? The targets, what was measured against them, and the report.
+import type { ControlResult } from "./controls";
+import type { Legibility } from "./legibility";
+import { percent, sum, type PageLook, type Share, type View } from "./look";
+
+export interface Measured {
+    looks: PageLook[];
+    /** The hovers and clicks that change the original. */
+    controls: ControlResult[];
+    /** How many controls were tried. */
+    tried: number;
+    source: Legibility;
+}
+
+export type CheckId = "pixels" | "text" | "controls" | "components" | "repeated" | "lines" | "classes";
+export interface Check {
+    id: CheckId;
+    what: string;
+    target: number;
+    /** `least`: the value must reach the target. `most`: it must not pass it. */
+    limit: "least" | "most";
+    unit: "%" | "";
+    /** `null` when there was nothing to measure, which never counts as met. */
+    value: number | null;
+    detail: string;
+}
+
+/** Misses that are known: a check passes with one as long as it is no worse than recorded here. */
+export interface KnownGaps {
+    why: string;
+    values: Partial<Record<CheckId, number>>;
+}
+export type Status = "met" | "known" | "missed";
+
+const TARGET = { pixels: 90, text: 95, controls: 90, components: 90, repeated: 0, lines: 300, classes: 90 };
+
+/** Can a copy match here at all? What differs on every visit is no measure. */
+const judged = (page: PageLook, view: View) =>
+    [view.itself, page.captured].every((share) => !share || (percent(share) ?? 100) >= TARGET.pixels);
+
+/** The view with the smallest share, over every page and width. */
+function worst(pages: PageLook[], share: (view: View) => Share) {
+    const views = pages.flatMap((page) => page.views.map((view) => ({ page, view })));
+    const measured = views.flatMap(({ page, view }) => {
+        const value = judged(page, view) ? percent(share(view)) : null;
+        return value === null ? [] : [{ value, where: `${page.route} at ${page.width} px, ${view.y} px down` }];
+    });
+    const { value, where } = measured.sort((a, b) => a.value - b.value)[0] ?? { value: null, where: "no page" };
+    const left = views.filter(({ page, view }) => !judged(page, view)).length;
+    return { value, detail: left ? `${where}; ${left} of ${views.length} places not judged` : where };
+}
+
+export function checks({ looks, controls, tried, source }: Measured): Check[] {
+    const same = controls.filter((result) => result.same).length;
+    const again = source.repeated.map((group) => `${group.name} in ${group.files.length} files`);
+    const least = { limit: "least", unit: "%" } as const;
+    const most = { limit: "most", unit: "" } as const;
+    return [
+        {
+            ...least,
+            id: "pixels",
+            what: "Matching pixels in the worst place",
+            target: TARGET.pixels,
+            ...worst(looks, (view) => view.pixels),
+        },
+        {
+            ...least,
+            id: "text",
+            what: "Text where it belongs in the worst place",
+            target: TARGET.text,
+            ...worst(looks, (view) => view.textInPlace),
+        },
+        {
+            ...least,
+            id: "controls",
+            what: "Hovers and clicks that do the same",
+            target: TARGET.controls,
+            // Pages without controls have nothing to do; controls that do nothing need a look.
+            value: tried ? percent({ same, of: controls.length }) : 100,
+            detail: tried ? `${same} of ${controls.length}, from ${tried} controls` : "these pages have no controls",
+        },
+        {
+            ...least,
+            id: "components",
+            what: "Elements in named components",
+            target: TARGET.components,
+            value: percent(source.elements),
+            detail: `${source.elements.same} of ${source.elements.of}`,
+        },
+        {
+            ...least,
+            id: "classes",
+            what: "Classes that are utilities with named values",
+            target: TARGET.classes,
+            value: percent(source.named),
+            detail: `${source.named.of} classes, ${source.arbitrary} with a value in brackets, ${source.recipes} from a stylesheet`,
+        },
+        {
+            ...most,
+            id: "repeated",
+            what: "Headers, footers and components written again",
+            target: TARGET.repeated,
+            value: source.repeated.reduce((sum, group) => sum + group.files.length - 1, 0),
+            detail: again.join(", ") || "none",
+        },
+        {
+            ...most,
+            id: "lines",
+            what: "Lines of the longest component or page",
+            target: TARGET.lines,
+            value: source.longest.lines,
+            detail: source.longest.file,
+        },
+    ];
+}
+
+export function statusOf(check: Check, gaps?: KnownGaps): Status {
+    const reaches = (limit: number) =>
+        check.value !== null && (check.limit === "least" ? check.value >= limit : check.value <= limit);
+    if (reaches(check.target)) return "met";
+    const known = gaps?.values[check.id];
+    return known !== undefined && reaches(known) ? "known" : "missed";
+}
+
+const table = (head: string[], rows: (string | number)[][]) =>
+    [head, head.map(() => "---"), ...rows]
+        .map((row) => `| ${row.map((cell) => String(cell).replaceAll("|", "\\|")).join(" | ")} |`)
+        .join("\n");
+const shown = (value: number | null, unit = "%") => (value === null ? "nothing to measure" : `${value}${unit}`);
+
+function changeOf({ found, left, appeared, gone, state }: ControlResult["original"]) {
+    if (!found) return "no such control";
+    if (left !== null) return `goes to ${left}`;
+    const parts = [
+        appeared.length && `shows ${appeared.length}`,
+        gone.length && `hides ${gone.length}`,
+        state && "changes state",
+    ].filter(Boolean);
+    return parts.join(", ") || "nothing";
+}
+
+export function report(title: string, measured: Measured, gaps?: KnownGaps): string {
+    const words = { met: "met", known: "missed, no worse than recorded", missed: "**missed**" };
+    const all = checks(measured);
+    const lines = [
+        `# ${title}`,
+        "",
+        table(
+            ["Check", "Target", "Measured", "", "Detail"],
+            all.map((check) => [
+                check.what,
+                `at ${check.limit} ${check.target}${check.unit}`,
+                shown(check.value, check.unit),
+                words[statusOf(check, gaps)],
+                check.detail,
+            ]),
+        ),
+    ];
+    if (gaps && all.some((check) => statusOf(check, gaps) === "known"))
+        lines.push("", `Recorded misses: ${gaps.why}`);
+    lines.push(
+        "",
+        "## Pages",
+        "",
+        "Matching pixels leave out empty background. The last two columns are the original against a",
+        "second visit to itself, and against the texts of the visit that the copy was made from.",
+        "What does not match there is not judged.",
+        "",
+        table(
+            [
+                ...["Page", "Width", "Matching pixels", "In each place", "Text in place", "Text shown"],
+                ...["Height", "Itself", "As captured"],
+            ],
+            measured.looks.map((page) => {
+                const { route, width, views, heights, captured } = page;
+                const over = (share: (view: View) => Share) => shown(percent(sum(views.map(share))));
+                const place = (view: View) =>
+                    `${percent(view.pixels) ?? "–"}${judged(page, view) ? "" : " (not judged)"}`;
+                return [
+                    route,
+                    width,
+                    over((view) => view.pixels),
+                    views.map(place).join(" · "),
+                    over((view) => view.textInPlace),
+                    over((view) => view.textShown),
+                    `${heights.rebuilt} for ${heights.original}`,
+                    over((view) => view.itself),
+                    captured ? shown(percent(captured)) : "–",
+                ];
+            }),
+        ),
+        ...measured.looks.flatMap(({ route, width, errors }) =>
+            errors.map((error) => `\nThe rebuilt ${route} raises an error at ${width} px: \`${error}\``),
+        ),
+        "",
+        "## Hovers and clicks that change the original",
+        "",
+        "What each one shows and hides is counted in pieces of text.",
+        "",
+        table(
+            ["Page", "Width", "Control", "Action", "Original", "Rebuilt", "Same", "Alike after it"],
+            measured.controls.map((result) => [
+                result.route,
+                result.width,
+                `${result.control} (${result.role})`,
+                result.action,
+                changeOf(result.original),
+                changeOf(result.rebuilt),
+                result.same ? "yes" : "**no**",
+                shown(percent(result.look)),
+            ]),
+        ),
+        "",
+    );
+    return lines.join("\n");
+}

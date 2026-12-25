@@ -1,5 +1,9 @@
 # Mochi reconstruction benchmark
 
+To see how close the copy of one site is, use the single command in
+[docs/duplication.md](../docs/duplication.md) (`src/duplication/`). What follows is the suite of
+declared probes.
+
 This suite measures declared source/candidate browser states. It is deliberately
 separate from `cargo bench`, which measures the Rust editor's throughput.
 

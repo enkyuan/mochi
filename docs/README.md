@@ -40,6 +40,7 @@ a follow-up after those pull requests merge: `AGENT_SURFACE.md` to `agent-surfac
 | [semantic-conversion.md](semantic-conversion.md) | `mochi semantic`: Base UI pattern recognition, IR and emitters for one captured page | implemented |
 | [lift.md](lift.md) | `mochi lift`: typed TypeScript from closed functions of a recovered controller | implemented |
 | [tokens.md](tokens.md) | `mochi tokens`: central design-token styles for one capture | implemented, not run by default |
+| [duplication.md](duplication.md) | One command that rebuilds a site and reports how close its look, behaviour and source are to the targets | implemented |
 | [parity.md](parity.md) | `mochi check-parity`, the whole-page element pipeline and the parity contracts | implemented |
 | [source-projects.md](source-projects.md) | Editable source projects: what the pipeline produces and what is still missing | partly implemented |
 | [workspace.md](workspace.md) | The git-ignored `.mochi/` workspace: layout, evidence rules, `mochi clean`, ports | current |

@@ -1,0 +1,344 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { PNG } from "pngjs";
+import { compareControls, newItems, sameEffect, type Effect } from "../src/duplication/controls";
+import { measureLegibility, utilityOf } from "../src/duplication/legibility";
+import {
+    comparePage,
+    inTheSameOrder,
+    matchingChange,
+    matchingPixels,
+    matchingTexts,
+    percent,
+    sum,
+} from "../src/duplication/look";
+import { capturedTexts, recordedAnswers, type Site } from "../src/duplication/page";
+import { checks, report, statusOf, type Measured } from "../src/duplication/verdict";
+import { findChromium, launch, loadPlaywright } from "../src/parity/driver";
+
+const scratch = mkdtempSync(join(tmpdir(), "mochi-duplication-"));
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+function write(name: string, files: Record<string, string>) {
+    const root = join(scratch, name);
+    for (const [path, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, path)), { recursive: true });
+        writeFileSync(join(root, path), text);
+    }
+    return root;
+}
+
+/** A picture of single pixels: `w`hite, `b`lack, `r`ed, or white with a trace of grey. */
+function picture(pixels: string) {
+    const image = new PNG({ width: pixels.length, height: 1 });
+    const colours: Record<string, number[]> = { w: [255, 255, 255], b: [0, 0, 0], r: [255, 0, 0], g: [240, 240, 240] };
+    [...pixels].forEach((pixel, i) => image.data.set([...colours[pixel], 255], i * 4));
+    return image;
+}
+
+describe("look", () => {
+    test("empty background earns nothing, and what is painted on either side counts", () => {
+        expect(matchingPixels(picture("wwwwbb"), picture("wwwwbb"))).toEqual({ same: 2, of: 2 });
+        expect(matchingPixels(picture("wwwwbb"), picture("wwwwbr"))).toEqual({ same: 1, of: 2 });
+        expect(matchingPixels(picture("wwwwbb"), picture("wwbbww"))).toEqual({ same: 0, of: 4 });
+        expect(matchingPixels(picture("wwwwbb"), picture("ggggbb"))).toEqual({ same: 2, of: 2 });
+        expect(percent(matchingPixels(picture("ww"), picture("ww")))).toBeNull();
+        expect(matchingPixels(picture("wb"), picture("w"))).toEqual({ same: 0, of: 2 });
+    });
+    test("after an action only the pixels that it changed count", () => {
+        const before = [picture("wbw"), picture("wbw")] as const;
+        expect(matchingChange(before, [picture("wbr"), picture("wbr")])).toEqual({ same: 1, of: 1 });
+        expect(matchingChange(before, [picture("wbr"), picture("wbw")])).toEqual({ same: 0, of: 1 });
+        expect(matchingChange(before, before)).toEqual({ same: 0, of: 0 });
+    });
+    test("each text is matched once, with the nearest of the same words", () => {
+        const at = (text: string, x: number, y = 0) => ({ text, x, y });
+        const original = [at("four", 0), at("four", 100), at("gone!", 0)];
+        const { shown, inPlace } = matchingTexts(original, [at("four", 103), at("four", 40)]);
+        expect(shown).toEqual({ same: 8, of: 13 });
+        expect(inPlace).toEqual({ same: 4, of: 13 });
+    });
+    test("texts in another order are not the same page", () => {
+        expect(inTheSameOrder(["a", "bb", "cc"], ["a", "hidden", "bb", "cc"])).toEqual({ same: 5, of: 5 });
+        expect(inTheSameOrder(["a", "bb", "cc"], ["cc", "a", "bb"])).toEqual({ same: 3, of: 5 });
+        expect(inTheSameOrder(["a", "a"], ["a"])).toEqual({ same: 1, of: 2 });
+        expect(inTheSameOrder([], ["a"])).toEqual({ same: 0, of: 0 });
+    });
+    test("percentages are rounded down", () => {
+        expect(percent({ same: 899_999, of: 1_000_000 })).toBe(89.9);
+        expect(percent(sum([{ same: 1, of: 2 }, { same: 2, of: 2 }]))).toBe(75);
+    });
+});
+
+describe("controls", () => {
+    const effect = (change: Partial<Effect> = {}): Effect => ({
+        found: true,
+        appeared: [],
+        gone: [],
+        state: false,
+        left: null,
+        ...change,
+    });
+    test("an action does the same when it shows the same texts or leads to the same page", () => {
+        const opened = effect({ appeared: ["a", "b", "c", "d", "e"], state: true });
+        expect(sameEffect(opened, opened)).toBe(true);
+        expect(sameEffect(opened, effect({ appeared: ["a", "b", "c", "d"] }))).toBe(true);
+        expect(sameEffect(opened, effect({ state: true }))).toBe(false);
+        // Showing much more than the original is not the same either.
+        expect(sameEffect(effect({ appeared: ["a"] }), opened)).toBe(false);
+        expect(sameEffect(effect({ left: "/a" }), effect({ left: "/a" }))).toBe(true);
+        expect(sameEffect(effect({ left: "/a" }), effect({ left: "/b" }))).toBe(false);
+        expect(sameEffect(opened, effect({ left: "/a" }))).toBe(false);
+        expect(sameEffect(effect({ state: true }), effect({ found: false }))).toBe(false);
+        expect(sameEffect(effect({ state: true }), effect())).toBe(false);
+    });
+    test("a repeated text that appears once more is new", () => {
+        expect(newItems(["a", "b"], ["b", "a", "a"])).toEqual(["a"]);
+        expect(newItems(["a", "a"], ["a"])).toEqual([]);
+    });
+});
+
+describe("legibility", () => {
+    const page = (words: string) => `export function Page() {
+  return (
+    <>
+      <header><a href="/">Home</a><a href="/pricing">Pricing</a></header>
+      <main className="p-6 tw-main [margin:3px] md:grid-cols-[1fr_2fr]"><p>${words}</p></main>
+    </>
+  )
+}
+`;
+    const project = write("project", {
+        "src/pages/home.tsx": page("Welcome"),
+        "src/pages/pricing.tsx": page("What it costs"),
+        "src/components/home/menu.tsx": `export const Menu = () => <nav><a href="/">Home</a></nav>\n`,
+        "src/components/ui/button.tsx": `export const Button = () => <button className="[all:unset]" />\n`,
+        "src/styles/recipes.css": ".tw-main { color: red; }\n",
+        "src/routes/index.tsx": `export const Route = () => <div />\n`,
+    });
+    test("elements, classes, repeats and lines are counted in the files of the project", () => {
+        const measured = measureLegibility(project);
+        // A page has <header>, two links, <main> and <p>; the component <nav> and a link.
+        expect(measured.elements).toEqual({ same: 2, of: 12 });
+        expect(measured.named).toEqual({ same: 2, of: 9 });
+        expect([measured.arbitrary, measured.recipes]).toEqual([5, 2]);
+        expect(measured.repeated).toEqual([{ name: "<header>", files: ["pages/home.tsx", "pages/pricing.tsx"] }]);
+        expect(measured.longest.lines).toBe(8);
+    });
+    test("a variant with a value in brackets does not make its utility arbitrary", () => {
+        expect(utilityOf("min-[768px]:group-data-open/menu:p-6")).toBe("p-6");
+        expect(utilityOf("hover:[background:url(a:b)]")).toBe("[background:url(a:b)]");
+    });
+});
+
+describe("verdict", () => {
+    const share = (same: number, of = 100) => ({ same, of });
+    const view = (pixels: number, itself = 100, y = 0) => ({
+        y,
+        pixels: share(pixels),
+        itself: share(itself),
+        textShown: share(100),
+        textInPlace: share(97),
+    });
+    const measured = (change: Partial<Measured> = {}): Measured => ({
+        looks: [
+            {
+                route: "/",
+                width: 375,
+                views: [view(99), view(91, 100, 800)],
+                heights: { original: 1600, rebuilt: 1600 },
+                captured: null,
+                errors: [],
+            },
+        ],
+        controls: [],
+        tried: 4,
+        source: {
+            elements: share(95),
+            named: share(92),
+            arbitrary: 8,
+            recipes: 0,
+            repeated: [],
+            longest: { file: "pages/home.tsx", lines: 300 },
+        },
+        ...change,
+    });
+    const status = (id: string, of: Measured, gaps?: Parameters<typeof statusOf>[1]) =>
+        statusOf(checks(of).find((check) => check.id === id)!, gaps);
+
+    test("one bad place on one page is a miss, however good the rest is", () => {
+        expect(status("pixels", measured())).toBe("met");
+        const [look] = measured().looks;
+        const bad = measured({ looks: [look, { ...look, width: 768, views: [view(100), view(89, 100, 700)] }] });
+        expect(status("pixels", bad)).toBe("missed");
+        expect(checks(bad)[0].detail).toBe("/ at 768 px, 700 px down");
+    });
+    test("a place that differs on every visit is not judged, and is reported", () => {
+        const [look] = measured().looks;
+        const moving = measured({ looks: [{ ...look, views: [view(95), view(20, 30, 800)] }] });
+        expect(status("pixels", moving)).toBe("met");
+        expect(checks(moving)[0].detail).toContain("1 of 2 places not judged");
+        expect(report("Copy", moving)).toContain("95 · 20 (not judged)");
+    });
+    test("a page that the site answered differently when it was captured is not judged", () => {
+        const [look] = measured().looks;
+        const shuffled = { ...look, route: "/themes", views: [view(20)], captured: share(40) };
+        const all = measured({ looks: [{ ...look, captured: share(98) }, shuffled] });
+        expect(status("pixels", all)).toBe("met");
+        expect(checks(all)[0].detail).toContain("1 of 3 places not judged");
+        expect(status("pixels", measured({ looks: [shuffled] }))).toBe("missed");
+    });
+    test("nothing to measure is a miss", () => {
+        expect(status("pixels", measured({ looks: [] }))).toBe("missed");
+        // Four controls that change nothing on the original: did its scripts run at all?
+        expect(status("controls", measured())).toBe("missed");
+        expect(status("controls", measured({ tried: 0 }))).toBe("met");
+    });
+    test("a recorded miss passes until it gets worse", () => {
+        const { source } = measured();
+        const at = (same: number) => measured({ source: { ...source, elements: share(same) } });
+        const gaps = { why: "not split into sections yet", values: { components: 50 } };
+        expect(status("components", at(50))).toBe("missed");
+        expect(status("components", at(50), gaps)).toBe("known");
+        expect(status("components", at(49), gaps)).toBe("missed");
+        expect(status("components", at(90), gaps)).toBe("met");
+        expect(report("Copy", at(50), gaps)).toContain("Recorded misses: not split into sections yet");
+    });
+});
+
+test("a capture answers for its own site and for other hosts, and for nothing else", () => {
+    const stored = { sha256: "", content_type: "image/svg+xml" };
+    const capture = write("capture", {
+        "manifest.json": JSON.stringify({ source: "https://shop.test/start" }),
+        "site/.mochi-responses/index.json": JSON.stringify({
+            schema_version: 1,
+            responses: {
+                "/icon.svg?v=2": { ...stored, file: "icon.svg" },
+                "https://cdn.test/a.svg": { ...stored, file: "external/a.svg" },
+            },
+        }),
+        "site/icon.svg": "own",
+        "site/external/a.svg": "other",
+    });
+    const answer = recordedAnswers(capture)!;
+    expect(String(answer(new URL("https://shop.test/icon.svg?v=2"))?.body)).toBe("own");
+    expect(String(answer(new URL("https://cdn.test/a.svg"))?.body)).toBe("other");
+    expect(answer(new URL("https://shop.test/icon.svg"))).toBeNull();
+    expect(answer(new URL("http://127.0.0.1:4000/icon.svg?v=2"))).toBeNull();
+});
+
+test("the texts of a captured page are those of the visit at that size", () => {
+    const capture = write("visits", {
+        "manifest.json": JSON.stringify({
+            source: "https://shop.test/",
+            pages: [{ url: "https://shop.test/caps/", source_evidence: ["pages/0-375x812.json"] }],
+        }),
+        "pages/0-375x812.json": JSON.stringify({
+            nodes: [
+                { parent: null, kind: "element", tag: "p" },
+                { parent: 0, kind: "text", value: "Red \n" },
+                { parent: 0, kind: "element", tag: "b" },
+                { parent: 2, kind: "text", value: "only" },
+                { parent: 0, kind: "text", value: " caps" },
+            ],
+        }),
+    });
+    const texts = capturedTexts(capture)!;
+    expect(texts("/caps", { width: 375, height: 812 })).toEqual(["Red caps", "only"]);
+    expect(texts("/caps", { width: 768, height: 1024 })).toBeNull();
+    expect(texts("/", { width: 375, height: 812 })).toBeNull();
+});
+
+test("the command explains itself when it does not know what to compare", () => {
+    const cli = join(import.meta.dir, "../src/duplication/cli.ts");
+    for (const [args, problem] of [
+        [["--out", join(scratch, "unused")], "Name one of --site, --capture and --project."],
+        [["--site", "https://shop.test/"], "Name a new folder with --out."],
+        [["--site", "https://shop.test/", "--out", scratch], "exists already"],
+        [["--sites", "https://shop.test/"], "--sites"],
+    ] as const) {
+        const { exitCode, stderr } = Bun.spawnSync([process.execPath, cli, ...args]);
+        expect(exitCode).toBe(2);
+        expect(stderr.toString()).toContain(problem);
+        expect(stderr.toString()).toContain("--site <url or folder>");
+    }
+});
+
+// Real Chromium over pages held in memory (no sockets), skipped where none can start.
+// MOCHI_REQUIRE_BROWSER=1 turns that skip into a failure.
+describe("in a browser", async () => {
+    const markup = (open: string, moved = 0) => `<!doctype html><title>Shop</title>
+<style>
+  body { margin: 0; font: 16px/24px sans-serif; } section { height: 1400px; }
+  .box { width: 200px; height: 100px; background: teal; margin-top: ${moved}px; }
+  .menu { display: none; } .menu.open { display: block; }
+  .tip b { opacity: 0; } .tip:hover b { opacity: 1; }
+  .cut { height: 0; overflow: hidden; }
+</style>
+<section><div class="box">Teal</div>
+<button aria-expanded="false" onclick="${open}">Menu</button>
+<div class="menu">Products</div><div class="cut">Out of sight</div>
+<button class="tip">Price <b>9.90</b></button>
+<button onclick="location.href = '/next'">Next</button></section><p>The end</p>`;
+    const works = "this.ariaExpanded = document.querySelector('.menu').classList.toggle('open')";
+    const site = (origin: string, page: string): Site => ({
+        origin,
+        answer: (url) => ({ status: 200, contentType: "text/html", body: url.pathname === "/" ? page : "<p>Next</p>" }),
+    });
+    const original = site("http://original.test", markup(works));
+    const copy = site("http://copy.test", markup(works));
+    const worse = site("http://worse.test", markup("this.ariaExpanded = true", 30));
+    const viewport = { width: 600, height: 700 };
+
+    let browser: any;
+    let reason = "";
+    try {
+        findChromium();
+        browser = await launch(loadPlaywright());
+    } catch (error) {
+        reason = (error as Error).message.split("\n")[0];
+        if (process.env.MOCHI_REQUIRE_BROWSER !== "1") console.warn(`duplication browser tests skipped: ${reason}`);
+    }
+    afterAll(() => browser?.close());
+    const t = browser || process.env.MOCHI_REQUIRE_BROWSER === "1" ? test : test.skip;
+
+    t("a perfect copy matches from top to bottom, and a moved box is seen", async () => {
+        if (!browser) throw new Error(reason);
+        const kept: string[] = [];
+        const [same, moved] = await Promise.all([
+            comparePage(browser, original, copy, "/", viewport, (name) => kept.push(name)),
+            comparePage(browser, original, worse, "/", viewport, () => {}),
+        ]);
+        // The box and the buttons, then empty page, then the last words.
+        expect(same.views.map((view) => percent(view.pixels))).toEqual([100, null, 100]);
+        expect(same.views.map((view) => percent(view.textInPlace))).toEqual([100, null, 100]);
+        expect(same.views.map((view) => percent(view.itself))).toEqual([100, null, 100]);
+        expect(kept).toContain("at-0-rebuilt");
+        const [top] = moved.views;
+        expect(percent(top.itself)).toBe(100);
+        expect(percent(top.pixels)!).toBeLessThan(80);
+        expect([percent(top.textShown), percent(top.textInPlace)]).toEqual([100, 0]);
+    }, 30_000);
+
+    t("controls are operated, and one that opens nothing is seen", async () => {
+        if (!browser) throw new Error(reason);
+        const [same, broken] = await Promise.all(
+            [copy, worse].map((other) => compareControls(browser, original, other, "/", viewport, 9, () => {})),
+        );
+        expect(same.tried).toBe(3);
+        const seen = same.results.map(({ control, action, original }) => [
+            control,
+            action,
+            original.appeared,
+            original.left,
+        ]);
+        expect(seen).toEqual([
+            ["Menu", "click", ["Products"], null],
+            ["Price 9.90", "hover", ["9.90"], null],
+            ["Next", "click", [], "/next"],
+        ]);
+        expect(same.results.map((result) => result.same)).toEqual([true, true, true]);
+        expect(broken.results.map((result) => result.same)).toEqual([false, true, true]);
+    }, 60_000);
+});

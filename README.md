@@ -275,6 +275,12 @@ isolate concurrent local filesystem changes. Edits are atomic per file, not acro
 
 New exports use Bun, Base UI, Tailwind v4 and Motion. `components/ui` is reserved for Base UI primitives; styled compositions live in `components/compositions`. For editable typed components and scoped tokens, see the [authored source export](docs/authored-export.md). It consumes a reviewed semantic specification; automated semantic inference remains unfinished.
 
+### How close is a copy?
+
+One command clones a site, rebuilds it, and compares the two in a browser: matching pixels, text in
+place, what hovers and clicks do, and how legible the source is, each against a target. See
+[duplication](docs/duplication.md). CI runs it on the test site of this repository.
+
 ### Reconstruction benchmarks
 
 The [benchmark suite](benchmarks/README.md) reports separate layout, typography,
