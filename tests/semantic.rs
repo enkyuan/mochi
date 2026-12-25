@@ -1622,7 +1622,8 @@ fn page_markup_keeps_text_and_drops_what_must_not_run() {
 <pre>a
   b</pre><p>R&amp;D &amp;amp; 10&nbsp;000</p><details open><summary>s</summary></details>
 <table border="0" cellpadding="0"></table><input value="x" tabindex=""><div :class="x" @click="y"></div>
-<iframe src="/frame"><html><body>inner</body></html></iframe><div class="state--active is-layout-flex"></div></body>"#;
+<iframe src="/frame"><html><body>inner</body></html></iframe><div class="state--active is-layout-flex"></div>
+<div aria-valuenow="0.50" aria-valuemax="" aria-hidden="true"></div><button aria-haspopup="" type="Button">b</button></body>"#;
     let a = PageAnalysis::from_parts("x", Doc::from_html(html), Vec::new());
     let map = |u: &str| match u {
         "/a.png" => Some("/local/a.png".to_owned()),
@@ -1676,7 +1677,15 @@ fn page_markup_keeps_text_and_drops_what_must_not_run() {
     );
     assert!(
         !jsx.contains("tabIndex"),
-        "a non-integer tabindex is not a number: {jsx}"
+        "an empty tabindex is not a number: {jsx}"
+    );
+    // A value React's types refuse goes through the record; one they accept is written as typed.
+    assert!(
+        jsx.contains("aria-hidden=\"true\"")
+            && jsx.contains("aria-valuenow={0.5}")
+            && jsx.contains("'aria-valuemax': ''")
+            && jsx.contains("'aria-haspopup': '', type: 'Button'"),
+        "{jsx}"
     );
     // No iframe content document; state-like classes stay on plain markup.
     assert!(!jsx.contains("inner"), "{jsx}");

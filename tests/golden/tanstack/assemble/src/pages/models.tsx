@@ -40,7 +40,7 @@ export function ModelsPage() {
         </div>
         <button aria-describedby="tip">Info</button>
         <div id="tip" role="tooltip">More</div>
-        <div aria-label="Volume" aria-valuenow="3" role="slider" tabIndex={0} />
+        <div aria-label="Volume" aria-valuenow={3} role="slider" tabIndex={0} />
         <input aria-label="Name" type="text" />
         <textarea aria-label="Bio" />
         <button type="button">Save</button>

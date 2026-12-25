@@ -43,7 +43,7 @@
         <div
           className="tw-div"
           aria-label="Volume"
-          aria-valuenow="3"
+          aria-valuenow={3}
           role="slider"
           tabIndex={0}
          />

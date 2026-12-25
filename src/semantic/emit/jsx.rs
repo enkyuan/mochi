@@ -385,6 +385,7 @@ pub fn attr_value(v: &str) -> String {
     }
 }
 
+/// Attributes React types as a number.
 const NUMERIC_ATTRS: &[&str] = &[
     "tabIndex",
     "colSpan",
@@ -396,7 +397,123 @@ const NUMERIC_ATTRS: &[&str] = &[
     "cols",
     "span",
     "start",
+    "high",
+    "low",
+    "optimum",
+    "aria-colcount",
+    "aria-colindex",
+    "aria-colspan",
+    "aria-level",
+    "aria-posinset",
+    "aria-rowcount",
+    "aria-rowindex",
+    "aria-rowspan",
+    "aria-setsize",
+    "aria-valuemax",
+    "aria-valuemin",
+    "aria-valuenow",
 ];
+
+/// The words React's types accept for an attribute that does not take any string. Browsers ignore
+/// a word they do not know, so real pages hold others (`aria-haspopup=""`).
+fn accepted_words(tag: &str, js_name: &str) -> Option<&'static [&'static str]> {
+    Some(match js_name {
+        "aria-atomic"
+        | "aria-busy"
+        | "aria-disabled"
+        | "aria-expanded"
+        | "aria-grabbed"
+        | "aria-hidden"
+        | "aria-modal"
+        | "aria-multiline"
+        | "aria-multiselectable"
+        | "aria-readonly"
+        | "aria-required"
+        | "aria-selected"
+        | "autoReverse"
+        | "draggable"
+        | "externalResourcesRequired"
+        | "preserveAlpha"
+        | "spellCheck" => &["true", "false"],
+        "aria-checked" | "aria-pressed" => &["true", "false", "mixed"],
+        "focusable" => &["true", "false", "auto"],
+        "contentEditable" => &["true", "false", "inherit", "plaintext-only"],
+        "aria-autocomplete" => &["none", "inline", "list", "both"],
+        "aria-current" => &["true", "false", "page", "step", "location", "date", "time"],
+        "aria-dropeffect" => &["none", "copy", "execute", "link", "move", "popup"],
+        "aria-haspopup" => &["true", "false", "menu", "listbox", "tree", "grid", "dialog"],
+        "aria-invalid" => &["true", "false", "grammar", "spelling"],
+        "aria-live" => &["off", "assertive", "polite"],
+        "aria-orientation" => &["horizontal", "vertical"],
+        "aria-relevant" => &[
+            "all",
+            "additions",
+            "removals",
+            "text",
+            "additions removals",
+            "additions text",
+            "removals additions",
+            "removals text",
+            "text additions",
+            "text removals",
+        ],
+        "aria-sort" => &["none", "ascending", "descending", "other"],
+        "closedby" => &["any", "closerequest", "none"],
+        "crossOrigin" => &["", "anonymous", "use-credentials"],
+        "decoding" => &["async", "auto", "sync"],
+        "enterKeyHint" => &["enter", "done", "go", "next", "previous", "search", "send"],
+        "fetchPriority" => &["high", "low", "auto"],
+        "inputMode" => &[
+            "none", "text", "tel", "url", "email", "numeric", "decimal", "search",
+        ],
+        "loading" => &["eager", "lazy"],
+        "popover" => &["", "auto", "manual", "hint"],
+        "popoverTargetAction" => &["toggle", "show", "hide"],
+        "translate" => &["yes", "no"],
+        "unselectable" => &["on", "off"],
+        "type" if tag == "button" => &["submit", "reset", "button"],
+        "type" if tag == "ol" => &["1", "a", "A", "i", "I"],
+        // SVG
+        "accumulate" => &["none", "sum"],
+        "additive" => &["replace", "sum"],
+        "alignmentBaseline" => &[
+            "auto",
+            "baseline",
+            "before-edge",
+            "text-before-edge",
+            "middle",
+            "central",
+            "after-edge",
+            "text-after-edge",
+            "ideographic",
+            "alphabetic",
+            "hanging",
+            "mathematical",
+            "inherit",
+        ],
+        "colorInterpolationFilters" => &["auto", "sRGB", "linearRGB", "inherit"],
+        "dominantBaseline" => &[
+            "auto",
+            "use-script",
+            "no-change",
+            "reset-size",
+            "ideographic",
+            "alphabetic",
+            "hanging",
+            "mathematical",
+            "central",
+            "middle",
+            "text-after-edge",
+            "text-before-edge",
+            "inherit",
+        ],
+        "fillRule" => &["nonzero", "evenodd", "inherit"],
+        "strokeLinecap" => &["butt", "round", "square", "inherit"],
+        "strokeLinejoin" => &["miter", "round", "bevel", "inherit"],
+        "textAnchor" => &["start", "middle", "end", "inherit"],
+        _ => return None,
+    })
+}
 
 /// Whether TSX types `name` on the intrinsic element `tag`: the global attributes plus the ones
 /// the element defines. Anything else would not type-check on an intrinsic element, so the caller
@@ -1047,12 +1164,13 @@ impl<'a> Jsx<'a> {
             let custom_element = n.tag.contains('-') && !in_svg;
             let untyped_here = custom_element && !is_global_attr(name);
             // Names TSX cannot write as an attribute (`:class`, `@click`, `xml:lang` on HTML) and
-            // numeric props whose captured value is not an integer cannot be typed either.
-            let numeric_misfit = NUMERIC_ATTRS.contains(&js_name.as_str())
-                && !in_svg
-                && value.trim().parse::<i64>().is_err();
+            // values React's types do not accept cannot be typed either.
+            let numeric = NUMERIC_ATTRS.contains(&js_name.as_str());
+            let number = value.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+            let misfit = numeric && number.is_none()
+                || accepted_words(&n.tag, &js_name).is_some_and(|w| !w.contains(&value.as_str()));
             if untyped_here
-                || numeric_misfit
+                || misfit
                 || (in_svg && !is_typed_svg_prop(&js_name))
                 || (!in_svg
                     && (name.starts_with([':', '@'])
@@ -1073,10 +1191,8 @@ impl<'a> Jsx<'a> {
             };
             if BOOLEAN_ATTRS.contains(&name.as_str()) {
                 out.push(js_name);
-            } else if NUMERIC_ATTRS.contains(&js_name.as_str())
-                && value.trim().parse::<i64>().is_ok()
-            {
-                out.push(format!("{js_name}={{{}}}", value.trim()));
+            } else if let Some(number) = number.filter(|_| numeric) {
+                out.push(format!("{js_name}={{{number}}}"));
             } else {
                 out.push(format!("{js_name}={}", attr_value(value)));
             }
