@@ -15,8 +15,8 @@ mod template;
 
 use super::emit::{self, EmitOptions, OriginalClasses};
 use super::ir::Doc;
-use super::{analyze_capture, report};
-use crate::evidence;
+use super::{PageAnalysis, analyze_capture, report, switches};
+use crate::evidence::{self, Capture};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -214,10 +214,24 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
     let mut custom: BTreeSet<String> = BTreeSet::new();
     let mut sources: Vec<RouteSource> = Vec::new();
 
-    // Styles first: the translation decides which class names the markup carries.
+    // Every page is read and analyzed before the styles, which take most of the time: an
+    // incomplete capture is refused at once, and the translation needs the recognized controls.
+    let pages = plans
+        .iter()
+        .map(|plan| {
+            let capture = evidence::load(capture_dir, Path::new(&plan.evidence))
+                .with_context(|| format!("loading {}", plan.evidence))?;
+            let analysis = analyze_capture(capture_dir, &plan.evidence, &capture, true)
+                .with_context(|| format!("analyzing {}", plan.evidence))?;
+            Ok((capture, analysis))
+        })
+        .collect::<Result<Vec<(Capture, PageAnalysis)>>>()?;
+
+    // Then the styles: the translation decides which class names the markup carries.
     let mut gaps_styles: Vec<String> = Vec::new();
     let translation = if opts.tokens && opts.styles == StyleSource::Translated {
-        match styles::translate_routes(capture_dir, &plans, None) {
+        let rebuilt = pages.iter().map(|(_, a)| switches::collect(a)).collect();
+        match styles::translate_routes(capture_dir, &plans, rebuilt, None) {
             Ok(t) => Some(t),
             Err(e) => {
                 gaps_styles.push(format!(
@@ -231,17 +245,14 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
     };
     gaps.append(&mut gaps_styles);
 
-    for (route_ix, plan) in plans.iter().enumerate() {
+    for (route_ix, (plan, (capture, analysis))) in plans.iter().zip(pages).enumerate() {
         let bridge = translation.as_ref().map(|t| t.plans[route_ix].bridge());
         let style: &dyn emit::StyleBridge = match &bridge {
             Some(b) => b,
             None => &OriginalClasses,
         };
-        let capture = evidence::load(capture_dir, Path::new(&plan.evidence))
-            .with_context(|| format!("loading {}", plan.evidence))?;
         let base = Url::parse(&capture.url)?;
         let referrer = format!("route:{}", plan.path);
-        let analysis = analyze_capture(capture_dir, &plan.evidence, &capture, true)?;
         let rewrite = |raw: &str| assets.resolve(raw, &base, &referrer);
         let emitted = emit::emit(
             &analysis,
@@ -480,8 +491,30 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
                 r.check.compared,
                 plan.ns
             ));
+            let s = &r.switches;
+            if s.members > 0 {
+                let mut text = format!(
+                    "styles: {}: {} tab(s), item(s) or other members of controls can be switched; {} element(s) change with them",
+                    plan.path, s.members, s.elements_that_change
+                );
+                for (what, which) in [
+                    (
+                        "nothing in the capture says how these look in their other state",
+                        &s.without_a_second_look,
+                    ),
+                    (
+                        "shown by removing what hides them, as no style for it was found",
+                        &s.shown_by_assumption,
+                    ),
+                ] {
+                    if !which.is_empty() {
+                        text.push_str(&format!("; {what}: {}", which.join(", ")));
+                    }
+                }
+                gaps.push(text);
+            }
         }
-        gaps.push("styles: styles of interactive states are baked as the capture showed them (the selected tab's look, an open menu); no state variant is derived from a capture of one state".into());
+        gaps.push("styles: how a control looks open, selected or pressed is derived for the controls the project rebuilds and for <details>, from the stylesheets and from members captured in that state; it was not observed (the capture operates nothing). Everything else keeps the state the capture showed".into());
     } else if opts.tokens {
         match super::tokens::pipeline::run(capture_dir, &Default::default()) {
             Ok(out) => {

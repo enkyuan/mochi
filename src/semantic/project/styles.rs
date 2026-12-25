@@ -6,6 +6,7 @@
 use super::routes::RoutePlan;
 use crate::semantic::tokens::css;
 use crate::semantic::tokens::styles::run::{StyleOptions, StylePlan, translate};
+use crate::semantic::tokens::styles::switches::Switch;
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -22,12 +23,13 @@ pub struct Translation {
     pub gaps: Vec<String>,
 }
 
-/// Translate every route (`plans[i].evidence` names the page snapshot). Recipe names are unique
-/// across routes; the first route's tokens are the project's, and a later route whose tokens differ
-/// is a gap, not a silent second set.
+/// Translate every route (`plans[i].evidence` names the page snapshot, `switches[i]` the controls
+/// the project rebuilds on it). Recipe names are unique across routes; the first route's tokens
+/// are the project's, and a later route whose tokens differ is a gap, not a silent second set.
 pub fn translate_routes(
     capture_dir: &Path,
     plans: &[RoutePlan],
+    switches: Vec<Vec<Switch>>,
     tailwind_dir: Option<PathBuf>,
 ) -> Result<Translation> {
     let mut reserved: BTreeSet<String> = BTreeSet::new();
@@ -38,7 +40,7 @@ pub fn translate_routes(
     let mut at_rules: Vec<String> = Vec::new();
     let mut at_seen: BTreeSet<String> = BTreeSet::new();
     let mut recipes_css = String::new();
-    for plan in plans {
+    for (plan, switches) in plans.iter().zip(switches) {
         let page = Path::new(&plan.evidence);
         let styles = translate(
             capture_dir,
@@ -46,6 +48,7 @@ pub fn translate_routes(
             &StyleOptions {
                 tailwind_dir: tailwind_dir.clone(),
                 reserved_names: reserved.clone(),
+                switches,
                 ..StyleOptions::standard()
             },
         )

@@ -13,6 +13,7 @@ pub mod js;
 pub mod patterns;
 pub mod project;
 pub mod report;
+pub mod switches;
 pub mod tokens;
 
 use crate::evidence::{self, Capture};
