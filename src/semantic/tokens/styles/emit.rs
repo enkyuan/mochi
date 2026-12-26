@@ -396,15 +396,12 @@ fn blocks(
     blocks
 }
 
-/// A recipe made of utilities: `.name { @apply a b c; }`, one `@apply` per variant group so
-/// long lists stay readable.
+/// A recipe made of utilities: `.name { @apply a b c; }`, over several lines when there are many.
+/// Tailwind puts the utilities of one `@apply` in the order of their variants, as it does for the
+/// classes of an element; several rules would apply one after the other.
 pub fn apply_css(name: &str, classes: &[String]) -> String {
-    let mut out = format!(".{name} {{\n");
-    for chunk in classes.chunks(6) {
-        out.push_str(&format!("  @apply {};\n", chunk.join(" ")));
-    }
-    out.push_str("}\n");
-    out
+    let lines: Vec<String> = classes.chunks(6).map(|line| line.join(" ")).collect();
+    format!(".{name} {{\n  @apply {};\n}}\n", lines.join("\n    "))
 }
 
 #[cfg(test)]
@@ -591,5 +588,9 @@ mod tests {
             &["flex".into(), "p-4".into(), "min-[600px]:p-8".into()],
         );
         assert_eq!(css, ".nav-link {\n  @apply flex p-4 min-[600px]:p-8;\n}\n");
+        // One rule, however many there are: Tailwind orders variants within a rule only.
+        let many: Vec<String> = (0..8).map(|n| format!("m-{n}")).collect();
+        let lines = "  @apply m-0 m-1 m-2 m-3 m-4 m-5\n    m-6 m-7;\n";
+        assert_eq!(apply_css("card", &many), format!(".card {{\n{lines}}}\n"));
     }
 }
