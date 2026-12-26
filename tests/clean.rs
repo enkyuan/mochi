@@ -1837,3 +1837,157 @@ fn protected_members_keep_their_group_and_keep_lines_are_normalised() {
         assert!(runs.join(kept).exists(), "{kept}");
     }
 }
+
+/// A built project holding no evidence, so that a run it lies in can be removed.
+fn built_in_run(dir: &Path) {
+    project(dir);
+    write(dir.join(".output/server/index.mjs"), "x");
+    write(dir.join("node_modules/.vite/deps/a.js"), "x");
+    write(dir.join("node_modules/react/index.js"), "x");
+}
+fn cargo_target(dir: &Path) {
+    write(dir.join("CACHEDIR.TAG"), CARGO_TAG);
+    write(dir.join("debug/.cargo-lock"), "");
+    write(dir.join("debug/big"), "xxxx");
+}
+
+// Value: protects=an old run is one row and one removal whatever it holds, so `--runs --apply` succeeds and its bytes count once; fails_when=a project or cargo target inside it, or the run being one itself, has a row of its own that is gone when its turn comes (non-zero exit), or a linked node_modules inside it is REFUSED as left in place although it went with the run; why_new=--runs --apply reported removals as failed although everything was removed; seam=library plan and run, with every combination of --deps and --cargo; no_claim=what a kept run holds, which is listed by class as before
+#[cfg(unix)]
+#[test]
+fn an_old_run_is_one_row_whatever_it_holds() {
+    for (deps, cargo) in [(false, false), (true, false), (false, true), (true, true)] {
+        let base = workspace();
+        let r = base.path().join("ws");
+        let runs = r.join("generated/parity-runs");
+        let shared = base.path().join("shared");
+        write(shared.join("react/index.js"), "outside");
+        built_in_run(&runs.join("holds/site"));
+        cargo_target(&runs.join("holds/target"));
+        project(&runs.join("links/site"));
+        std::os::unix::fs::symlink(&shared, runs.join("links/site/node_modules")).unwrap();
+        built_in_run(&runs.join("project"));
+        cargo_target(&runs.join("target"));
+        let old = ["holds", "links", "project", "target"];
+        for run in old {
+            set_age_all(&runs.join(run), 900);
+        }
+        // Made last, because the age of the link in `links` cannot be set.
+        built_in_run(&runs.join("new/site"));
+        let options = || Options {
+            deps,
+            cargo,
+            runs: true,
+            keep_runs: Some(1),
+            ..Options::default()
+        };
+        let plan = clean::plan(&r, &options()).unwrap();
+        for run in old {
+            let run = plan.root.join("generated/parity-runs").join(run);
+            let rows: Vec<_> = plan
+                .candidates
+                .iter()
+                .filter(|c| c.path.starts_with(&run))
+                .collect();
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(
+                (rows[0].class, &rows[0].status),
+                (Class::Runs, &Status::Remove)
+            );
+        }
+        assert_eq!(find(&plan, "new").status, Status::KeptRecent);
+        assert_eq!(find(&plan, "new/site/.output").status, Status::Remove);
+        // Fails when a removal failed or a row was REFUSED, like the command.
+        let (text, report) = apply(&r, options()).unwrap();
+        // The four runs, and .output and node_modules (or its .vite) of the project in `new`.
+        assert_eq!(report.removed.len(), 6, "{text}");
+        assert_eq!(report.bytes, plan.removable_bytes());
+        for run in old {
+            assert!(!runs.join(run).exists(), "{run}");
+        }
+        assert!(runs.join("new/site/src/app.tsx").exists());
+        assert!(shared.join("react/index.js").exists());
+    }
+}
+
+// Value: protects=--keep-latest also holds inside old runs: the run with the newest build of a family stays whole, with its group and the runs derived from it, and takes none of the N places; fails_when=the project is shown as kept and deleted with its run, which leaves no build of that family because the older ones are superseded by it; why_new=runs were chosen by age alone; seam=library plan and run; no_claim=runs without a built project
+#[test]
+fn a_run_holding_the_newest_build_of_a_family_is_kept() {
+    let ws = workspace();
+    let r = ws.path();
+    let runs = r.join("generated/parity-runs");
+    for (dir, age) in [
+        (runs.join("best/site"), 900),
+        (r.join("exports/site"), 5000),
+    ] {
+        built_in_run(&dir);
+        write(dir.join(".mochi/export.json"), "{\"input_sha256\":\"aa\"}");
+        set_age_all(&dir, age);
+    }
+    write(runs.join("best.log"), "log");
+    write(runs.join("best-gate/check.json"), "{}");
+    write(runs.join("second/f"), "x");
+    write(runs.join("third/f"), "x");
+    write(runs.join("new/f"), "x");
+    set_age_all(&runs.join("best"), 900);
+    set_age(&runs.join("best.log"), 900);
+    set_age_all(&runs.join("best-gate"), 900);
+    set_age_all(&runs.join("second"), 1000);
+    set_age_all(&runs.join("third"), 1100);
+    let options = || Options {
+        keep_latest: true,
+        runs: true,
+        keep_runs: Some(2),
+        ..Options::default()
+    };
+    let plan = clean::plan(r, &options()).unwrap();
+    for kept in ["parity-runs/best", "best.log", "best/site/.output"] {
+        assert_eq!(find(&plan, kept).status, Status::KeptLatest, "{kept}");
+    }
+    let before = snapshot(&runs.join("best"));
+    let (text, report) = apply(r, options()).unwrap();
+    assert_eq!(before, snapshot(&runs.join("best")), "{text}");
+    for kept in ["best.log", "best-gate/check.json", "new/f", "second/f"] {
+        assert!(runs.join(kept).exists(), "{kept}");
+    }
+    // `third`, and .output and node_modules/.vite of the older build.
+    assert_eq!(report.removed.len(), 3, "{text}");
+    assert!(!runs.join("third").exists());
+    assert!(!r.join("exports/site/.output").exists());
+}
+
+// Value: protects=with --cargo a target that a build is using stays when it lies in an old run or is one; fails_when=it is shown as REFUSED and deleted with the run; why_new=runs were chosen without looking at the rows inside them; seam=library with a held flock; no_claim=--runs without --cargo, which does not look at build locks
+#[cfg(unix)]
+#[test]
+fn a_run_holding_a_cargo_target_in_use_is_refused() {
+    let ws = workspace();
+    let r = ws.path();
+    let runs = r.join("generated/parity-runs");
+    write(runs.join("old.log"), "log");
+    let mut locks = Vec::new();
+    for target in ["old/target", "target"] {
+        cargo_target(&runs.join(target));
+        let lock = fs::File::open(runs.join(target).join("debug/.cargo-lock")).unwrap();
+        lock.lock().unwrap();
+        locks.push(lock);
+    }
+    set_age_all(&runs, 900);
+    write(runs.join("new/f"), "x");
+    let options = Options {
+        cargo: true,
+        runs: true,
+        keep_runs: Some(1),
+        ..Options::default()
+    };
+    let plan = clean::plan(r, &options).unwrap();
+    // Two targets and the two runs.
+    assert_eq!(plan.refused(), 4, "{:?}", plan.candidates);
+    let old = &find(&plan, "parity-runs/old").status;
+    assert!(
+        matches!(old, Status::Refused(why) if why.contains("old/target: a cargo build")),
+        "{old:?}"
+    );
+    let before = snapshot(r);
+    let report = apply_lenient(r, options);
+    assert!(report.removed.is_empty(), "{report:?}");
+    assert_eq!(before, snapshot(r));
+}

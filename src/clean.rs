@@ -102,7 +102,8 @@ pub enum Status {
     OptIn,
     /// Protected by `--keep`.
     Kept,
-    /// Protected as the newest build of its site family (`--keep-latest`).
+    /// Protected as the newest build of its site family (`--keep-latest`), or as the run
+    /// directory that holds it.
     KeptLatest,
     /// Protected as one of the newest run groups (`--keep-runs`).
     KeptRecent,
@@ -1128,7 +1129,15 @@ pub fn plan(workspace: &Path, options: &Options) -> Result<Plan> {
         }
         candidates.push(c);
     }
-    candidates.extend(plan_runs(&root_dir, &root, options, &keep, &mut notes)?);
+    let runs = plan_runs(&root_dir, &root, options, &keep, &candidates, &mut notes)?;
+    // A run is removed whole. A second row for something inside it would count that twice and
+    // fail when its turn comes, because it is gone by then.
+    candidates.retain(|c| {
+        !runs
+            .iter()
+            .any(|r| r.status == Status::Remove && c.path.starts_with(&r.path))
+    });
+    candidates.extend(runs);
     candidates.sort_by(|a, b| a.path.cmp(&b.path));
     for c in &candidates {
         ensure!(
@@ -1176,18 +1185,22 @@ struct RunEntry {
     /// Evidence found inside: not a candidate at all, and its group is kept whole.
     evidence_inside: bool,
     pinned: bool,
+    /// Holds a project that `--keep-latest` keeps.
+    holds_latest: bool,
 }
 
 /// Plan `--runs`: the direct children of [`RUN_DIRS`], grouped by name stem, newest
 /// groups kept, the rest `remove`. Entries with an evidence name or a capture layout, entries
 /// with evidence anywhere inside, and symlinks are never candidates; a group containing one
 /// (or an unreadable entry) is kept whole. A `KEEP` file or list, a derived name
-/// (`x-gate` of a pinned `x`) or `--keep` pins a group.
+/// (`x-gate` of a pinned `x`) or `--keep` pins a group. `others` are the rows of the projects
+/// and cargo targets: one inside a run that has to stay makes the run stay too.
 fn plan_runs(
     root: &Dir,
     root_path: &Path,
     options: &Options,
     keep: &[Keep],
+    others: &[Candidate],
     notes: &mut Vec<String>,
 ) -> Result<Vec<Candidate>> {
     let keep_n = options.keep_runs.unwrap_or(DEFAULT_KEEP_RUNS);
@@ -1275,6 +1288,7 @@ fn plan_runs(
                 refused: None,
                 evidence_inside: false,
                 pinned: false,
+                holds_latest: false,
             };
             if meta.id.0 != dir_meta.id.0 {
                 entry.refused = Some("on another filesystem (mount point)".into());
@@ -1303,6 +1317,20 @@ fn plan_runs(
                 .any(|k| is_kept(k, &path) || k.0.starts_with(&path))
             {
                 entry.pinned = true;
+            }
+            for c in others.iter().filter(|c| c.path.starts_with(&path)) {
+                match &c.status {
+                    Status::KeptLatest => entry.holds_latest = true,
+                    // A build is using the target. (A refused build output does not keep the
+                    // run: either it is a link, which is removed without being followed, or
+                    // `survey` has refused the run for the same reason.)
+                    Status::Refused(why) if c.class == Class::Cargo => {
+                        entry
+                            .refused
+                            .get_or_insert_with(|| format!("{}: {why}", c.path.display()));
+                    }
+                    _ => {}
+                }
             }
             groups
                 .entry(run_stem(&text).to_owned())
@@ -1335,7 +1363,7 @@ fn plan_runs(
         let direct: BTreeSet<&str> = groups
             .iter()
             .filter(|(stem, members)| {
-                listed.contains(stem.as_str()) || members.iter().any(|m| m.pinned)
+                listed.contains(stem.as_str()) || members.iter().any(|m| m.pinned || m.holds_latest)
             })
             .map(|(stem, _)| stem.as_str())
             .collect();
@@ -1347,7 +1375,9 @@ fn plan_runs(
                 || groups[stem]
                     .iter()
                     .any(|m| m.refused.is_some() || m.evidence_inside);
-            let status = if pinned {
+            let status = if groups[stem].iter().any(|m| m.holds_latest) {
+                Status::KeptLatest
+            } else if pinned {
                 Status::Pinned
             } else {
                 recent += 1;
