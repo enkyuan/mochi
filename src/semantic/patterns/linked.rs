@@ -7,13 +7,14 @@
 //!
 //! Position is the only tie, so a group counts only when nothing else explains it: as many
 //! siblings as buttons, one tag, the same classes apart from words of state, and exactly the
-//! right one shown.
+//! right one shown; in the same section, with no heading in between and not inside another
+//! control. A group goes to the control nearest to it.
 use super::{Evidence, EvidenceSource, Match, Primitive};
 use crate::semantic::components::words;
-use crate::semantic::ir::{Doc, NodeId};
+use crate::semantic::ir::{Doc, NodeId, is_interactive_role};
 use crate::semantic::tokens::styles::switches::says_state;
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How many ancestors of the buttons are searched. Beyond that the nearest common element is a
 /// page section or the page, and a match says little.
@@ -160,13 +161,14 @@ fn named_apart(doc: &Doc, nodes: &[NodeId], keys: &[Option<String>]) -> bool {
     })
 }
 
-/// The group among `kids` that the control switches, with what hides the others.
-fn group(
+/// The groups among `kids` that a control with these members can switch, with what hides all but
+/// the selected one.
+fn groups_among(
     doc: &Doc,
     kids: &[NodeId],
     keys: &[Option<String>],
     selected: usize,
-) -> Option<(Vec<NodeId>, &'static str)> {
+) -> Vec<(Vec<NodeId>, &'static str)> {
     let mut alike: Vec<Vec<NodeId>> = Vec::new();
     for &k in kids {
         let like =
@@ -176,58 +178,174 @@ fn group(
             None => alike.push(vec![k]),
         }
     }
-    let found = alike
-        .into_iter()
-        .filter(|g| g.len() == keys.len())
-        .find_map(|g| singled_out(doc, &g, selected).map(|by| (g, by)));
-    found.or_else(|| {
-        let one_tag = kids.len() == keys.len()
+    let mut found = Vec::new();
+    for like in alike.iter().filter(|g| g.len() % keys.len() == 0) {
+        // Two prices, each per month and per year, are four of a kind.
+        let sets: Option<Vec<_>> = like
+            .chunks(keys.len())
+            .map(|set| singled_out(doc, set, selected).map(|by| (set.to_vec(), by)))
+            .collect();
+        found.extend(
+            sets.filter(|s| s.iter().all(|(_, by)| *by == s[0].1))
+                .unwrap_or_default(),
+        );
+    }
+    let one_tag = || {
+        kids.len() == keys.len()
             && kids
                 .iter()
-                .all(|k| doc.node(*k).tag == doc.node(kids[0]).tag);
-        (one_tag && named_apart(doc, kids, keys))
-            .then(|| singled_out(doc, kids, selected).map(|by| (kids.to_vec(), by)))
-            .flatten()
+                .all(|k| doc.node(*k).tag == doc.node(kids[0]).tag)
+    };
+    if found.is_empty()
+        && one_tag()
+        && named_apart(doc, kids, keys)
+        && let Some(by) = singled_out(doc, kids, selected)
+    {
+        found.push((kids.to_vec(), by));
+    }
+    found
+}
+
+/// Tabs without panels or single-choice toggles: what the search needs to know of them.
+struct Control {
+    at: usize,
+    buttons: NodeId,
+    keys: Vec<Option<String>>,
+    selected: usize,
+}
+
+/// The element with the buttons, the name of a button's part and the attribute that selects it.
+fn buttons(m: &Match) -> Option<(NodeId, &'static str, &'static str)> {
+    let (part, member, state) = match m.primitive {
+        Primitive::Tabs => ("List", "Tab", "aria-selected"),
+        Primitive::ToggleGroup => ("", "Toggle", "aria-pressed"),
+        _ => return None,
+    };
+    let node = m.parts.iter().find(|p| p.part == part)?.node;
+    Some((node, member, state))
+}
+
+fn control(doc: &Doc, at: usize, m: &Match) -> Option<Control> {
+    let (node, member, state) = buttons(m)?;
+    if m.parts.iter().any(|p| p.part == "Panel")
+        || m.props.get("multiple").is_some_and(|v| v == "true")
+    {
+        return None;
+    }
+    let members: Vec<_> = m.parts.iter().filter(|p| p.part == member).collect();
+    let on: Vec<usize> = (0..members.len())
+        .filter(|i| doc.node(members[*i].node).aria_bool(state) == Some(true))
+        .collect();
+    let &[selected] = on.as_slice() else {
+        return None;
+    };
+    (members.len() > 1).then(|| Control {
+        at,
+        buttons: node,
+        keys: members.iter().map(|p| p.key.clone()).collect(),
+        selected,
     })
 }
 
-/// The groups nearest to the buttons, with the element that holds both.
-fn find(
-    doc: &Doc,
-    buttons: NodeId,
-    keys: &[Option<String>],
-    selected: usize,
-) -> Option<(Linked, &'static str)> {
-    let mut below = buttons;
-    for scope in doc.ancestors(buttons).take(LEVELS) {
-        if matches!(doc.node(scope).tag.as_str(), "main" | "body" | "html") {
+/// A group of like siblings, one per member.
+struct Group {
+    nodes: Vec<NodeId>,
+    by: &'static str,
+    /// Steps through the tree to the buttons; whether it stands before them; elements in between.
+    distance: (usize, bool, usize),
+}
+
+struct Found {
+    scope: NodeId,
+    groups: Vec<Group>,
+}
+
+/// Not a piece of content that a script shows and hides.
+const NOT_CONTENT: &[&str] = &[
+    "main", "svg", "script", "style", "template", "noscript", "iframe",
+];
+
+/// A control of its own: what is inside does not hang on buttons outside.
+fn is_control(doc: &Doc, node: NodeId) -> bool {
+    let n = doc.node(node);
+    matches!(n.tag.as_str(), "label" | "summary")
+        || n.role()
+            .is_some_and(|r| r != "link" && is_interactive_role(r))
+}
+
+/// A part of the page that is about one thing. Buttons in it do not switch what is beyond it.
+fn is_section(doc: &Doc, node: NodeId) -> bool {
+    let n = doc.node(node);
+    matches!(n.tag.as_str(), "section" | "article" | "aside" | "dialog")
+        || matches!(
+            n.role(),
+            Some("region" | "banner" | "contentinfo" | "complementary" | "dialog" | "alertdialog")
+        )
+}
+
+/// The last node of a subtree; nodes are numbered in page order.
+fn end(doc: &Doc, node: NodeId) -> NodeId {
+    let last = std::iter::successors(Some(node), |n| doc.node(*n).children.last().copied());
+    last.last().unwrap_or(node)
+}
+
+/// The groups nearest to the buttons, with the element that holds both. `theirs` is what belongs
+/// to another control.
+fn find(doc: &Doc, c: &Control, theirs: &dyn Fn(NodeId) -> bool) -> Option<Found> {
+    let mut below = c.buttons;
+    for (up, scope) in doc.ancestors(c.buttons).take(LEVELS).enumerate() {
+        if matches!(doc.node(scope).tag.as_str(), "main" | "body" | "html") || theirs(scope) {
             return None;
         }
-        let mut groups = Vec::new();
-        let mut by = None;
-        let mut open = vec![scope];
-        while let Some(at) = open.pop() {
+        let mut groups: Vec<Group> = Vec::new();
+        let mut open = vec![(scope, up + 2)];
+        while let Some((at, steps)) = open.pop() {
             // Everything beside the branch that holds the buttons.
             let mut kids: Vec<NodeId> = doc
                 .element_children(at)
-                .filter(|k| *k != below)
-                .filter(|k| {
-                    !matches!(
-                        doc.node(*k).tag.as_str(),
-                        "svg" | "script" | "style" | "template" | "noscript" | "iframe"
-                    )
-                })
+                .filter(|k| *k != below && !theirs(*k))
+                .filter(|k| !NOT_CONTENT.contains(&doc.node(*k).tag.as_str()))
                 .collect();
-            if let Some((found, how)) = group(doc, &kids, keys, selected) {
+            for (nodes, by) in groups_among(doc, &kids, &c.keys, c.selected) {
                 // What is inside the content belongs to it.
-                kids.retain(|k| !found.contains(k));
-                by.get_or_insert(how);
-                groups.push(found);
+                kids.retain(|k| !nodes.contains(k));
+                let (first, last) = (nodes[0], end(doc, nodes[nodes.len() - 1]));
+                let distance = match first > c.buttons {
+                    true => (steps, false, first - c.buttons),
+                    false => (steps, true, c.buttons - last),
+                };
+                groups.push(Group {
+                    nodes,
+                    by,
+                    distance,
+                });
             }
-            open.extend(kids.into_iter().rev());
+            let inside = kids.into_iter().rev().filter(|k| !is_control(doc, *k));
+            open.extend(inside.map(|k| (k, steps + 1)));
         }
-        if let Some(by) = by {
-            return Some((Linked { scope, groups }, by));
+        // A heading in between starts something else, unless it is switched as well.
+        let switched: BTreeSet<NodeId> = groups
+            .iter()
+            .flat_map(|g| g.nodes.iter().copied())
+            .collect();
+        groups.retain(|g| {
+            let between = match g.distance.1 {
+                false => end(doc, c.buttons) + 1..g.nodes[0],
+                true => end(doc, g.nodes[g.nodes.len() - 1]) + 1..c.buttons,
+            };
+            !between.into_iter().any(|n| {
+                doc.node(n).role() == Some("heading")
+                    && !doc.is_ancestor(n, c.buttons)
+                    && !std::iter::once(n)
+                        .chain(doc.ancestors(n))
+                        .any(|a| switched.contains(&a))
+            })
+        });
+        if !groups.is_empty() {
+            return Some(Found { scope, groups });
+        }
+        if is_section(doc, scope) {
+            return None;
         }
         below = scope;
     }
@@ -235,21 +353,22 @@ fn find(
 }
 
 /// Why the found content cannot be rendered by this control's component.
-fn conflict(doc: &Doc, matches: &[Match], at: usize, found: &Linked) -> Option<String> {
-    let mine: Vec<NodeId> = std::iter::once(found.scope)
-        .chain(found.groups.iter().flatten().copied())
-        .collect();
-    for (_, other) in matches.iter().enumerate().filter(|(i, _)| *i != at) {
-        let theirs: Vec<NodeId> =
-            std::iter::once(other.root)
-                .chain(other.parts.iter().map(|p| p.node))
-                .chain(other.linked.iter().flat_map(|l| {
-                    std::iter::once(l.scope).chain(l.groups.iter().flatten().copied())
-                }))
-                .collect();
-        if let Some(n) = mine.iter().find(|n| theirs.contains(n)) {
+fn conflict(doc: &Doc, matches: &[Match], c: &Control, found: &Linked) -> Option<String> {
+    // Is `inner` a component inside `outer` that takes the buttons or a piece of the content?
+    let splits = |inner: NodeId, outer: &Linked, buttons: NodeId| {
+        doc.is_ancestor(outer.scope, inner)
+            && std::iter::once(buttons)
+                .chain(outer.groups.iter().flatten().copied())
+                .any(|n| n == inner || doc.is_ancestor(inner, n))
+    };
+    for (_, other) in matches.iter().enumerate().filter(|(i, _)| *i != c.at) {
+        if let (Some(theirs), Some((node, ..))) = (&other.linked, buttons(other))
+            && (theirs.scope == found.scope
+                || splits(theirs.scope, found, c.buttons)
+                || splits(found.scope, theirs, node))
+        {
             return Some(format!(
-                "node {n} already belongs to the {:?} at node {}",
+                "the component of the {:?} at node {} already holds a part of it",
                 other.primitive, other.root
             ));
         }
@@ -257,7 +376,9 @@ fn conflict(doc: &Doc, matches: &[Match], at: usize, found: &Linked) -> Option<S
         if matches!(
             other.primitive,
             Primitive::Dialog | Primitive::AlertDialog | Primitive::NavigationMenu
-        ) && theirs.iter().any(|n| doc.is_ancestor(found.scope, *n))
+        ) && std::iter::once(other.root)
+            .chain(other.parts.iter().map(|p| p.node))
+            .any(|n| doc.is_ancestor(found.scope, n))
         {
             return Some(format!(
                 "the element that holds both (node {}) also holds the {:?} at node {}, which the page has to place",
@@ -270,46 +391,60 @@ fn conflict(doc: &Doc, matches: &[Match], at: usize, found: &Linked) -> Option<S
 
 /// Find what tabs without panels and single-choice toggles switch, for every match of the page.
 pub fn link(doc: &Doc, matches: &mut [Match]) {
-    for at in 0..matches.len() {
-        let m = &matches[at];
-        let (buttons, member, state) = match m.primitive {
-            Primitive::Tabs if !m.parts.iter().any(|p| p.part == "Panel") => {
-                ("List", "Tab", "aria-selected")
-            }
-            Primitive::ToggleGroup if m.props.get("multiple").is_none_or(|v| v != "true") => {
-                ("", "Toggle", "aria-pressed")
-            }
-            _ => continue,
-        };
-        let Some(buttons) = m.parts.iter().find(|p| p.part == buttons).map(|p| p.node) else {
-            continue;
-        };
-        let members: Vec<_> = m.parts.iter().filter(|p| p.part == member).collect();
-        let on: Vec<usize> = members
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| doc.node(p.node).aria_bool(state) == Some(true))
-            .map(|(i, _)| i)
-            .collect();
-        let &[selected] = on.as_slice() else {
-            continue;
-        };
-        if members.len() < 2 {
-            continue;
+    let controls: Vec<Control> = matches
+        .iter()
+        .enumerate()
+        .filter_map(|(at, m)| control(doc, at, m))
+        .collect();
+    // Which controls a node belongs to.
+    let mut owners: BTreeMap<NodeId, BTreeSet<usize>> = BTreeMap::new();
+    let rebuilt = |m: &&Match| m.primitive != Primitive::Button;
+    for (at, m) in matches.iter().enumerate().filter(|(_, m)| rebuilt(m)) {
+        for node in std::iter::once(m.root).chain(m.parts.iter().map(|p| p.node)) {
+            owners.entry(node).or_default().insert(at);
         }
-        let keys: Vec<Option<String>> = members.iter().map(|p| p.key.clone()).collect();
-        let Some((found, by)) = find(doc, buttons, &keys, selected) else {
-            continue;
+    }
+    let look = |c: &Control, owners: &BTreeMap<NodeId, BTreeSet<usize>>| {
+        let theirs = |n: NodeId| {
+            let owners = owners.get(&n);
+            owners.is_some_and(|o| o.iter().any(|at| *at != c.at))
+        };
+        find(doc, c, &theirs)
+    };
+    let mut found: Vec<Option<Found>> = controls.iter().map(|c| look(c, &owners)).collect();
+    // The nearest first: what one control switches is out of reach for the others.
+    let nearest = |f: &Found| f.groups.iter().map(|g| g.distance).min();
+    while let Some((_, i)) = found
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| Some((nearest(f.as_ref()?)?, i)))
+        .min()
+    {
+        let Some(mut mine) = found[i].take() else {
+            break;
+        };
+        // Of its groups it leaves the ones that are nearer to another control.
+        mine.groups.retain(|g| {
+            !found
+                .iter()
+                .flatten()
+                .flat_map(|f| &f.groups)
+                .any(|o| o.distance < g.distance && o.nodes.iter().any(|n| g.nodes.contains(n)))
+        });
+        let (c, by) = (&controls[i], mine.groups[0].by);
+        let linked = Linked {
+            scope: mine.scope,
+            groups: mine.groups.into_iter().map(|g| g.nodes).collect(),
         };
         let what = format!(
             "{} group(s) of {} like elements under node {}, all but number {} hidden by {by}",
-            found.groups.len(),
-            keys.len(),
-            found.scope,
-            selected + 1
+            linked.groups.len(),
+            c.keys.len(),
+            linked.scope,
+            c.selected + 1
         );
-        let refused = conflict(doc, matches, at, &found);
-        let m = &mut matches[at];
+        let refused = conflict(doc, matches, c, &linked);
+        let m = &mut matches[c.at];
         if let Some(why) = refused {
             m.gaps.push(format!(
                 "what these buttons switch was found by position ({what}) and is not linked: {why}"
@@ -324,10 +459,24 @@ pub fn link(doc: &Doc, matches: &mut [Match]) {
             rule: "linked-content.position".into(),
             source: EvidenceSource::Structure,
             detail: what,
-            node: Some(found.scope),
+            node: Some(linked.scope),
             weight: 0.0,
         });
-        m.linked = Some(found);
+        let taken: BTreeSet<NodeId> = linked.groups.iter().flatten().copied().collect();
+        for node in &taken {
+            owners.entry(*node).or_default().insert(c.at);
+        }
+        m.linked = Some(linked);
+        for (c, f) in controls.iter().zip(&mut found) {
+            let lost = |f: &Found| {
+                f.groups
+                    .iter()
+                    .any(|g| g.nodes.iter().any(|n| taken.contains(n)))
+            };
+            if f.as_ref().is_some_and(lost) {
+                *f = look(c, &owners);
+            }
+        }
     }
 }
 
@@ -336,20 +485,42 @@ mod tests {
     use super::*;
     use crate::semantic::patterns::recognize;
 
-    fn linked(html: &str) -> Option<Vec<Vec<String>>> {
+    /// What each tab set and toggle group switches, in page order.
+    fn all(html: &str) -> Vec<Option<Vec<Vec<String>>>> {
         let doc = Doc::from_html(html);
         let r = recognize(&doc, &[]);
-        let m = r
-            .matches
+        let switching = |m: &&Match| buttons(m).is_some();
+        let mut matches: Vec<&Match> = r.matches.iter().filter(switching).collect();
+        matches.sort_by_key(|m| m.root);
+        matches
             .iter()
-            .find(|m| matches!(m.primitive, Primitive::Tabs | Primitive::ToggleGroup))
-            .unwrap();
-        m.linked.as_ref().map(|l| {
-            l.groups
-                .iter()
-                .map(|g| g.iter().map(|n| doc.text_content(*n, 40)).collect())
-                .collect()
-        })
+            .map(|m| {
+                let text = |g: &Vec<NodeId>| {
+                    g.iter()
+                        .map(|n| doc.text_content(*n, 40))
+                        .collect::<Vec<_>>()
+                };
+                m.linked
+                    .as_ref()
+                    .map(|l| l.groups.iter().map(text).collect())
+            })
+            .collect()
+    }
+
+    fn linked(html: &str) -> Option<Vec<Vec<String>>> {
+        all(html).remove(0)
+    }
+
+    /// The texts that show nothing are the hidden ones.
+    fn shows(groups: &[&[&str]]) -> Option<Vec<Vec<String>>> {
+        let own = |g: &&[&str]| g.iter().map(|t| (*t).to_owned()).collect();
+        Some(groups.iter().map(own).collect())
+    }
+
+    fn toggles(label: &str, first: &str, second: &str) -> String {
+        format!(
+            r#"<div role="group" aria-label="{label}"><button aria-pressed="true">{first}</button><button aria-pressed="false">{second}</button></div>"#
+        )
     }
 
     const TABS: &str = r#"<div role="tablist" class="tabs"><button role="tab" aria-selected="false">One</button><button role="tab" aria-selected="true">Two</button><button role="tab" aria-selected="false">Three</button></div>"#;
@@ -421,5 +592,99 @@ mod tests {
             r#"<section>{TABS}<div class="faq"><div class="row" inert><button aria-expanded="false" aria-controls="p1">a</button><div id="p1">a</div></div><div class="row"><button aria-expanded="false" aria-controls="p2">b</button><div id="p2">b</div></div><div class="row" inert><button aria-expanded="false" aria-controls="p3">c</button><div id="p3">c</div></div></div></section>"#
         );
         assert_eq!(linked(&owned), None);
+    }
+    #[test]
+    fn everything_that_changes_together_under_one_parent_is_found() {
+        let period = toggles("Billing", "Monthly", "Yearly");
+        let pair = |class: &str, a: &str, b: &str| {
+            format!(r#"<p class="{class}">{a}</p><p class="{class}" hidden>{b}</p>"#)
+        };
+        let two = pair("price", "$10", "$96") + &pair("note", "a month", "a year");
+        assert_eq!(
+            linked(&format!("<section>{period}{two}</section>")),
+            shows(&[&["$10", ""], &["a month", ""]])
+        );
+        // The prices of two plans are four of a kind.
+        let plans = pair("price", "$10", "$96") + &pair("price", "$20", "$196");
+        assert_eq!(
+            linked(&format!("<section>{period}{plans}</section>")),
+            shows(&[&["$10", ""], &["$20", ""]])
+        );
+    }
+
+    #[test]
+    fn the_nearest_control_gets_the_content() {
+        let (theme, view) = (
+            toggles("Theme", "Light", "Dark"),
+            toggles("View", "Grid", "List"),
+        );
+        let results = r#"<div class="results">a</div><div class="results" hidden>b</div>"#;
+        assert_eq!(
+            all(&format!(
+                "<section>{theme}<div class=\"view\">{view}{results}</div></section>"
+            )),
+            [None, shows(&[&["a", ""]])]
+        );
+        // Side by side, the content that follows a control is its own.
+        let other = r#"<ul><li>x</li><li hidden>y</li></ul>"#;
+        assert_eq!(
+            all(&format!(
+                "<section><div>{theme}{other}</div><div>{view}{results}</div></section>"
+            )),
+            [shows(&[&["x", ""]]), shows(&[&["a", ""]])]
+        );
+    }
+
+    #[test]
+    fn other_controls_and_other_sections_are_not_searched() {
+        // The label of a copy button changes too.
+        let copy = r#"<button><span class="icon">Copy</span><span class="icon" hidden>Copied</span></button>"#;
+        let period = toggles("Install", "npm", "bun");
+        let code = r#"<pre class="code">npm i</pre><pre class="code" hidden>bun add</pre>"#;
+        assert_eq!(
+            linked(&format!(
+                "<div class=\"install\"><div>{period}{copy}</div>{code}</div>"
+            )),
+            shows(&[&["npm i", ""]])
+        );
+        // Another section, or the same one after another heading.
+        let quotes =
+            r#"<h2>Quotes</h2><blockquote>a</blockquote><blockquote hidden>b</blockquote>"#;
+        for page in [
+            format!("<div><section>{period}</section><section>{quotes}</section></div>"),
+            format!("<div><div>{period}</div><div>{quotes}</div></div>"),
+            format!("<div><header>{period}</header><div>{code}</div></div>"),
+        ] {
+            assert_eq!(linked(&page), None, "{page}");
+        }
+        // The panels of real tabs beside it have an owner.
+        let tabs = r#"<div><div role="tablist"><button role="tab" id="t1" aria-controls="p1" aria-selected="true">Web</button><button role="tab" id="t2" aria-controls="p2" aria-selected="false">Mobile</button></div><div role="tabpanel" id="p1" class="spec">1</div><div role="tabpanel" id="p2" class="spec" hidden>2</div></div>"#;
+        let prices = r#"<p class="price">$10</p><p class="price" hidden>$96</p>"#;
+        assert_eq!(
+            all(&format!("<section>{period}{prices}{tabs}</section>")),
+            [shows(&[&["$10", ""]]), None]
+        );
+    }
+
+    #[test]
+    fn buttons_and_content_in_different_components_are_not_linked() {
+        let view = toggles("View", "Grid", "List");
+        let results = r#"<div class="results">a</div><div class="results" hidden>b</div>"#;
+        let filters = |inside: &str| {
+            format!(
+                r#"<div class="filters"><button aria-expanded="true" aria-controls="f">Filters</button><div id="f"><div>{inside}</div></div></div>"#
+            )
+        };
+        for page in [
+            format!("<section>{}{results}</section>", filters(&view)),
+            format!("<section>{view}{}</section>", filters(results)),
+        ] {
+            assert_eq!(linked(&page), None, "{page}");
+        }
+        // Both inside the same one.
+        assert_eq!(
+            linked(&filters(&format!("{view}{results}"))),
+            shows(&[&["a", ""]])
+        );
     }
 }
