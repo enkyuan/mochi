@@ -525,6 +525,7 @@ fn clone_internal(
                     }
                 }
             }
+            let mut structure = None;
             if pipeline.analyze {
                 let captured = tab
                     .evaluate(analysis::CAPTURE_SCRIPT, false)?
@@ -541,10 +542,7 @@ fn clone_internal(
                     mirror::same_site(&Url::parse(&snapshot.url)?, &base),
                     "snapshot redirected outside site"
                 );
-                let path = out
-                    .join("analysis/pages")
-                    .join(format!("page-{:05}.json", pages.len()));
-                crate::util::write(out, &path, raw.as_bytes())?;
+                structure = Some(raw.to_owned());
             }
             let source_paths = if let Some(source) = source {
                 evidence::capture_page(&tab, out, evidence_number, source, &base)
@@ -552,6 +550,13 @@ fn clone_internal(
             } else {
                 Vec::new()
             };
+            // Not before: the page can still be given up at one of the captured sizes.
+            if let Some(structure) = structure {
+                let path = out
+                    .join("analysis/pages")
+                    .join(format!("page-{:05}.json", pages.len()));
+                crate::util::write(out, &path, structure.as_bytes())?;
+            }
             metadata
                 .push(json!({"url":u,"final_url":final_url,"status":status,"title":data["title"],"source_evidence":source_paths}));
             pages.push(u.clone());
