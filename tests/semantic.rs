@@ -2592,6 +2592,75 @@ fn a_control_that_is_not_a_button_keeps_its_element() {
 }
 
 #[test]
+fn a_part_is_the_captured_element_with_the_attributes_only_it_takes() {
+    let html = r#"<section class="feature"><ul role="tablist" aria-label="Feature"><li role="tab" aria-selected="true">Plan</li><li role="tab" aria-selected="false">Build</li></ul>
+        <div><a class="cta" href="/plan" target="_blank" id="go">See plan</a><a class="cta" href="/build" id="on" hidden>See build</a></div><a href="/x#on">Build</a></section>"#;
+    let (_, src) = with_states(html, &[]);
+    for want in [
+        "<TabsRoot\n      render={<section />}",
+        "<TabsList render={<ul />} className=\"tw-ul\" aria-label=\"Feature\">",
+        "nativeButton={false}\n              render={<li />}",
+        "render={<a href=\"/plan\" target=\"_blank\" />}\n          className=\"tw-a tw-cta\"\n          keepMounted",
+        // A link of the page leads there.
+        "render={<a href=\"/build\" />}\n          className=\"tw-a tw-cta\"\n          id=\"on\"",
+    ] {
+        assert!(src.contains(want), "{want}: {src}");
+    }
+}
+
+#[test]
+fn a_custom_element_is_declared_also_when_only_a_part_renders_it() {
+    let html = r#"<div class="plans"><sl-button role="button" aria-expanded="false" aria-controls="p">Plans</sl-button><div id="p" hidden>Pro</div></div>"#;
+    let (e, _) = emit_html(html);
+    let src = component(&e, Primitive::Collapsible);
+    assert!(src.contains("render={<sl-button />}"), "{src}");
+    let types = &e.files["src/types/custom-elements.d.ts"];
+    assert!(types.contains("'sl-button'"), "{types}");
+}
+
+#[test]
+fn a_label_still_names_its_switch_and_a_picture_in_one_is_no_knob() {
+    let html = r#"<p><button role="switch" aria-checked="true" class="airplane" id="air" name="air" value="on"><svg><path d="M0"/></svg></button><label for="air">Airplane mode</label></p>"#;
+    let (_, src) = with_states(html, &[]);
+    for want in ["<button />", "id=\"air\"", "name=\"air\"", "<svg"] {
+        assert!(src.contains(want), "{want}: {src}");
+    }
+    assert!(!src.contains("SwitchThumb"), "{src}");
+}
+
+#[test]
+fn a_panel_kept_for_the_search_of_the_browser_stays_that_way() {
+    let html = r#"<div class="faq"><div><button aria-expanded="false" aria-controls="a">One</button><div id="a" hidden="until-found">x</div></div><div><button aria-expanded="true" aria-controls="b">Two</button><div id="b">y</div></div></div>"#;
+    let (_, src) = with_states(html, &[("a", "block"), ("b", "block")]);
+    assert_eq!(src.matches("hiddenUntilFound").count(), 2, "{src}");
+    assert!(
+        !src.contains("hidden={false}") && !src.contains("keepMounted"),
+        "{src}"
+    );
+}
+
+#[test]
+fn a_closed_panel_the_page_hides_from_screen_readers_is_out_of_reach() {
+    let html = r#"<div class="faq"><section><button aria-expanded="false" aria-controls="a">One</button><section id="a" aria-hidden="true">x</section></section><section><button aria-expanded="true" aria-controls="b">Two</button><section id="b" aria-hidden="false">y</section></section></div>"#;
+    let (_, src) = with_states(html, &[("a", "grid"), ("b", "grid")]);
+    let render = "render={(panel, { open }) => <section {...panel} inert={!open} />}";
+    assert_eq!(src.matches(render).count(), 2, "{src}");
+}
+
+#[test]
+fn a_menu_trigger_that_is_a_link_keeps_its_page() {
+    let button = r#"<button class="nav-link" type="button">Products</button>"#;
+    let link = r#"<a class="nav-link" href="/products">Products</a>"#;
+    let html = fixture("nav-hover.html").replace(button, link);
+    let facts = vec![js::extract("nav-hover.js", &fixture("nav-hover.js"))];
+    let a = PageAnalysis::from_parts("x", Doc::from_html(&html), facts);
+    let e = emit::emit(&a, &EmitOptions::default());
+    let src = component(&e, Primitive::NavigationMenu);
+    let trigger = "<NavigationMenuTrigger\n            className=\"nav-link\"\n            nativeButton={false}\n            render={<a href=\"/products\" />}\n          >\n            Products\n";
+    assert!(src.contains(trigger), "{src}");
+}
+
+#[test]
 fn a_disclosure_nobody_named_takes_the_name_of_its_panel() {
     let page = |id: &str| {
         format!(

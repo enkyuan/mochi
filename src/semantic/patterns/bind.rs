@@ -957,8 +957,15 @@ fn checkable(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
             text.is_some_and(|t| t.trim().is_empty())
         };
         let content: Vec<NodeId> = n.children.iter().copied().filter(|c| !blank(c)).collect();
+        // A picture is not a knob: it says which of the two states is on.
+        let generic = |id: NodeId| {
+            matches!(
+                doc.node(id).tag.as_str(),
+                "span" | "div" | "i" | "b" | "em" | "strong" | "small"
+            )
+        };
         match content[..] {
-            [knob] if doc.node(knob).is_element() => m.parts.push(part("Thumb", knob)),
+            [knob] if generic(knob) => m.parts.push(part("Thumb", knob)),
             _ => m
                 .gaps
                 .push("no single element is the knob: Switch.Thumb is not bound".into()),

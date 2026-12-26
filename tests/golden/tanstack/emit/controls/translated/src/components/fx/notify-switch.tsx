@@ -6,10 +6,10 @@ import { SwitchRoot, SwitchThumb } from '@/components/ui/switch'
 export function NotifySwitch(props: ComponentProps<typeof SwitchRoot>) {
   return (
     <SwitchRoot
-      className="tw-button tw-notify"
-      aria-label="Notify me"
       nativeButton
       render={<button />}
+      className="tw-button tw-notify"
+      aria-label="Notify me"
       defaultChecked={true}
       {...props}
     >
