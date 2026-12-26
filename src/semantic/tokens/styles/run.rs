@@ -101,8 +101,10 @@ pub struct SwitchStats {
     pub closed_by_assumption: Vec<String>,
     /// Controls for which that is not possible: the closed panels hold the open one in its place.
     pub closed_in_place: Vec<String>,
-    /// Elements that look different in the capture because of another member that is on
-    /// (`.list:has(.item.is-open) .item`): those effects between members are not translated.
+    /// Elements that look different in the capture because a control they are not part of is on
+    /// (`.switch[aria-checked="true"] ~ .price`), or another member of theirs
+    /// (`.list:has(.item.is-open) .item`). Such effects are not translated: the first keep the
+    /// captured look, the second look as if the others were off.
     pub changed_by_another_member: usize,
 }
 
@@ -879,16 +881,9 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         switches.extend(native_details(snap, next));
         SwitchPlan::new(snap, &cascades[0], switches)
     };
-    let unedited = Overrides::new();
-    let edited: HashMap<Vec<usize>, Overrides> = switch_plan
-        .combinations()
-        .into_iter()
-        .map(|on| {
-            let overrides = switch_plan.original(snap, &on, Some);
-            (on, overrides)
-        })
-        .collect();
     let shown_on = switch_plan.shown();
+    let pages = switch_plan.pages(snap, &shown_on, Some);
+    let alone = switch_plan.alone(snap, &shown_on);
     let mut switch_stats = SwitchStats {
         members: switch_plan.switches.len(),
         captured_on: shown_on.iter().filter(|on| **on).count(),
@@ -907,7 +902,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         (&cascades, &rep_of),
         captured_ix,
         &switch_plan,
-        &edited,
+        &pages,
     );
     switch_stats.closed_by_assumption = closing.assumed;
     switch_stats.closed_in_place = closing.in_place;
@@ -999,14 +994,8 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         items.sort_unstable();
         // The same controls in this capture, whatever state it shows them in.
         let place: HashMap<usize, usize> = items.iter().copied().collect();
-        let edited_other: HashMap<Vec<usize>, Overrides> = edited
-            .keys()
-            .map(|on| {
-                let overrides = switch_plan.original(other, on, |n| place.get(&n).copied());
-                (on.clone(), overrides)
-            })
-            .collect();
         let shown_other = switch_plan.shown_in(other, |n| place.get(&n).copied());
+        let pages_other = switch_plan.pages(other, &shown_other, |n| place.get(&n).copied());
         let states_wanted: Vec<State> = states_in_play.iter().copied().collect();
         let layers = par::map_with(
             &items,
@@ -1056,7 +1045,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 let mut looks: Vec<AtWidth> = switch_plan
                     .looks(w)
                     .iter()
-                    .map(|(_, on)| resolve(edited_other.get(on).unwrap_or(&unedited)))
+                    .map(|(_, on)| resolve(pages_other.at(&switch_plan, w, on)))
                     .collect();
                 let captured = switch_plan.captured_look(w, &shown_other).map(Look::index);
                 let shows = switch_plan.shown_by.contains_key(&w);
@@ -1179,7 +1168,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 .looks(node)
                 .into_iter()
                 .map(|(look, on)| {
-                    let overrides = edited.get(&on).unwrap_or(&unedited);
+                    let overrides = pages.at(&switch_plan, node, &on);
                     (look, overrides, resolver.layers(overrides, node))
                 })
                 .collect();
@@ -1369,14 +1358,13 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                     }
                 }
             }
-            // What another member of the page's controls does to the element while it is on
-            // (`.list:has(.item.is-open) .item`) is in the capture but in none of its looks.
-            let changed_by_another_member = !gates.is_empty() && shown_on.contains(&true) && {
-                let own = switch_plan.captured(node, &shown_on);
+            // What a control does to an element that is not part of it, or a member to the others
+            // (`.list:has(.item.is-open) .item`): the look cannot follow it.
+            let changed_by_another_member = shown_on.contains(&true) && {
                 let c = &cascades[captured_ix];
                 let own = EditedDom {
                     inner: snap,
-                    overrides: &edited[&own],
+                    overrides: &alone[&switch_plan.captured(node, &shown_on)],
                 };
                 layer_of(c, snap, node, recover).decls != layer_of(c, &own, node, recover).decls
             };
@@ -1906,7 +1894,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             bounds: &bounds,
             overlays: &overlays,
             switches: &switch_plan,
-            edited: &edited,
+            pages: &pages,
         },
     );
 
@@ -2161,7 +2149,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     }
     if switch_stats.changed_by_another_member > 0 {
         gaps.push(format!(
-            "{} element(s) of a control look different in the capture because another control or member is on (`.list:has(.item.is-open) .item`): such effects between controls are not translated.",
+            "{} element(s) look different in the capture because a control they are not part of is on, or another member of theirs (`.switch[aria-checked=\"true\"] ~ .price`, `.list:has(.item.is-open) .item`). Such effects are not translated: outside the control the captured look stays whatever its state, and a member looks as if the others were off.",
             switch_stats.changed_by_another_member
         ));
     }
@@ -2323,6 +2311,7 @@ fn markdown(r: &StyleReport) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::switches::Pages;
     use super::*;
     use serde_json::json;
 
@@ -2470,7 +2459,7 @@ mod tests {
                 bounds: &[0],
                 overlays: &[],
                 switches: &SwitchPlan::default(),
-                edited: &HashMap::new(),
+                pages: &Pages::default(),
             },
         );
         assert!(check.different > 0, "{check:?}");

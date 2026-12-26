@@ -11,7 +11,7 @@ use super::super::verify::{environment, signature};
 use super::closing::Closed;
 use super::layers::{ForcedDom, Layer, Overlay, Settle, State, layer_for, layer_of};
 use super::par;
-use super::switches::{EditedDom, Look, Overrides, SwitchPlan};
+use super::switches::{EditedDom, Look, Overrides, Pages, SwitchPlan};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -154,9 +154,12 @@ pub struct Expected<'a> {
     pub bounds: &'a [u32],
     pub overlays: &'a [Overlay],
     pub switches: &'a SwitchPlan,
-    /// The original's DOM for every combination in [`SwitchPlan::combinations`].
-    pub edited: &'a HashMap<Vec<usize>, Overrides>,
+    /// The original's page for every look.
+    pub pages: &'a Pages,
 }
+
+/// One look of an element: the switches that are on, the original's page and the rebuilt one.
+type OnBoth<'a> = (Look, &'a [usize], &'a Overrides, &'a Overrides);
 
 #[allow(clippy::too_many_arguments)]
 pub fn check(
@@ -172,20 +175,26 @@ pub fn check(
     expected: &Expected<'_>,
 ) -> StyleCheck {
     let overlays = expected.overlays;
-    // Both pages in every combination of switches: the original with what its script changes, the
-    // rebuilt one with the attributes its parts carry.
-    let unedited = Overrides::new();
-    let rebuilt: HashMap<&Vec<usize>, Overrides> = expected
-        .edited
-        .keys()
+    // Every element's looks with both pages: the original with what its script changes, the rebuilt
+    // one with the attributes its parts carry.
+    let looks_of: HashMap<usize, Vec<(Look, Vec<usize>)>> = (nodes.iter())
+        .map(|&n| (n, expected.switches.looks(n)))
+        .collect();
+    let sets: BTreeSet<&[usize]> = (looks_of.values().flatten())
+        .map(|(_, on)| on.as_slice())
+        .collect();
+    let rebuilt: HashMap<&[usize], Overrides> = (sets.into_iter())
         .map(|on| (on, expected.switches.rebuilt(on)))
         .collect();
-    let doms = |on: &Vec<usize>| {
-        (
-            expected.edited.get(on).unwrap_or(&unedited),
-            rebuilt.get(on).unwrap_or(&unedited),
-        )
-    };
+    let looks: HashMap<usize, Vec<OnBoth<'_>>> = (looks_of.iter())
+        .map(|(&n, looks)| {
+            let on_both = looks.iter().map(|(look, on)| {
+                let original = expected.pages.at(expected.switches, n, on);
+                (*look, on.as_slice(), original, &rebuilt[on.as_slice()])
+            });
+            (n, on_both.collect())
+        })
+        .collect();
     let label = |node: usize, look: Look, state: Option<&str>| -> Option<String> {
         let gate = match look {
             Look::Resting => None,
@@ -267,8 +276,7 @@ pub fn check(
                     } else {
                         (&cascade_before, &cascade_after)
                     };
-                    for (look, on) in expected.switches.looks(node) {
-                        let (original, rebuilt) = doms(&on);
+                    for &(look, on, original, rebuilt) in &looks[&node] {
                         let dom_before = EditedDom {
                             inner: snapshot,
                             overrides: original,
@@ -333,8 +341,7 @@ pub fn check(
             }
             // ::before / ::after at rest.
             for (node, keys) in pseudo_nodes {
-                for (look, on) in expected.switches.looks(*node) {
-                    let (original, rebuilt) = doms(&on);
+                for &(look, _, original, rebuilt) in &looks[node] {
                     let dom_before = EditedDom {
                         inner: snapshot,
                         overrides: original,

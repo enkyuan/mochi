@@ -16,7 +16,7 @@ use super::super::cascade::Cascade;
 use super::super::selector::Dom;
 use super::layers::{Layer, layer_of};
 use super::run::per_width;
-use super::switches::{EditedDom, Holder, Overrides, Role, SwitchKind, SwitchPlan, clips, hides};
+use super::switches::{EditedDom, Holder, Pages, Role, SwitchKind, SwitchPlan, clips, hides};
 use std::collections::{BTreeMap, HashMap};
 
 type Decls = Vec<(String, String)>;
@@ -87,7 +87,7 @@ struct Capture<'a> {
     cascades: &'a [Cascade],
     rep_of: &'a [usize],
     plan: &'a SwitchPlan,
-    edited: &'a HashMap<Vec<usize>, Overrides>,
+    pages: &'a Pages,
 }
 
 impl Capture<'_> {
@@ -142,12 +142,12 @@ impl Capture<'_> {
     fn look(&self, node: usize, switch: usize, on: bool) -> Vec<Layer> {
         let looks = self.plan.looks(node);
         let of = looks.iter().find(|(_, set)| set.contains(&switch) == on);
-        let Some(overrides) = of.and_then(|(_, set)| self.edited.get(set)) else {
+        let Some((_, set)) = of else {
             return vec![Layer::default(); self.rep_of.len()];
         };
         let dom = EditedDom {
             inner: self.snap,
-            overrides,
+            overrides: self.pages.at(self.plan, node, set),
         };
         per_width(self.rep_of, self.cascades, |_, c| {
             layer_of(c, &dom, node, self.snap.computed(node))
@@ -315,14 +315,14 @@ impl Closing {
         (cascades, rep_of): (&[Cascade], &[usize]),
         at_capture: usize,
         plan: &SwitchPlan,
-        edited: &HashMap<Vec<usize>, Overrides>,
+        pages: &Pages,
     ) -> Closing {
         let capture = Capture {
             snap,
             cascades,
             rep_of,
             plan,
-            edited,
+            pages,
         };
         let mut controls: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (i, s) in plan.switches.iter().enumerate() {

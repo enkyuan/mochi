@@ -1185,3 +1185,53 @@ fn an_open_panel_closes_like_the_others() {
         lacks(&p, panel, &["hidden", "display"]);
     }
 }
+
+/// A price beside a switch follows it in the original. The rebuilt page cannot, so the price
+/// stays as captured, also inside the panel of another control, and the report counts it.
+#[test]
+fn what_is_outside_a_control_looks_as_captured() {
+    let nodes = |checked: &'static [(&'static str, &'static str)]| -> Vec<El<'static>> {
+        vec![
+            (Some(1), "button", &[("class", "tab")]),
+            (Some(1), "div", &[("class", "panel")]),
+            (Some(3), "button", checked),
+            (Some(3), "div", &[("class", "plans")]),
+            (Some(5), "p", &[("class", "month")]),
+            (Some(5), "p", &[("class", "year")]),
+        ]
+    };
+    let on = nodes(&[("class", "billing"), ("aria-checked", "true")]);
+    let off = nodes(&[("class", "billing"), ("aria-checked", "false")]);
+    let rules = &[
+        ".year { display: none }",
+        ".billing[aria-checked=\"true\"] ~ .plans .month { display: none }",
+        ".billing[aria-checked=\"true\"] ~ .plans .year { display: block }",
+        "@media (min-width: 600px) { .plans { color: red } }",
+    ];
+    let billing = || {
+        let mut s = toggle(true, 4, None, "yearly");
+        s.holders[0].attr = "data-checked";
+        s
+    };
+    let mut around = tab(true, 2, 3, "plans");
+    around.control = 1;
+    for switches in [vec![billing()], vec![billing(), around]] {
+        let p = plan(&[page(&on, rules)], switches.clone());
+        proven(&p);
+        assert_eq!(
+            (look(&p, 6), look(&p, 7)),
+            ("hidden".into(), "block".into())
+        );
+        assert_eq!(p.report.switches.changed_by_another_member, 2);
+
+        // A narrow capture of the page shows the switch off.
+        let narrow = Page {
+            viewport: (400, 800),
+            ..page(&off, rules)
+        };
+        let p = plan(&[page(&on, rules), narrow], switches);
+        proven(&p);
+        has(&p, 6, &["min-[600px]:hidden"]);
+        has(&p, 7, &["hidden", "min-[600px]:block"]);
+    }
+}

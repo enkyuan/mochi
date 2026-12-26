@@ -1876,6 +1876,23 @@ fn write(
     out
 }
 
+/// The original's page in every state its elements are resolved in: the controls an element is
+/// part of are in the state of its look, all others stay as the capture shows them.
+#[derive(Default)]
+pub struct Pages {
+    /// By the controls, and the switches of them that are on.
+    of: HashMap<(Vec<usize>, Vec<usize>), Overrides>,
+    captured: Overrides,
+}
+
+impl Pages {
+    /// The page for one of the [`SwitchPlan::looks`] of an element.
+    pub fn at(&self, plan: &SwitchPlan, node: usize, on: &[usize]) -> &Overrides {
+        let state = (plan.controls(node), on.to_vec());
+        self.of.get(&state).unwrap_or(&self.captured)
+    }
+}
+
 impl SwitchPlan {
     pub fn new(snap: &Snapshot, cascade: &Cascade, switches: Vec<Switch>) -> SwitchPlan {
         if switches.is_empty() {
@@ -2023,18 +2040,13 @@ impl SwitchPlan {
             .map(|(look, _)| look)
     }
 
-    /// Every combination of switches the elements of the page are resolved in.
-    pub fn combinations(&self) -> BTreeSet<Vec<usize>> {
-        let shown = self.shown();
-        self.gates
-            .keys()
-            .flat_map(|&n| {
-                self.looks(n)
-                    .into_iter()
-                    .map(|(_, on)| on)
-                    .chain([self.captured(n, &shown)])
-            })
-            .collect()
+    /// The controls an element is part of.
+    fn controls(&self, node: usize) -> Vec<usize> {
+        let of = |g: &NodeGate| self.switches[g.switch].control;
+        let mut out: Vec<usize> = self.gates(node).iter().map(of).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// The parts whose marker class is read, given the gates the elements use: the same part of
@@ -2055,19 +2067,62 @@ impl SwitchPlan {
             .collect()
     }
 
-    /// The original's DOM with exactly the switches of `on` on.
-    pub fn original(
+    /// The original's page with the switches of `on` on and the other `members` off. Everything
+    /// else stays as the capture, which shows the switches of `shown` on, has it.
+    fn page(
         &self,
         snap: &Snapshot,
-        on: &[usize],
+        shown: &[bool],
+        (members, on): (&[usize], &[usize]),
         place: impl Fn(usize) -> Option<usize>,
     ) -> Overrides {
-        let lists: Vec<(&[Edit], bool)> = (0..self.switches.len())
-            .filter(|s| !on.contains(s))
-            .map(|s| (self.edits[s].as_slice(), false))
-            .chain(on.iter().map(|&s| (self.edits[s].as_slice(), true)))
-            .collect();
+        let operated = |state: bool| {
+            let which = move |s: &&usize| shown[**s] != state && on.contains(s) == state;
+            let edits = move |&s: &usize| (self.edits[s].as_slice(), state);
+            members.iter().filter(which).map(edits)
+        };
+        let lists: Vec<(&[Edit], bool)> = operated(false).chain(operated(true)).collect();
         write(snap, &lists, place)
+    }
+
+    /// The pages the looks of the elements are resolved on.
+    pub fn pages(
+        &self,
+        snap: &Snapshot,
+        shown: &[bool],
+        place: impl Fn(usize) -> Option<usize>,
+    ) -> Pages {
+        let mut members: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (i, s) in self.switches.iter().enumerate() {
+            members.entry(s.control).or_default().push(i);
+        }
+        let mut out = Pages::default();
+        for &node in self.gates.keys() {
+            let controls = self.controls(node);
+            let around: Vec<usize> = (controls.iter())
+                .flat_map(|c| members[c].iter().copied())
+                .collect();
+            for (_, on) in self.looks(node) {
+                out.of
+                    .entry((controls.clone(), on))
+                    .or_insert_with_key(|(_, on)| self.page(snap, shown, (&around, on), &place));
+            }
+        }
+        out
+    }
+
+    /// Per set of switches that are on around an element in the capture: the page with only those
+    /// on.
+    pub fn alone(&self, snap: &Snapshot, shown: &[bool]) -> HashMap<Vec<usize>, Overrides> {
+        let all: Vec<usize> = (0..self.switches.len()).collect();
+        let around = self.gates.keys().map(|&n| self.captured(n, shown));
+        let sets: BTreeSet<Vec<usize>> = around.chain([Vec::new()]).collect();
+        sets.into_iter()
+            .map(|on| {
+                let page = self.page(snap, shown, (&all, &on), Some);
+                (on, page)
+            })
+            .collect()
     }
 
     /// The rebuilt page's DOM with exactly the switches of `on` on: the parts' own attributes.
