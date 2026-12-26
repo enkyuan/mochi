@@ -694,3 +694,45 @@ fn a_word_in_a_class_name_is_no_state_of_the_control() {
         lacks(&p, node, &["group-data-open"]);
     }
 }
+
+/// Bootstrap writes the open look of a trigger as "not collapsed". The class goes when a closed
+/// item opens, and comes when an open one closes, also where no other item shows it.
+#[test]
+fn a_collapsed_trigger_reads_its_open_look_from_a_negated_class() {
+    let nodes = |button, panel| -> Vec<El<'static>> {
+        vec![
+            (Some(1), "div", &[("class", "accordion-item")]),
+            (Some(2), "button", button),
+            (Some(2), "div", panel),
+        ]
+    };
+    let closed = nodes(
+        &[
+            ("class", "accordion-button collapsed"),
+            ("aria-expanded", "false"),
+        ],
+        &[("class", "accordion-collapse collapse")],
+    );
+    let open = nodes(
+        &[("class", "accordion-button"), ("aria-expanded", "true")],
+        &[("class", "accordion-collapse collapse show")],
+    );
+    let rules = &[
+        ".accordion-button { color: black }",
+        ".accordion-button:not(.collapsed) { color: blue }",
+        ".accordion-button::after { content: \"\" }",
+        ".accordion-button:not(.collapsed)::after { transform: rotate(-180deg) }",
+        ".collapse:not(.show) { display: none }",
+    ];
+    for (nodes, on) in [(&closed, false), (&open, true)] {
+        let p = plan(&[page(nodes, rules)], vec![item(0, on, 2, 3, 4)]);
+        proven(&p);
+        has(&p, 3, &["[color:black]", "data-panel-open:[color:blue]"]);
+        has(&p, 4, &["hidden", "data-open:[display:revert]"]);
+        let recipes = &p.files["src/styles/recipes.css"];
+        assert!(
+            recipes.contains("[data-panel-open]::after {\n  transform: rotate(-180deg)"),
+            "{recipes}"
+        );
+    }
+}

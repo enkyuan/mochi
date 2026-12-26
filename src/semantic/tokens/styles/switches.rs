@@ -245,6 +245,10 @@ const OFF: &[&str] = &[
     "off",
 ];
 
+/// Words for off that say a state on a panel only. Nobody can operate a trigger that is hidden:
+/// such a class is about the width of the screen. And `close` says what a button does.
+const PANEL_WORDS: &[&str] = &["hidden", "hide", "invisible", "close"];
+
 /// Utilities that hide the element that carries them.
 const HIDING_UTILITIES: &[&str] = &[
     "hidden",
@@ -820,9 +824,7 @@ impl<'a> Finder<'a> {
             return false;
         };
         let word = list[class.rank];
-        // Nobody can operate a trigger that is hidden: such a class is about the width of the
-        // screen. And `close` says what a button does.
-        if place != Place::Panel && matches!(word, "hidden" | "hide" | "invisible" | "close") {
+        if place != Place::Panel && PANEL_WORDS.contains(&word) {
             return false;
         }
         let mut classes = self.tokens(node).into_iter().filter(|c| *c != token);
@@ -1230,15 +1232,34 @@ impl<'a> Finder<'a> {
         }
     }
 
-    /// State tokens the stylesheets ask for on the parts of a switch: `.faq-item[data-open]`.
+    /// State tokens the stylesheets ask for on the parts of a switch, for the state the capture
+    /// does not show: `.faq-item[data-open]` of a closed item, `.faq-button:not(.collapsed)` of
+    /// an open one.
     fn css_edits(&self, switch: usize, asked: &[StateCompound], out: &mut Vec<Edit>) {
         let s = &self.switches[switch];
+        let edit = |node: usize, t: &Token| {
+            let there = Some(t.value.clone());
+            let (on, off) = if s.on { (None, there) } else { (there, None) };
+            Edit {
+                node,
+                slot: t.slot.clone(),
+                on,
+                off,
+            }
+        };
         // Everything that fits the elements of the control, whatever it does.
         let mut fitting: Vec<(usize, &StateCompound)> = Vec::new();
-        for (node, _) in self.candidates(switch) {
+        let candidates = self.candidates(switch);
+        for &(node, place) in &candidates {
+            if place == Place::Inner {
+                continue;
+            }
             let part = s.holders.iter().any(|h| h.node == node);
             let classes = self.tokens(node);
             for asks in asked {
+                if s.on && !says_off(s.kind, OFF[asks.rank], place) {
+                    continue;
+                }
                 let present = |t: &Token| match &t.slot {
                     Slot::Class(c) => classes.contains(&c.as_str()),
                     Slot::Attr(a) => self.snap.attr(node, a).is_some(),
@@ -1268,6 +1289,7 @@ impl<'a> Finder<'a> {
                     // Nothing but the state (`.tabs .active`): only a part can be meant.
                     modifies
                         || (part
+                            && !s.on
                             && asks.placed
                             && asks.tokens.iter().all(|t| {
                                 t.class
@@ -1285,26 +1307,19 @@ impl<'a> Finder<'a> {
         }
         // With all of them set at once, which ones make a rule start (or stop) matching inside
         // the control?
-        let mut on: Vec<Edit> = out.clone();
+        let mut all: Vec<Edit> = out.clone();
         for (node, asks) in &fitting {
-            for t in &asks.tokens {
-                on.push(Edit {
-                    node: *node,
-                    slot: t.slot.clone(),
-                    on: Some(t.value.clone()),
-                    off: None,
-                });
-            }
+            all.extend(asks.tokens.iter().map(|t| edit(*node, t)));
         }
-        let with = write(self.snap, &[(&on, true)], Some);
+        let with = write(self.snap, &[(&all, !s.on)], Some);
         let mut counted: HashMap<usize, Vec<(usize, &StateCompound)>> = HashMap::new();
         for (node, asks) in &fitting {
-            let without_it: Vec<Edit> = on
+            let without_it: Vec<Edit> = all
                 .iter()
                 .filter(|e| e.node != *node || !asks.tokens.iter().any(|t| t.slot == e.slot))
                 .cloned()
                 .collect();
-            let without = write(self.snap, &[(&without_it, true)], Some);
+            let without = write(self.snap, &[(&without_it, !s.on)], Some);
             let rule = relaxed(&self.cascade.rules[asks.rule].complex);
             let matches = |overrides: &Overrides, n: usize| {
                 complex_match(
@@ -1323,20 +1338,13 @@ impl<'a> Finder<'a> {
                 counted.entry(*node).or_default().push((asks.rank, asks));
             }
         }
-        for (node, _) in self.candidates(switch) {
+        for (node, _) in candidates {
             let Some(list) = counted.get(&node) else {
                 continue;
             };
             let best = list.iter().map(|(r, _)| *r).min().unwrap_or(0);
             for (_, asks) in list.iter().filter(|(r, _)| *r == best) {
-                for t in &asks.tokens {
-                    out.push(Edit {
-                        node,
-                        slot: t.slot.clone(),
-                        on: Some(t.value.clone()),
-                        off: None,
-                    });
-                }
+                out.extend(asks.tokens.iter().map(|t| edit(node, t)));
             }
         }
     }
@@ -1346,7 +1354,8 @@ impl<'a> Finder<'a> {
         for (i, s) in self.switches.iter().enumerate() {
             controls.entry(s.control).or_default().push(i);
         }
-        let mut asked: HashMap<bool, Vec<StateCompound>> = HashMap::new();
+        // By kind of control and state it was captured in.
+        let mut asked: HashMap<(bool, bool), Vec<StateCompound>> = HashMap::new();
         let mut out: Vec<Vec<Edit>> = vec![Vec::new(); self.switches.len()];
         for members in controls.values() {
             let mut from_members: HashMap<usize, Vec<Edit>> = HashMap::new();
@@ -1363,12 +1372,11 @@ impl<'a> Finder<'a> {
                 }
                 if scripted && !compared {
                     self.shown_edits(m, &mut edits);
-                    if !s.on {
-                        let asked = asked
-                            .entry(s.kind == SwitchKind::Open)
-                            .or_insert_with(|| state_compounds(self.cascade, word_list(s.kind)));
-                        self.css_edits(m, asked, &mut edits);
-                    }
+                    let list = if s.on { OFF } else { word_list(s.kind) };
+                    let asked = asked
+                        .entry((s.kind == SwitchKind::Open, s.on))
+                        .or_insert_with(|| state_compounds(self.cascade, list));
+                    self.css_edits(m, asked, &mut edits);
                 }
                 let mut seen = HashSet::new();
                 edits.retain(|e| seen.insert((e.node, e.slot.clone())));
@@ -1383,6 +1391,16 @@ fn word_list(kind: SwitchKind) -> &'static [&'static str] {
     match kind {
         SwitchKind::Open => OPEN,
         SwitchKind::Select => SELECTED,
+    }
+}
+
+/// Does a rule for this word describe the off state of such a control? `.button.inactive` is no
+/// closed trigger, and what hides a trigger is not its state (see [`PANEL_WORDS`]).
+fn says_off(kind: SwitchKind, word: &str, place: Place) -> bool {
+    match kind {
+        _ if PANEL_WORDS.contains(&word) => place == Place::Panel,
+        SwitchKind::Open => matches!(word, "closed" | "collapsed"),
+        SwitchKind::Select => !matches!(word, "closed" | "collapsed"),
     }
 }
 
