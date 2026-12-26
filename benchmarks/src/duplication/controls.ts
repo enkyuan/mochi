@@ -82,8 +82,8 @@ async function operate(page: OpenPage, control: Control): Promise<Record<Action,
         before = await page.atRest(500);
         // Reading a page while it goes to another one fails.
         const next = await words().catch(() => null);
-        if (!next || page.address() !== address) effect.left = page.address();
-        else {
+        effect.left = page.left(address) ?? (next ? null : page.address());
+        if (next && effect.left === null) {
             effect.appeared = newItems(texts, next);
             effect.gone = newItems(next, texts);
             effect.state = (await page.state(element)) !== state;

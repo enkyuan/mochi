@@ -416,4 +416,27 @@ describe("in a browser", async () => {
         expect(same.results.map((result) => result.same)).toEqual([true, true, true]);
         expect(broken.results.map((result) => result.same)).toEqual([false, true, true]);
     }, 60_000);
+
+    t("a control that leads to another site or opens a tab is stopped there, and compared", async () => {
+        if (!browser) throw new Error(reason);
+        const page = (login: string, pay: string) => `<!doctype html><title>Shop</title>
+<a role="button" href="${login}">Log in</a> <button onclick="window.open('${pay}')">Pay</button>
+<a role="button" href="https://docs.test/a?b=1" target="_blank" rel="noopener">Docs</a>`;
+        const shop = site("http://shop.test", page("https://app.test/login", "https://pay.test/"));
+        const [same, astray] = await Promise.all(
+            [page("https://app.test/login", "https://pay.test/"), page("/", "https://app.test/")].map((other) =>
+                compareControls(browser, shop, site("http://other.test", other), "/", viewport, 9, () => {}),
+            ),
+        );
+        expect(same.results.map(({ original, same }) => [original.left, same])).toEqual([
+            ["https://app.test/login", true],
+            ["https://pay.test/ in a new tab", true],
+            ["https://docs.test/a?b=1 in a new tab", true],
+        ]);
+        expect(astray.results.map(({ rebuilt, same }) => [rebuilt.left, same])).toEqual([
+            [null, false],
+            ["https://app.test/ in a new tab", false],
+            ["https://docs.test/a?b=1 in a new tab", true],
+        ]);
+    }, 60_000);
 });

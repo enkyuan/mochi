@@ -18,6 +18,8 @@ export interface Site {
     origin: string;
     /** Answers instead of the network, for the site itself and for other hosts. */
     answer?: (url: URL) => Answer | null;
+    /** Whether an address is one of the site, whose pages can write it out in full. */
+    own?: (url: URL) => boolean;
     /** The pages of a site that can answer from another address than the one asked for. */
     pages?: SitePage[];
     /** The texts of a page as the visit found them that the copy was made from, and where. */
@@ -40,6 +42,8 @@ const LOAD_MS = 45_000;
 
 const withoutSlash = (path: string) => path.replace(/(.)\/$/, "$1");
 const pathOf = (url: URL) => url.pathname + url.search;
+/** What names a page of a site, with or without a slash at the end. */
+const placeOf = (url: URL) => withoutSlash(url.pathname) + url.search;
 
 function stopDrawing(after: number) {
     const kinds = globalThis as unknown as Record<string, { prototype: any } | undefined>;
@@ -61,6 +65,8 @@ export class OpenPage {
     readonly errors: string[] = [];
     /** Files on their way. A picture that arrives late moves what is below it. */
     private readonly loading = new Set<unknown>();
+    /** Where an action would have led that was stopped: to another site, or to a new tab. */
+    private stopped: string | null = null;
     private constructor(
         readonly site: Site,
         readonly route: string,
@@ -69,23 +75,21 @@ export class OpenPage {
     ) {}
 
     static async open(browser: any, site: Site, route: string, viewport: Viewport) {
-        const context = await browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme: "light" });
+        const look = { viewport, deviceScaleFactor: 1, colorScheme: "light" };
+        const context = await browser.newContext({ ...look, serviceWorkers: "block" });
         const page = await context.newPage();
         const opened = new OpenPage(site, route, context, page);
         page.on("pageerror", (error: Error) => opened.errors.push(error.message.slice(0, 200)));
         page.on("request", (request: unknown) => opened.loading.add(request));
         for (const end of ["requestfinished", "requestfailed"])
             page.on(end, (request: unknown) => opened.loading.delete(request));
-        await page.route("**/*", (route: any) => {
-            const url = new URL(route.request().url());
-            const own = url.origin === site.origin;
-            const page = own && site.pages?.find(({ address }) => pathOf(address) === pathOf(url));
-            const asked = page ? new URL(pathOf(page.asked), url) : url;
-            const answer = site.answer?.(asked);
-            if (answer) return route.fulfill(answer);
-            const goes = own || ["data:", "blob:"].includes(url.protocol);
-            return goes ? route.continue(page ? { url: asked.href } : {}) : route.abort();
+        context.on("page", (tab: any) => {
+            opened.stopped ??= "a new tab";
+            tab.close().catch(() => {});
         });
+        await context.route("**/*", (route: any) => opened.answer(route));
+        // Not handed on, a socket connects to nothing.
+        await context.routeWebSocket("**/*", () => {});
         await page.addInitScript(stopDrawing, DRAWING_MS);
         await page.addInitScript(installProbe);
         await opened.load();
@@ -101,6 +105,28 @@ export class OpenPage {
             .catch((error: Error) => this.errors.push(error.message.split("\n")[0]));
         await this.page.evaluate(() => document.fonts.ready);
         await this.atRest(1000);
+        this.stopped = null;
+    }
+
+    /** The server of the site answers, or what was recorded. No other host is asked for anything. */
+    private answer(route: any) {
+        const request = route.request();
+        const url = new URL(request.url());
+        const own = url.origin === this.site.origin;
+        if (request.isNavigationRequest()) {
+            const frame = frameOf(request);
+            const newTab = frame?.page() !== this.page;
+            if (newTab || (!own && !frame.parentFrame())) {
+                this.stopped = this.place(url) + (newTab ? " in a new tab" : "");
+                return route.abort("aborted");
+            }
+        }
+        const page = own && this.site.pages?.find(({ address }) => pathOf(address) === pathOf(url));
+        const asked = page ? new URL(pathOf(page.asked), url) : url;
+        const answer = this.site.answer?.(asked);
+        if (answer) return route.fulfill(answer);
+        const goes = own || ["data:", "blob:"].includes(url.protocol);
+        return goes ? route.continue(page ? { url: asked.href } : {}) : route.abort();
     }
 
     /** What the viewport shows once nothing loads or moves any more, or after `patience`. */
@@ -133,10 +159,21 @@ export class OpenPage {
     state(element: any): Promise<string> {
         return element.evaluate((e: Element) => duplicationProbe.state(e)).catch(() => "");
     }
-    /** The address without the host, which the two sites do not share. */
+
+    /** Where an address leads: on the site itself without the host, which the two do not share. */
+    private place(url: URL): string {
+        if (url.origin !== this.site.origin && !this.site.own?.(url)) return url.origin + pathOf(url);
+        const page = this.site.pages?.find(({ asked }) => placeOf(asked) === placeOf(url));
+        return placeOf(page?.address ?? url);
+    }
     address(): string {
-        const url = new URL(this.page.url());
-        return withoutSlash(url.pathname) + url.search;
+        return this.place(new URL(this.page.url()));
+    }
+    /** Where an action led that began at `address`; `null` when the page is still there. */
+    left(address: string): string | null {
+        const stopped = this.stopped;
+        this.stopped = null;
+        return stopped ?? (this.address() === address ? null : this.address());
     }
 
     scrolled(): Promise<number> {
@@ -169,8 +206,19 @@ export class OpenPage {
         return this.atRest(0);
     }
 
-    close() {
-        return this.context.close();
+    async close() {
+        // A file can still be on its way.
+        await this.context.unrouteAll({ behavior: "ignoreErrors" });
+        await this.context.close();
+    }
+}
+
+/** The frame that asks. A new tab asks for its page before it has one. */
+function frameOf(request: any) {
+    try {
+        return request.frame();
+    } catch {
+        return null;
     }
 }
 
@@ -196,11 +244,13 @@ export function readCapture(folder: string) {
     // `shop.test` that answers from `www.shop.test` is one site.
     const host = (url: URL) => url.host.replace(/^www\./, "");
     const source = host(new URL(manifest.source));
+    const own = (url: URL) => host(url) === source;
     const pages = manifest.pages.map(({ url, final_url, source_evidence }) => {
         const address = new URL(final_url ?? url);
         return { route: withoutSlash(address.pathname), address, asked: new URL(url), visits: source_evidence };
     });
     return {
+        own,
         pages,
         /**
          * What the pages ask for by its full name: pictures on other hosts, files of the site
@@ -208,7 +258,7 @@ export function readCapture(folder: string) {
          * here would count against the copy.
          */
         answer(url: URL): Answer | null {
-            const stored = responses[host(url) === source ? pathOf(url) : url.origin + pathOf(url)];
+            const stored = responses[own(url) ? pathOf(url) : url.origin + pathOf(url)];
             if (!stored) return null;
             const body = readFileSync(join(folder, "site", stored.file));
             return { status: 200, contentType: stored.content_type, body };

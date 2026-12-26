@@ -51,6 +51,9 @@ original's most common colour, earns nothing.
 A text counts as shown when a visitor gets to it by scrolling down. What is transparent, cut off,
 in a closed `<details>` or waiting beside the page is not shown.
 
+While two pages are compared, no other host is asked for anything. A control that leads to another
+site or opens a tab is stopped there, and what counts is where it would have led.
+
 There is no overall score, and nothing to measure is a miss.
 
 ## Reading the report

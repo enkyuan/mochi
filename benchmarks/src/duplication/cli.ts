@@ -137,7 +137,7 @@ async function main() {
         const original: Site = folder
             ? { origin: folder, answer: (url) => (url.origin === folder ? null : recorded.answer(url)) }
             : { ...recorded, origin: await stages.serveFiles(capture) };
-        const rebuilt = { origin: await stages.serveProject(project!) };
+        const rebuilt: Site = { origin: await stages.serveProject(project!), own: recorded.own };
         const started = Date.now();
         const measured = await measure(original, rebuilt, project!, routes, pictures);
         console.log(`compare: ${((Date.now() - started) / 1000).toFixed(1)} s`);
