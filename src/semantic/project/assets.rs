@@ -91,7 +91,15 @@ impl Assets {
         if raw.is_empty() || is_remote_scheme(raw) {
             return None;
         }
-        let url = base.join(raw).ok()?;
+        let mut url = base.join(raw).ok()?;
+        // The answer for this size was not captured; the picture it is made from may be.
+        if self.responses.find(&url, &self.origin).is_none()
+            && mirror::same_site(&url, &self.origin)
+            && url.path() == "/_next/image"
+            && let Some((_, source)) = url.query_pairs().find(|(k, _)| k == "url")
+        {
+            url = self.origin.join(&source).ok()?;
+        }
         let skip = |reason: &str| {
             self.skipped.borrow_mut().push(AssetSkip {
                 url: url.to_string(),
@@ -104,16 +112,8 @@ impl Assets {
             return None;
         }
         let stored = self.responses.find(&url, &self.origin);
-        if stored.is_none() {
-            if !mirror::same_site(&url, &self.origin) {
-                return skip("served from another host, and the capture holds no copy");
-            }
-            // The answer for this size was not captured; the picture it is made from may be.
-            if url.path() == "/_next/image"
-                && let Some((_, source)) = url.query_pairs().find(|(k, _)| k == "url")
-            {
-                return self.resolve(&source, &self.origin, referrer);
-            }
+        if stored.is_none() && !mirror::same_site(&url, &self.origin) {
+            return skip("served from another host, and the capture holds no copy");
         }
         let mut bare = url.clone();
         bare.set_query(None);
@@ -362,6 +362,7 @@ mod tests {
         assert_eq!(served("/logo.svg?v=1"), "/logo.svg");
         assert!(served("/logo.svg?v=2").starts_with("/logo-"));
         assert_eq!(served("/_next/image?url=%2Fhero.png&w=640"), "/hero.png");
+        assert_eq!(served(&"/_next/image?url=".repeat(4000)), "");
         assert_eq!(
             served("https://cdn.test/u/7?s=64"),
             "/external/cdn.test/u/7-64w.png"
