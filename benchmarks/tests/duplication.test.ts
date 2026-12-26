@@ -14,7 +14,7 @@ import {
     sum,
     type Share,
 } from "../src/duplication/look";
-import { capturedTexts, OpenPage, recordedAnswers, type Site } from "../src/duplication/page";
+import { OpenPage, readCapture, type Site } from "../src/duplication/page";
 import { checks, report, statusOf, type Measured } from "../src/duplication/verdict";
 import { findChromium, launch, loadPlaywright } from "../src/parity/driver";
 
@@ -207,7 +207,7 @@ describe("verdict", () => {
 test("a capture answers for its own site and for other hosts, and for nothing else", () => {
     const stored = { sha256: "", content_type: "image/svg+xml" };
     const capture = write("capture", {
-        "manifest.json": JSON.stringify({ source: "https://shop.test/start" }),
+        "manifest.json": JSON.stringify({ source: "https://shop.test/start", pages: [] }),
         "site/.mochi-responses/index.json": JSON.stringify({
             schema_version: 1,
             responses: {
@@ -218,8 +218,10 @@ test("a capture answers for its own site and for other hosts, and for nothing el
         "site/icon.svg": "own",
         "site/external/a.svg": "other",
     });
-    const answer = recordedAnswers(capture)!;
+    const { answer } = readCapture(capture);
     expect(String(answer(new URL("https://shop.test/icon.svg?v=2"))?.body)).toBe("own");
+    // The pages name the host that they answer from.
+    expect(String(answer(new URL("https://www.shop.test/icon.svg?v=2"))?.body)).toBe("own");
     expect(String(answer(new URL("https://cdn.test/a.svg"))?.body)).toBe("other");
     expect(answer(new URL("https://shop.test/icon.svg"))).toBeNull();
     expect(answer(new URL("http://127.0.0.1:4000/icon.svg?v=2"))).toBeNull();
@@ -229,7 +231,10 @@ test("the texts of a captured page are those of the visit at that size", () => {
     const capture = write("visits", {
         "manifest.json": JSON.stringify({
             source: "https://shop.test/",
-            pages: [{ url: "https://shop.test/caps/", source_evidence: ["pages/0-375x812.json"] }],
+            pages: [
+                { url: "https://shop.test/caps/", source_evidence: ["pages/0-375x812.json"] },
+                { url: "https://shop.test/", final_url: "https://shop.test/en", source_evidence: ["pages/0-375x812.json"] },
+            ],
         }),
         "pages/0-375x812.json": JSON.stringify({
             nodes: [
@@ -245,14 +250,17 @@ test("the texts of a captured page are those of the visit at that size", () => {
             ],
         }),
     });
-    const texts = capturedTexts(capture)!;
-    expect(texts("/caps", { width: 375, height: 812 })).toEqual([
+    const { captured, pages } = readCapture(capture);
+    expect(captured("/caps", { width: 375, height: 812 })).toEqual([
         { text: "Red caps", x: 16, y: 120 },
         { text: "only", x: 48, y: 120 },
         { text: "$29/month", x: 16, y: 900 },
     ]);
-    expect(texts("/caps", { width: 768, height: 1024 })).toBeNull();
-    expect(texts("/", { width: 375, height: 812 })).toBeNull();
+    expect(captured("/caps", { width: 768, height: 1024 })).toBeNull();
+    // The copy names a page after the address that answered.
+    expect(captured("/en", { width: 375, height: 812 })).toHaveLength(3);
+    expect(captured("/", { width: 375, height: 812 })).toBeNull();
+    expect(pages.map(({ route, asked }) => [route, asked.pathname])).toEqual([["/caps", "/caps/"], ["/en", "/"]]);
 });
 
 test("the command explains itself when it does not know what to compare", () => {
@@ -321,6 +329,16 @@ describe("in a browser", async () => {
         const shown = (await page.texts(true)).map(({ text }) => text);
         await page.close();
         expect(shown).toEqual(["$29/month", "Small print", "Far down"]);
+    }, 30_000);
+
+    t("a page that redirects is opened under the address that answered", async () => {
+        if (!browser) throw new Error(reason);
+        const asked = { route: "/en", address: new URL("https://www.shop.test/en"), asked: new URL("https://shop.test/") };
+        const stored = { ...site("http://stored.test", "<!doctype html><p>Hello</p>"), pages: [asked] };
+        const page = await OpenPage.open(browser, stored, "/en", viewport);
+        const shown = [page.address(), (await page.texts()).map(({ text }) => text)];
+        await page.close();
+        expect(shown).toEqual(["/en", ["Hello"]]);
     }, 30_000);
 
     t("a perfect copy matches from top to bottom, and a moved box is seen", async () => {

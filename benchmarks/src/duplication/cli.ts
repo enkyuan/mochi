@@ -18,7 +18,7 @@ import { launch, loadPlaywright } from "../parity/driver";
 import { compareControls } from "./controls";
 import { measureLegibility } from "./legibility";
 import { comparePage } from "./look";
-import { capturedTexts, recordedAnswers, type Keep, type Site, type Viewport } from "./page";
+import { readCapture, type Keep, type Site, type Viewport } from "./page";
 import { projectReport, Stages } from "./stages";
 import { checks, report, statusOf, type KnownGaps, type Measured } from "./verdict";
 
@@ -133,14 +133,10 @@ async function main() {
         }
         const { capture: from, routes } = projectReport(project!);
         capture ??= from;
-        const recorded = recordedAnswers(capture);
+        const recorded = readCapture(capture);
         const original: Site = folder
-            ? { origin: folder, answer: (url) => (url.origin === folder ? null : (recorded?.(url) ?? null)) }
-            : {
-                  origin: await stages.serveFiles(capture),
-                  answer: recorded,
-                  captured: capturedTexts(capture),
-              };
+            ? { origin: folder, answer: (url) => (url.origin === folder ? null : recorded.answer(url)) }
+            : { ...recorded, origin: await stages.serveFiles(capture) };
         const rebuilt = { origin: await stages.serveProject(project!) };
         const started = Date.now();
         const measured = await measure(original, rebuilt, project!, routes, pictures);

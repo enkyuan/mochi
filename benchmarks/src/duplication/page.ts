@@ -18,8 +18,17 @@ export interface Site {
     origin: string;
     /** Answers instead of the network, for the site itself and for other hosts. */
     answer?: (url: URL) => Answer | null;
+    /** The pages of a site that can answer from another address than the one asked for. */
+    pages?: SitePage[];
     /** The texts of a page as the visit found them that the copy was made from, and where. */
     captured?: (route: string, viewport: Viewport) => ShownText[] | null;
+}
+export interface SitePage {
+    /** What the copy calls it, after the address that answered. */
+    route: string;
+    address: URL;
+    /** The address that led there. A capture stores the page under this one. */
+    asked: URL;
 }
 
 /** Saves a picture for whoever reads the report. */
@@ -28,6 +37,9 @@ export type Keep = (name: string, picture: PNG) => void;
 /** A scene drawn by a software renderer starves its page, so it stops after this on both sites. */
 const DRAWING_MS = 3000;
 const LOAD_MS = 45_000;
+
+const withoutSlash = (path: string) => path.replace(/(.)\/$/, "$1");
+const pathOf = (url: URL) => url.pathname + url.search;
 
 function stopDrawing(after: number) {
     const kinds = globalThis as unknown as Record<string, { prototype: any } | undefined>;
@@ -66,10 +78,13 @@ export class OpenPage {
             page.on(end, (request: unknown) => opened.loading.delete(request));
         await page.route("**/*", (route: any) => {
             const url = new URL(route.request().url());
-            const answer = site.answer?.(url);
+            const own = url.origin === site.origin;
+            const page = own && site.pages?.find(({ address }) => pathOf(address) === pathOf(url));
+            const asked = page ? new URL(pathOf(page.asked), url) : url;
+            const answer = site.answer?.(asked);
             if (answer) return route.fulfill(answer);
-            const own = url.origin === site.origin || ["data:", "blob:"].includes(url.protocol);
-            return own ? route.continue() : route.abort();
+            const goes = own || ["data:", "blob:"].includes(url.protocol);
+            return goes ? route.continue(page ? { url: asked.href } : {}) : route.abort();
         });
         await page.addInitScript(stopDrawing, DRAWING_MS);
         await page.addInitScript(installProbe);
@@ -79,8 +94,10 @@ export class OpenPage {
 
     /** Load the page (again) and let it come to rest. */
     async load() {
+        const known = this.site.pages?.find(({ route }) => route === this.route);
+        const path = known ? pathOf(known.address) : this.route;
         await this.page
-            .goto(this.site.origin + this.route, { waitUntil: "load", timeout: LOAD_MS })
+            .goto(this.site.origin + path, { waitUntil: "load", timeout: LOAD_MS })
             .catch((error: Error) => this.errors.push(error.message.split("\n")[0]));
         await this.page.evaluate(() => document.fonts.ready);
         await this.atRest(1000);
@@ -119,7 +136,7 @@ export class OpenPage {
     /** The address without the host, which the two sites do not share. */
     address(): string {
         const url = new URL(this.page.url());
-        return url.pathname.replace(/(.)\/$/, "$1") + url.search;
+        return withoutSlash(url.pathname) + url.search;
     }
 
     scrolled(): Promise<number> {
@@ -157,27 +174,10 @@ export class OpenPage {
     }
 }
 
-/**
- * What a capture holds of the addresses its pages ask by their full name: pictures on other hosts,
- * files of the captured site itself. The comparison must not ask those hosts, and a picture that
- * is missing only here would count against the copy.
- */
-export function recordedAnswers(capture: string): Site["answer"] {
-    const site = join(capture, "site");
-    const index = join(site, ".mochi-responses/index.json");
-    if (!existsSync(index)) return undefined;
-    const read = (path: string) => JSON.parse(readFileSync(path, "utf8"));
-    const responses: Record<string, { file: string; content_type: string }> = read(index).responses;
-    const captured = new URL(read(join(capture, "manifest.json")).source).origin;
-    return (url) => {
-        const path = url.pathname + url.search;
-        const stored = responses[url.origin === captured ? path : url.origin + path];
-        if (!stored) return null;
-        const body = readFileSync(join(site, stored.file));
-        return { status: 200, contentType: stored.content_type, body };
-    };
+interface Manifest {
+    source: string;
+    pages: { url: string; final_url?: string; source_evidence?: string[] }[];
 }
-
 interface CapturedNode {
     kind: string;
     parent: number;
@@ -185,29 +185,55 @@ interface CapturedNode {
     bounds?: { x: number; y: number } | null;
 }
 
-/**
- * What the texts of a page were when it was captured. The files of a capture are downloaded after
- * the visits, and a site can shuffle its cards or try another headline on every request.
- */
-export function capturedTexts(capture: string): Site["captured"] {
-    const read = (path: string) => JSON.parse(readFileSync(join(capture, path), "utf8"));
-    const pathOf = (url: string) => new URL(url).pathname.replace(/(.)\/$/, "$1");
-    const pages: { url: string; source_evidence?: string[] }[] = read("manifest.json").pages;
-    return (route, { width, height }) => {
-        const page = pages.find(({ url }) => pathOf(url) === route.replace(/(.)\/$/, "$1"));
-        const visit = page?.source_evidence?.find((file) => file.endsWith(`-${width}x${height}.json`));
-        if (!visit) return null;
-        const texts = new Map<number, ShownText>();
-        const nodes: CapturedNode[] = read(visit).nodes;
-        nodes.forEach(({ kind, parent, value, bounds }, i) => {
-            const holder = texts.get(parent);
-            // An element between two texts keeps them apart, as in the probe.
-            if (holder) holder.text += kind === "text" ? value : " ";
-            const [x, y] = [bounds?.x ?? 0, bounds?.y ?? 0].map(Math.round);
-            if (kind !== "text") texts.set(i, { text: "", x, y });
-        });
-        return [...texts.values()]
-            .map((shown) => ({ ...shown, text: shown.text.replace(/\s+/g, " ").trim() }))
-            .filter(({ text }) => text);
+/** What a capture knows of the site that it was made from. */
+export function readCapture(folder: string) {
+    const read = (path: string) => JSON.parse(readFileSync(join(folder, path), "utf8"));
+    const manifest: Manifest = read("manifest.json");
+    const index = "site/.mochi-responses/index.json";
+    const responses: Record<string, { file: string; content_type: string }> = existsSync(join(folder, index))
+        ? read(index).responses
+        : {};
+    // `shop.test` that answers from `www.shop.test` is one site.
+    const host = (url: URL) => url.host.replace(/^www\./, "");
+    const source = host(new URL(manifest.source));
+    const pages = manifest.pages.map(({ url, final_url, source_evidence }) => {
+        const address = new URL(final_url ?? url);
+        return { route: withoutSlash(address.pathname), address, asked: new URL(url), visits: source_evidence };
+    });
+    return {
+        pages,
+        /**
+         * What the pages ask for by its full name: pictures on other hosts, files of the site
+         * itself. The comparison must not ask those hosts, and a picture that is missing only
+         * here would count against the copy.
+         */
+        answer(url: URL): Answer | null {
+            const stored = responses[host(url) === source ? pathOf(url) : url.origin + pathOf(url)];
+            if (!stored) return null;
+            const body = readFileSync(join(folder, "site", stored.file));
+            return { status: 200, contentType: stored.content_type, body };
+        },
+        /**
+         * What the texts of a page were when it was captured. The files of a capture are
+         * downloaded after the visits, and a site can shuffle its cards or try another headline
+         * on every request.
+         */
+        captured(route: string, { width, height }: Viewport): ShownText[] | null {
+            const page = pages.find((page) => page.route === route);
+            const visit = page?.visits?.find((file) => file.endsWith(`-${width}x${height}.json`));
+            if (!visit) return null;
+            const texts = new Map<number, ShownText>();
+            const nodes: CapturedNode[] = read(visit).nodes;
+            nodes.forEach(({ kind, parent, value, bounds }, i) => {
+                const holder = texts.get(parent);
+                // An element between two texts keeps them apart, as in the probe.
+                if (holder) holder.text += kind === "text" ? value : " ";
+                const [x, y] = [bounds?.x ?? 0, bounds?.y ?? 0].map(Math.round);
+                if (kind !== "text") texts.set(i, { text: "", x, y });
+            });
+            return [...texts.values()]
+                .map((shown) => ({ ...shown, text: shown.text.replace(/\s+/g, " ").trim() }))
+                .filter(({ text }) => text);
+        },
     };
 }
