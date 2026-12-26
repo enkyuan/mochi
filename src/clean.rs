@@ -39,8 +39,9 @@ pub struct Meta {
     pub kind: Kind,
     pub size: u64,
     pub modified: Option<SystemTime>,
-    /// `st_ctime`: set by the kernel at every change to the entry; programs cannot choose it.
-    pub changed: Option<SystemTime>,
+    /// `st_ctime` in seconds and nanoseconds: set by the kernel at every change to the entry;
+    /// programs cannot choose it.
+    pub changed: (i64, u32),
     /// Number of hard links.
     pub links: u64,
 }
@@ -52,15 +53,15 @@ impl Meta {
     ///
     /// Only for the candidates themselves. The directories above them, up to the workspace
     /// root, change each time `clean` removes something from them; compare their [`FileId`].
-    fn is_still(&self, planned: &Meta) -> bool {
-        // Removing one hard link of a file changes the `st_ctime` of the others, and `clean`
-        // may just have done that.
-        let unlinked = planned.kind == Kind::File && self.links < planned.links;
+    ///
+    /// `unlinked` lists the files of which `clean` has removed a hard link: that gives the
+    /// links that are left a new `st_ctime`.
+    fn is_still(&self, planned: &Meta, unlinked: &BTreeSet<FileId>) -> bool {
         self.id == planned.id
             && self.kind == planned.kind
             && self.size == planned.size
             && self.modified == planned.modified
-            && (self.changed == planned.changed || unlinked)
+            && (self.changed == planned.changed || unlinked.contains(&self.id))
     }
 }
 
@@ -264,7 +265,7 @@ mod sys {
             kind,
             size,
             modified: time(st.st_mtime, mtime_nsec),
-            changed: time(st.st_ctime, ctime_nsec),
+            changed: (st.st_ctime, ctime_nsec),
             links,
         }
     }
@@ -593,7 +594,14 @@ fn survey_into(dir: &Dir, path: &Path, scope: Scope, dev: u64, depth: usize, tre
 
 /// Delete the contents of `dir` (not `dir` itself), through descriptors only.
 /// Refuses at the first evidence directory, symlink swap or mount point.
-fn remove_contents(dir: &Dir, path: &Path, scope: Scope, dev: u64, depth: usize) -> Result<()> {
+fn remove_contents(
+    dir: &Dir,
+    path: &Path,
+    scope: Scope,
+    dev: u64,
+    depth: usize,
+    unlinked: &mut BTreeSet<FileId>,
+) -> Result<()> {
     ensure!(
         depth < MAX_DEPTH,
         "{}: nested deeper than {MAX_DEPTH}",
@@ -637,12 +645,15 @@ fn remove_contents(dir: &Dir, path: &Path, scope: Scope, dev: u64, depth: usize)
                 "evidence appeared at {}",
                 child_path.display()
             );
-            remove_contents(&child, &child_path, scope, dev, depth + 1)?;
+            remove_contents(&child, &child_path, scope, dev, depth + 1, unlinked)?;
             dir.rmdir(&name)
                 .with_context(|| format!("removing {}", child_path.display()))?;
         } else {
             dir.unlink(&name)
                 .with_context(|| format!("removing {}", child_path.display()))?;
+            if meta.links > 1 {
+                unlinked.insert(meta.id);
+            }
         }
     }
     Ok(())
@@ -1477,9 +1488,10 @@ pub fn print_table(plan: &Plan, out: &mut dyn Write) -> Result<()> {
 }
 
 /// Refuse `found` unless it is still, unchanged, the entry that was planned for `c`.
-fn ensure_planned(c: &Candidate, found: &Meta) -> Result<()> {
+fn ensure_planned(c: &Candidate, found: &Meta, unlinked: &BTreeSet<FileId>) -> Result<()> {
     ensure!(
-        c.planned.is_some_and(|planned| found.is_still(&planned)),
+        c.planned
+            .is_some_and(|planned| found.is_still(&planned, unlinked)),
         "{} is not the entry that was planned (it was replaced or changed since)",
         c.path.display()
     );
@@ -1495,7 +1507,7 @@ fn ensure_planned(c: &Candidate, found: &Meta) -> Result<()> {
 /// the directory that was planned, unchanged ([`Meta::is_still`]), on the workspace's
 /// filesystem, and contain no evidence; its contents are removed with `unlinkat`
 /// relative to descriptors, and the result is checked before it counts as removed.
-fn remove_verified(plan: &Plan, c: &Candidate) -> Result<()> {
+fn remove_verified(plan: &Plan, c: &Candidate, unlinked: &mut BTreeSet<FileId>) -> Result<()> {
     let project = c.project.as_deref();
     let rel: Vec<String> = match project {
         Some(p) => c
@@ -1593,7 +1605,7 @@ fn remove_verified(plan: &Plan, c: &Candidate) -> Result<()> {
     }
     let parent = parent.context("candidate has no parent")?;
     let last = below_root.last().context("candidate has no name")?;
-    ensure_planned(c, &current.meta()?)?;
+    ensure_planned(c, &current.meta()?, unlinked)?;
     let scope = match c.class {
         Class::Build if rel.first().is_none_or(|r| r != "node_modules") => Scope::Build,
         Class::Cargo => Scope::Cargo,
@@ -1621,7 +1633,7 @@ fn remove_verified(plan: &Plan, c: &Candidate) -> Result<()> {
         "unreadable entries: {}",
         tree.unreadable.join("; ")
     );
-    remove_contents(&current, &c.path, scope, dev, 0)?;
+    remove_contents(&current, &c.path, scope, dev, 0, unlinked)?;
     parent
         .rmdir(last)
         .with_context(|| format!("removing {}", c.path.display()))?;
@@ -1663,7 +1675,7 @@ fn descend(dir: &Dir, name: &OsStr, dev: u64, shown: &Path) -> Result<Dir> {
 /// Re-verify a `--runs` candidate through held descriptors, then remove it. Only a
 /// direct child of an exact [`RUN_DIRS`] location qualifies: not hidden, not an evidence
 /// name, not pinned, no evidence inside, never a symlink.
-fn remove_run_entry(plan: &Plan, c: &Candidate) -> Result<()> {
+fn remove_run_entry(plan: &Plan, c: &Candidate, unlinked: &mut BTreeSet<FileId>) -> Result<()> {
     let below: Vec<OsString> = c
         .path
         .strip_prefix(&plan.root)
@@ -1708,19 +1720,24 @@ fn remove_run_entry(plan: &Plan, c: &Candidate) -> Result<()> {
         c.path.display()
     );
     let meta = parent.child_meta(last)?;
-    ensure_planned(c, &meta)?;
+    ensure_planned(c, &meta, unlinked)?;
     ensure!(
         meta.id.0 == dev,
         "{} is on another filesystem",
         c.path.display()
     );
     match meta.kind {
-        Kind::File => parent
-            .unlink(last)
-            .with_context(|| format!("removing {}", c.path.display()))?,
+        Kind::File => {
+            parent
+                .unlink(last)
+                .with_context(|| format!("removing {}", c.path.display()))?;
+            if meta.links > 1 {
+                unlinked.insert(meta.id);
+            }
+        }
         Kind::Dir => {
             let dir = descend(&parent, last, dev, &c.path)?;
-            ensure_planned(c, &dir.meta()?)?;
+            ensure_planned(c, &dir.meta()?, unlinked)?;
             ensure!(
                 dir.child_meta(OsStr::new(RUN_PIN)).is_err(),
                 "{} is pinned by a {RUN_PIN} file",
@@ -1737,7 +1754,7 @@ fn remove_run_entry(plan: &Plan, c: &Candidate) -> Result<()> {
                 "unreadable entries: {}",
                 tree.unreadable.join("; ")
             );
-            remove_contents(&dir, &c.path, Scope::Build, dev, 0)?;
+            remove_contents(&dir, &c.path, Scope::Build, dev, 0, unlinked)?;
             parent
                 .rmdir(last)
                 .with_context(|| format!("removing {}", c.path.display()))?;
@@ -1771,7 +1788,7 @@ mod toctou_tests {
         fs::write(cand.join("bundle.js"), "build").unwrap();
         let dir = Dir::open(&cand).unwrap();
         let dev = dir.meta().unwrap().id.0;
-        let res = remove_contents(&dir, &cand, Scope::Build, dev, 0);
+        let res = remove_contents(&dir, &cand, Scope::Build, dev, 0, &mut BTreeSet::new());
         let survived = cand.join("site/index.html").exists();
         fs::remove_dir_all(&tmp).ok();
         assert!(
@@ -1784,6 +1801,7 @@ mod toctou_tests {
 
 pub fn apply(plan: &Plan, out: &mut dyn Write) -> Result<Report> {
     let mut report = Report::default();
+    let mut unlinked = BTreeSet::new();
     for c in plan
         .candidates
         .iter()
@@ -1792,9 +1810,9 @@ pub fn apply(plan: &Plan, out: &mut dyn Write) -> Result<Report> {
         writeln!(out, "removing {} ({})", show_path(&c.path), human(c.bytes))?;
         out.flush()?;
         let removed = if c.class == Class::Runs {
-            remove_run_entry(plan, c)
+            remove_run_entry(plan, c, &mut unlinked)
         } else {
-            remove_verified(plan, c)
+            remove_verified(plan, c, &mut unlinked)
         };
         match removed {
             Ok(()) => {

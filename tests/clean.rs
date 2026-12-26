@@ -1773,6 +1773,11 @@ fn removing_one_candidate_does_not_get_another_refused() {
     let runs = r.join("generated/parity-runs");
     write(runs.join("old/out.log"), "log");
     fs::hard_link(runs.join("old/out.log"), runs.join("old.log")).unwrap();
+    let logs = r.join("runs/logs");
+    write(logs.join("a.log"), "log");
+    fs::hard_link(logs.join("a.log"), logs.join("b.log")).unwrap();
+    set_age(&logs.join("a.log"), 900);
+    write(logs.join("new.log"), "x");
     write(runs.join("older/f"), "x");
     write(runs.join("new/f"), "x");
     set_age_all(&runs.join("old"), 800);
@@ -1790,12 +1795,12 @@ fn removing_one_candidate_does_not_get_another_refused() {
     next_tick();
     let report = clean::apply(&plan, &mut Vec::new()).unwrap();
     assert!(report.failed.is_empty(), "{report:?}");
-    // Six build outputs, the cargo target, `old/`, `old.log` and `older/`.
-    assert_eq!(report.removed.len(), 10, "{report:?}");
+    // Six build outputs, the cargo target, `old/`, `old.log`, `older/`, `a.log` and `b.log`.
+    assert_eq!(report.removed.len(), 12, "{report:?}");
     assert!(runs.join("new/f").exists());
 }
 
-// Value: protects=a candidate written to between planning and removal stays and is reported, because the table no longer describes it; fails_when=a log started again in place (same inode, same length), or a run or build directory that got a new file, is deleted with the new content; why_new=only the inode was compared, which such a change does not touch; seam=library plan then apply; no_claim=changes further down inside a candidate directory
+// Value: protects=a candidate written to between planning and removal stays and is reported, because the table no longer describes it; fails_when=a log started again in place (same inode, same length), also when another process removed its other hard link, or a run or build directory that got a new file, is deleted with the new content; why_new=only the inode was compared, which such a change does not touch; seam=library plan then apply; no_claim=changes further down inside a candidate directory
 #[cfg(unix)]
 #[test]
 fn candidates_changed_after_planning_are_left_in_place() {
@@ -1806,9 +1811,13 @@ fn candidates_changed_after_planning_are_left_in_place() {
     write(r.join("generated/parity-runs/old/a"), "run");
     write(r.join("generated/parity-runs/new/a"), "run");
     write(r.join("runs/logs/old.log"), "old");
+    let linked = r.join("runs/logs/linked.log");
+    write(&linked, "old");
+    fs::hard_link(&linked, r.join("other-link")).unwrap();
     write(r.join("runs/logs/new.log"), "new");
     set_age_all(&r.join("generated/parity-runs/old"), 900);
     set_age(&r.join("runs/logs/old.log"), 900);
+    set_age(&linked, 900);
     let plan = clean::plan(
         r,
         &Options {
@@ -1822,10 +1831,16 @@ fn candidates_changed_after_planning_are_left_in_place() {
     write(r.join("site/.output/b"), "new build");
     write(r.join("generated/parity-runs/old/b"), "new run");
     write(r.join("runs/logs/old.log"), "NEW");
+    // Only `clean` removing a link explains a new st_ctime. Here everything else is as planned.
+    let modified = fs::metadata(&linked).unwrap().modified().unwrap();
+    fs::remove_file(r.join("other-link")).unwrap();
+    write(&linked, "NEW");
+    let file = fs::File::options().write(true).open(&linked).unwrap();
+    file.set_modified(modified).unwrap();
     let before = snapshot(r);
     let report = clean::apply(&plan, &mut Vec::new()).unwrap();
     assert!(report.removed.is_empty(), "{report:?}");
-    assert_eq!(report.failed.len(), 3, "{report:?}");
+    assert_eq!(report.failed.len(), 4, "{report:?}");
     assert_eq!(before, snapshot(r));
 }
 

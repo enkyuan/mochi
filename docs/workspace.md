@@ -194,10 +194,12 @@ Keeping what you need:
   number of a deleted entry to the next one created. A candidate that was replaced or written to
   after planning stays in place and its row fails; run the command again to list it as it is now.
   Changes that `clean` makes itself do not count: the directories above a candidate get new times
-  with every removal, so they are not compared by time, and a file whose other hard link was
-  removed may have a new `st_ctime`. Not detected are a change further down inside a candidate
-  directory, and a replacement made in the same clock tick (a few milliseconds) as the last change
-  to the original.
+  with every removal, so they are not compared by time, and a file may have a new `st_ctime` after
+  `clean` removed another hard link of it. Not detected are a change further down inside a candidate
+  directory, a replacement made in the same clock tick (a few milliseconds) as the last change to
+  the original, and a file that takes the place of a planned log between the last check and the
+  removal (two consecutive system calls; no single one does both). A directory that takes the
+  place of a planned one at that moment is removed only if it is empty.
 - Evidence is never scanned or removed. Evidence directories are those named (ASCII
   case-insensitively) `provenance`, `source-packs`, `semantic-conversion`, `reconstruction`,
   `previous-projects`, `.git`, `handoff`, `references`, `qualification`, `evidence`, or starting
