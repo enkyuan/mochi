@@ -4,17 +4,22 @@ use crate::{
     mirror::same_site,
     semantic::{ir::ascii_ws, project::head},
 };
-use cssparser::{ParseError, Parser, Token};
+use cssparser::{Delimiter, ParseError, Parser, Token};
 use std::{collections::BTreeSet, path::Path};
 use url::{Position, Url};
 
 /// `css` with the address in every `url(..)` replaced by what `f` answers; `None` keeps it. Found
 /// with the CSS tokenizer (nested blocks, at-rules and functions included), never by matching
 /// text. The answer goes between the quotes as it is, so it must not contain any.
-pub fn map_css(css: &str, mut f: impl FnMut(&str) -> Option<String>) -> String {
+pub fn map_css(css: &str, f: impl FnMut(&str) -> Option<String>) -> String {
+    map(css, true, f)
+}
+
+fn map(css: &str, imports: bool, mut f: impl FnMut(&str) -> Option<String>) -> String {
     fn walk(
         parser: &mut Parser<'_>,
         css: &str,
+        imports: bool,
         f: &mut dyn FnMut(&str) -> Option<String>,
         out: &mut Vec<(usize, usize, String)>,
     ) {
@@ -54,7 +59,18 @@ pub fn map_css(css: &str, mut f: impl FnMut(&str) -> Option<String>) -> String {
                 | Token::SquareBracketBlock
                 | Token::CurlyBracketBlock => {
                     let _ = parser.parse_nested_block(|p| {
-                        walk(p, css, f, out);
+                        walk(p, css, imports, f, out);
+                        Ok::<(), ParseError<()>>(())
+                    });
+                }
+                Token::AtKeyword(name)
+                    if !imports
+                        && ["import", "namespace"]
+                            .iter()
+                            .any(|n| name.eq_ignore_ascii_case(n)) =>
+                {
+                    let _ = parser.parse_until_after(Delimiter::Semicolon, |p| {
+                        while p.next().is_ok() {}
                         Ok::<(), ParseError<()>>(())
                     });
                 }
@@ -72,7 +88,7 @@ pub fn map_css(css: &str, mut f: impl FnMut(&str) -> Option<String>) -> String {
         return css.to_owned();
     }
     let mut found = Vec::new();
-    walk(&mut Parser::new(css), css, &mut f, &mut found);
+    walk(&mut Parser::new(css), css, imports, &mut f, &mut found);
     let mut last = 0;
     for (start, end, new) in found {
         out.push_str(&css[last..start]);
@@ -83,10 +99,11 @@ pub fn map_css(css: &str, mut f: impl FnMut(&str) -> Option<String>) -> String {
     out
 }
 
-/// Every `url(..)` target in a stylesheet, as written.
+/// Every picture, font or other file that a stylesheet names with `url(..)`, as written. Not the
+/// stylesheets it imports, nor the names of namespaces.
 pub fn css_urls(css: &str) -> Vec<String> {
     let mut out = Vec::new();
-    map_css(css, |url| {
+    map(css, false, |url| {
         out.push(url.to_owned());
         None
     });
@@ -235,6 +252,8 @@ mod tests {
     use super::*;
 
     const CSS: &str = r#"
+            @import url("https://fonts.test/css2?family=A;B") screen;
+            @namespace svg url(http://www.w3.org/2000/svg);
             /* url(commented.png) */
             @font-face { font-family: A; src: url("/fonts/a.woff2") format("woff2"), url(/fonts/a.woff); }
             .x { background: image-set(url(a.png) 1x, url('b.png') 2x); content: "url(not-this.png)"; }
