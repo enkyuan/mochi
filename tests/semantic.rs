@@ -2731,6 +2731,28 @@ fn a_label_still_names_its_switch_and_a_picture_in_one_is_no_knob() {
 }
 
 #[test]
+fn a_control_named_by_the_page_keeps_its_name() {
+    let html = r#"<section><h2 id="docs">Docs</h2><div class="guides"><div role="tablist" aria-labelledby="docs"><button role="tab" id="t1" aria-selected="true" aria-controls="p1">Guide</button><button role="tab" id="t2" aria-selected="false" aria-controls="p2">API</button></div>
+        <div role="tabpanel" id="p1" aria-labelledby="t1">x</div><div role="tabpanel" id="p2" aria-labelledby="t2" hidden>y</div></div></section>"#;
+    let (_, src) = with_states(html, &[]);
+    assert!(
+        src.contains("<TabsList className=\"tw-div\" aria-labelledby=\"docs\">"),
+        "{src}"
+    );
+    // Base UI names a panel after its tab.
+    assert_eq!(src.matches("aria-labelledby").count(), 1, "{src}");
+    // Two that differ only in who names them are two components.
+    let toggle = |id: &str| {
+        format!(
+            r#"<div><h3 id="{id}">{id}</h3><button aria-pressed="false" aria-labelledby="{id}">+</button></div>"#
+        )
+    };
+    let (e, _) = emit_html(&format!("{}{}", toggle("News"), toggle("Blog")));
+    let names: Vec<_> = e.components.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["NewsToggle", "BlogToggle"], "{:?}", e.skipped);
+}
+
+#[test]
 fn a_panel_kept_for_the_search_of_the_browser_stays_that_way() {
     let html = r#"<div class="faq"><div><button aria-expanded="false" aria-controls="a">One</button><div id="a" hidden="until-found">x</div></div><div><button aria-expanded="true" aria-controls="b">Two</button><div id="b">y</div></div></div>"#;
     let (_, src) = with_states(html, &[("a", "block"), ("b", "block")]);

@@ -97,6 +97,11 @@ impl<'a> Cx<'a> {
         !self.names.values().any(|taken| kebab(taken) == file)
     }
 
+    fn is_part(&self, node: NodeId) -> bool {
+        let mut parts = self.a.recognition.matches.iter().flat_map(|m| &m.parts);
+        parts.any(|p| p.node == node)
+    }
+
     /// The class strings hold the looks of every state (see [`StyleBridge::translates_states`]).
     fn states(&self) -> bool {
         self.opts.style.translates_states()
@@ -196,7 +201,6 @@ const OWNED: &[&str] = &[
     "aria-modal",
     "aria-orientation",
     "aria-haspopup",
-    "aria-labelledby",
     "aria-selected",
     "aria-expanded",
     "aria-pressed",
@@ -271,6 +275,11 @@ fn part_with(
     // Parts refer to each other by ids of Base UI's own. A name from elsewhere on the page stays.
     if kind != Kind::Frame && !n.attr("id").is_some_and(|id| cx.targets.contains(id)) {
         skip.push("id");
+    }
+    let label = n.id_refs("aria-labelledby");
+    let of_page = |id: &&str| cx.doc.by_id.get(*id).is_some_and(|l| !cx.is_part(*l));
+    if !label.iter().all(of_page) {
+        skip.push("aria-labelledby");
     }
     if kind == Kind::Control {
         skip.extend(["href", "target", "rel"]);
