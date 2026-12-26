@@ -17,8 +17,10 @@ export interface Legibility {
     longest: { file: string; lines: number };
 }
 
-/** Two pieces of markup are the same when this share of their words, links and components is. */
+/** Two pieces of markup are the same when this share of what they say, or of their structure, is. */
 const ALIKE = 0.8;
+/** Under another name a component has to say this many things to be known by them. */
+const ENOUGH = 3;
 const LANDMARKS = ["header", "footer", "nav"];
 const TELLING = ["href", "src", "alt", "aria-label", "title", "d"];
 
@@ -87,34 +89,62 @@ function contentOf(root: ts.Node) {
     return said;
 }
 
+/** How a component is built: every element with those around it and its props, and what it fills in. */
+function structureOf(root: ts.Node) {
+    const built = new Set<string>();
+    const visit = (node: ts.Node, around: string) => {
+        let inside = around;
+        if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+            const element = ts.isJsxElement(node) ? node.openingElement : node;
+            const props = element.attributes.properties.map((prop) => prop.name?.getText() ?? "…");
+            inside = `${around}<${tagOf(element)}`;
+            built.add(`${inside} ${props.sort().join(" ")}`);
+        }
+        if (ts.isJsxExpression(node) && !ts.isJsxAttribute(node.parent)) built.add(around + node.getText());
+        node.forEachChild((child) => visit(child, inside));
+    };
+    visit(root, "");
+    return built;
+}
+
 interface Piece {
     name: string;
     file: string;
     content: Set<string>;
+    /** Of a component. It is all there is when the words come through props. */
+    structure?: Set<string>;
 }
 
 /** What a reader expects to find once: a component, or a landmark written out in a page. */
 function piecesOf(source: ts.SourceFile, component: boolean): Piece[] {
     const file = source.fileName;
-    if (component) return [{ name: file.split("/").at(-1)!, file, content: contentOf(source) }];
+    if (component) {
+        const name = file.split("/").at(-1)!;
+        return [{ name, file, content: contentOf(source), structure: structureOf(source) }];
+    }
     return [...nodesIn(source)].flatMap((node) => {
         const tag = ts.isJsxElement(node) ? tagOf(node.openingElement) : "";
         return LANDMARKS.includes(tag) ? [{ name: `<${tag}>`, file, content: contentOf(node) }] : [];
     });
 }
 
-function sameContent(a: Set<string>, b: Set<string>) {
-    const shared = [...a].filter((word) => b.has(word)).length;
+function alike(a = new Set<string>(), b = new Set<string>()) {
+    const shared = [...a].filter((part) => b.has(part)).length;
     return a.size > 0 && shared / Math.max(a.size, b.size) >= ALIKE;
 }
 
-/** Pieces of the same name and content, by the files that hold them. */
+/** Would a person have written the two once? */
+function same(a: Piece, b: Piece) {
+    if (a.name === b.name) return alike(a.content, b.content) || alike(a.structure, b.structure);
+    const words = [...a.content].filter((said) => !said.startsWith("<"));
+    return !!a.structure && !!b.structure && words.length >= ENOUGH && alike(a.content, b.content);
+}
+
+/** Pieces that are the same, by the files that hold them. */
 function repeatedIn(pieces: Piece[]) {
     const groups: Piece[][] = [];
     for (const piece of pieces) {
-        const group = groups.find(
-            ([first]) => first.name === piece.name && sameContent(first.content, piece.content),
-        );
+        const group = groups.find(([first]) => same(first, piece));
         if (group) group.push(piece);
         else groups.push([piece]);
     }

@@ -138,6 +138,30 @@ describe("legibility", () => {
         expect(measured.repeated).toEqual([{ name: "<header>", files: ["pages/home.tsx", "pages/pricing.tsx"] }]);
         expect(measured.longest.lines).toBe(8);
     });
+    test("a component written again is found without words of its own, and under another name", () => {
+        const card = (look: string, more = "") =>
+            `export const Card = ({ title, href }) => <a className="${look}" href={href}><h3>{title}</h3>${more}</a>\n`;
+        const offer = (tag: string) =>
+            `export const Offer = () => <${tag}><h2>Start now</h2><p>Free for a month</p><a href="/join" /></${tag}>\n`;
+        const kit = `export const Kit = ({ title }) => <Card><Title>{title}</Title><Badge /><Button /></Card>\n`;
+        const { repeated } = measureLegibility(
+            write("again", {
+                "src/components/home/card.tsx": card("p-4"),
+                "src/components/pricing/card.tsx": card("p-6"),
+                "src/components/about/card.tsx": card("p-6", "<img src={src} /><p>{text}</p>"),
+                "src/components/home/offer.tsx": offer("section"),
+                "src/components/pricing/banner.tsx": offer("aside"),
+                // Neither says anything, so only their names could tell them apart.
+                "src/components/home/plan.tsx": kit,
+                "src/components/home/member.tsx": kit,
+            }),
+        );
+        const files = repeated.map((group) => group.files.sort());
+        expect(files.sort()).toEqual([
+            ["components/home/card.tsx", "components/pricing/card.tsx"],
+            ["components/home/offer.tsx", "components/pricing/banner.tsx"],
+        ]);
+    });
     test("a variant with a value in brackets does not make its utility arbitrary", () => {
         expect(utilityOf("min-[768px]:group-data-open/menu:p-6")).toBe("p-6");
         expect(utilityOf("hover:[background:url(a:b)]")).toBe("[background:url(a:b)]");

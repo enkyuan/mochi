@@ -56,6 +56,11 @@ in a closed `<details>` or waiting beside the page is not shown.
 While two pages are compared, no other host is asked for anything. A control that leads to another
 site or opens a tab is stopped there, and what counts is where it would have led.
 
+Written again means that a header, footer or navigation says at least 80% the same, in words, links
+and components, as one in another file. A component of the same file name can also be built the
+same way and only say something else, which one component with props would do. Under another name
+it has to say the same.
+
 Links are read, not followed: at every place of a page, by their name and the address they lead to.
 
 There is no overall score, and nothing to measure is a miss.
