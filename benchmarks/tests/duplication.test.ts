@@ -204,7 +204,7 @@ describe("verdict", () => {
     const view = (pixels: number, itself = 100, y = 0) => ({
         y,
         pixels: share(pixels),
-        itself: share(itself),
+        itself: { pixels: share(itself), textInPlace: share(100) },
         textShown: share(100),
         textInPlace: share(97),
         captured: null as Share | null,
@@ -246,12 +246,23 @@ describe("verdict", () => {
         expect(status("pixels", bad)).toBe("missed");
         expect(find("pixels", bad).detail).toBe("/ at 768 px, 700 px down");
     });
-    test("a place that differs on every visit is not judged, and is reported", () => {
+    test("a scene that moves by itself counts for what a second visit to the original reaches", () => {
         const [look] = measured().looks;
-        const moving = measured({ looks: [{ ...look, views: [view(95), view(20, 30, 800)] }] });
-        expect(status("pixels", moving)).toBe("met");
-        expect(find("pixels", moving).detail).toContain("1 of 2 places not judged");
-        expect(report("Copy", moving)).toContain("95 · 20 (not judged)");
+        const at = (pixels: number, itself: number) =>
+            measured({ looks: [{ ...look, views: [view(95), view(pixels, itself, 800)] }] });
+        const [there, missing, noise] = [at(28, 30), at(12, 80), at(1, 24)];
+        const where = "/ at 375 px, 800 px down";
+        expect(find("pixels", there)).toMatchObject({ value: 93.3, detail: where });
+        expect(find("pixels", missing)).toMatchObject({ value: 15, detail: where });
+        expect(report("Copy", missing)).toContain("95 · 15");
+        // Too little comes back to tell a good copy from a bad one.
+        const left = { value: 95, detail: "/ at 375 px, 0 px down; 1 of 2 places not judged" };
+        expect(find("pixels", noise)).toMatchObject(left);
+        expect(report("Copy", noise)).toContain("95 · 1 (not judged)");
+        // Its words are another matter.
+        expect(find("text", noise)).toMatchObject({ value: 97, detail: "/ at 375 px, 0 px down" });
+        const words = { ...view(100), textInPlace: share(48), itself: { pixels: share(100), textInPlace: share(50) } };
+        expect(find("text", measured({ looks: [{ ...look, views: [words] }] })).value).toBe(96);
     });
     test("a place that the site showed differently when it was captured is not judged", () => {
         const [look] = measured().looks;
@@ -532,12 +543,12 @@ describe("in a browser", async () => {
         // The box and the buttons, then empty page, then the last words.
         expect(same.views.map((view) => percent(view.pixels))).toEqual([100, null, 100]);
         expect(same.views.map((view) => percent(view.textInPlace))).toEqual([100, null, 100]);
-        expect(same.views.map((view) => percent(view.itself))).toEqual([100, null, 100]);
+        expect(same.views.map((view) => percent(view.itself.pixels))).toEqual([100, null, 100]);
         // Of the words of the page, 7 of 24 characters; that is what the empty place goes by.
         expect(same.views.map((view) => percent(view.captured!))).toEqual([0, 29.1, 100]);
         expect(kept).toContain("at-0-rebuilt");
         const [top] = moved.views;
-        expect(percent(top.itself)).toBe(100);
+        expect([percent(top.itself.pixels), percent(top.itself.textInPlace)]).toEqual([100, 100]);
         expect(percent(top.pixels)!).toBeLessThan(80);
         expect([percent(top.textShown), percent(top.textInPlace)]).toEqual([100, 0]);
     });

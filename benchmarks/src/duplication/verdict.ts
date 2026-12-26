@@ -47,20 +47,32 @@ export interface KnownGaps {
 }
 export type Status = "met" | "known" | "missed";
 
-/** Can a copy match here at all? What differs on every visit is no measure. */
-const judged = (view: View) =>
-    [view.itself, view.captured].every((share) => !share || (percent(share) ?? 100) >= TARGET.pixels);
+/** Where less of the original comes back on a second visit, in percent, nothing tells a good copy. */
+const RECOGNISABLE = 25;
 
-/** The view with the smallest share, over every page and width. */
-function worst(pages: PageLook[], share: (view: View) => Share) {
-    const views = pages.flatMap((page) => page.views.map((view) => ({ page, view })));
-    const measured = views.flatMap(({ page, view }) => {
-        const value = judged(view) ? percent(share(view)) : null;
-        return value === null ? [] : [{ value, where: `${page.route} at ${page.width} px, ${view.y} px down` }];
-    });
+/**
+ * What a place counts for: what the copy reaches there, of what a second visit to the original
+ * does. A scene that moves by itself never matches in full, but one that is missing matches less.
+ */
+function worth(view: View, what: keyof View["itself"]) {
+    const [value, again] = [percent(view[what]), percent(view.itself[what]) ?? 100];
+    // The copy was made from what the visit saw, which the files of the capture may not show.
+    const asCaptured = view.captured && percent(view.captured);
+    const judged = again >= RECOGNISABLE && (asCaptured ?? 100) >= TARGET.pixels;
+    if (value === null || !judged) return { value, judged };
+    return { value: Math.min(100, Math.floor((1000 * value) / again) / 10), judged };
+}
+
+/** The place that counts for least, over every page and width. */
+function worst(pages: PageLook[], what: keyof View["itself"]) {
+    const places = pages.flatMap(({ route, width, views }) =>
+        views.map((view) => ({ ...worth(view, what), where: `${route} at ${width} px, ${view.y} px down` })),
+    );
+    const judged = places.filter((place) => place.judged);
+    const measured = judged.flatMap(({ value, where }) => (value === null ? [] : [{ value, where }]));
     const { value, where } = measured.sort((a, b) => a.value - b.value)[0] ?? { value: null, where: "no page" };
-    const left = views.filter(({ view }) => !judged(view)).length;
-    return { value, detail: left ? `${where}; ${left} of ${views.length} places not judged` : where };
+    const left = places.length - judged.length;
+    return { value, detail: left ? `${where}; ${left} of ${places.length} places not judged` : where };
 }
 
 export function checks({ captured, missing, looks, controls, tried, source }: Measured): Check[] {
@@ -85,14 +97,14 @@ export function checks({ captured, missing, looks, controls, tried, source }: Me
             id: "pixels",
             what: "Matching pixels in the worst place",
             target: TARGET.pixels,
-            ...worst(looks, (view) => view.pixels),
+            ...worst(looks, "pixels"),
         },
         {
             ...least,
             id: "text",
             what: "Text where it belongs in the worst place",
             target: TARGET.text,
-            ...worst(looks, (view) => view.textInPlace),
+            ...worst(looks, "textInPlace"),
         },
         {
             ...least,
@@ -217,9 +229,10 @@ export function report(title: string, measured: Measured, gaps?: KnownGaps): str
         "",
         "## Pages",
         "",
-        "Matching pixels leave out empty background. The last two columns are the original against a",
-        "second visit to itself, and against the texts of the visit that the copy was made from.",
-        "What does not match there is not judged.",
+        "Matching pixels leave out empty background. *Itself* is the original against a second visit to",
+        "it: each place counts for what the copy reaches there, of what that visit does. *As captured*",
+        "is the original against the texts of the visit that the copy was made from: a place that does",
+        "not match them is not judged.",
         "",
         table(
             [
@@ -228,7 +241,10 @@ export function report(title: string, measured: Measured, gaps?: KnownGaps): str
             ],
             measured.looks.map(({ route, width, views, heights }) => {
                 const over = (share: (view: View) => Share) => shown(percent(sum(views.map(share))));
-                const place = (view: View) => `${percent(view.pixels) ?? "–"}${judged(view) ? "" : " (not judged)"}`;
+                const place = (view: View) => {
+                    const { value, judged } = worth(view, "pixels");
+                    return `${value ?? "–"}${judged ? "" : " (not judged)"}`;
+                };
                 return [
                     route,
                     width,
@@ -237,7 +253,7 @@ export function report(title: string, measured: Measured, gaps?: KnownGaps): str
                     over((view) => view.textInPlace),
                     over((view) => view.textShown),
                     `${heights.rebuilt} for ${heights.original}`,
-                    over((view) => view.itself),
+                    over((view) => view.itself.pixels),
                     views.some((view) => view.captured) ? over((view) => view.captured ?? { same: 0, of: 0 }) : "–",
                 ];
             }),

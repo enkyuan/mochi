@@ -157,7 +157,7 @@ export interface View {
     textShown: Share;
     textInPlace: Share;
     /** The original against a second visit to itself: what a perfect copy would get. */
-    itself: Share;
+    itself: Record<"pixels" | "textInPlace", Share>;
     /** The texts of the original here against the visit that the copy was made from, where there was one. */
     captured: Share | null;
 }
@@ -193,7 +193,7 @@ export async function comparePage(
     const links: Link[][] = [[], []];
     const lookAt = async (y: number) => {
         const [a, b, again] = await Promise.all(pages.map((page) => page.scrolledTo(y)));
-        const [seenA, seenB] = await Promise.all([pages[0].texts(), pages[1].texts()]);
+        const [seenA, seenB, seenAgain] = await Promise.all(pages.map((page) => page.texts()));
         const { shown, inPlace } = matchingTexts(seenA, seenB);
         // A place without words of its own is judged by the words of the whole page.
         const here = texts.filter((text) => text.y >= y && text.y < y + viewport.height);
@@ -202,7 +202,7 @@ export async function comparePage(
             pixels: matchingPixels(a, b),
             textShown: shown,
             textInPlace: inPlace,
-            itself: matchingPixels(a, again),
+            itself: { pixels: matchingPixels(a, again), textInPlace: matchingTexts(seenA, seenAgain).inPlace },
             captured: captured ? matchingTexts(here.length ? here : texts, captured.texts).inPlace : null,
         });
         for (const [i, known] of links.entries())
