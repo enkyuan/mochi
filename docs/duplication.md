@@ -82,7 +82,7 @@ site or opens a tab is stopped there, and what counts is where it would have led
 ## Reading the report
 
 **Itself** compares the original with a second visit to itself. A video or an animation differs on
-every visit; such a place says nothing about the copy and is not judged.
+every visit, so that even a perfect copy would miss the target; such a place is not judged.
 
 **As captured** compares the texts of the original, and where they stand, with those of the visit
 that the copy was made from. A site that shuffles its cards on every request, or tries two
@@ -104,6 +104,9 @@ change makes it better, record the new value.
 
 ## What it does not see
 
+- What is wrong in a place that is not judged. A scene that moves by itself can be missing there
+  altogether. The report still gives the value of each such place; look at its pictures.
+- Words that only the copy shows. They count for the pixels, not for the text.
 - Effects while scrolling, the keyboard, forms, and a second click on the same control.
 - Controls and links inside a menu that has to open. Only what shows at first is tried.
 - A hover or a click that changes only the control itself, such as its colour, or less than 1% of the
