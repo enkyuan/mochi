@@ -43,35 +43,41 @@ The browser is the one that `playwright-core` installs, or the one that `MOCHI_C
 | Legible: once | 0 | Headers, footers, navigations and components that are written again in another file |
 | Legible: length | 300 lines | The longest `.tsx` file |
 
-The two checks of the look take the worst place: every page is looked at in up to eight places,
-from top to bottom, at every size, and each place has to reach the target. An average would let
-a long easy page hide a broken section. Where one of the two pages turns out to go on below that,
-as a page that loads more while it is scrolled does, its bottom is one more place. Both stand at
-exactly the same height, and what a page does not have is empty. Empty background, in the
-original's most common colour, earns nothing.
+There is no overall score. Nothing to measure is a miss, except that a page can have no controls or
+no links.
 
-A text counts as shown when a visitor gets to it by scrolling down. What is transparent, cut off,
+**Look.** Every page is looked at in up to eight places, from top to bottom, at every size. Both
+checks take the worst place: an average would let a long easy page hide a broken section. When one
+of the two pages goes on below the last place, as a page that loads more while it is scrolled does,
+its bottom is one more place. Both stand at exactly the same height, and below its end a page is
+empty. Background in the original's most common colour on both sides earns nothing.
+
+**Text** counts as shown when a visitor gets to it by scrolling down. What is transparent, cut off,
 in a closed `<details>` or waiting beside the page is not shown.
 
-Every control is hovered and then clicked, on pages that are opened for it alone. An action changes
-a page when words appear or go, when the control reports another state (expanded, selected, pressed
-or checked), when it leads to another address, or when at least 1% of the viewport outside the
-control's own box looks different. The copy does the same when 80% of those words are the same and
-every state has the same value as on the original. Where no words change, 80% of the pixels that
-the action changed on either side have to look the same after it. What is not the same is tried
-once more; the first try stands when the original does nothing in the second.
+**Controls.** Each one is hovered and then clicked, on pages that are opened for it alone. An action
+changes a page when
+
+- words appear or go,
+- the control reports another state: expanded, selected, pressed or checked,
+- it leads to another address, or
+- at least 1% of the viewport looks different, outside the control's own box.
+
+The copy does the same when it leads to the same address, 80% of the texts that appear or go are the
+same, and every state that changed has the same value. Where no words change, 80% of the pixels that
+the action changed on either side have to look the same after it. What is not the same is tried once
+more. The first try stands when the original does nothing in the second.
+
+**Links** are read at every place of a page, by their name and by where they lead: a path of the
+site, or the full address of another one. They are not followed.
+
+**Written again** means that a header, footer or navigation says 80% the same as one in another file,
+in words, links and components. A component is also written again when one of the same file name is
+built the same way and only says something else: one component with props would do. Under another
+name it has to say the same.
 
 While two pages are compared, no other host is asked for anything. A control that leads to another
 site or opens a tab is stopped there, and what counts is where it would have led.
-
-Written again means that a header, footer or navigation says at least 80% the same, in words, links
-and components, as one in another file. A component of the same file name can also be built the
-same way and only say something else, which one component with props would do. Under another name
-it has to say the same.
-
-Links are read, not followed: at every place of a page, by their name and the address they lead to.
-
-There is no overall score, and nothing to measure is a miss.
 
 ## Reading the report
 
@@ -98,13 +104,15 @@ change makes it better, record the new value.
 
 ## What it does not see
 
-- Effects while scrolling, the keyboard, forms, and a second click on the same control. Only
-  controls that are visible at first are tried, not those inside a menu that has to open.
-- A hover or a click without words, state or address that changes less than 1% of the viewport, or
-  only the control itself, such as its colour. On a page that never comes to rest, such as one with
-  a video, no change of the look alone.
-- What starts later than half a second after a hover or a click.
-- What a link leads to, and links inside a menu that has to open.
+- Effects while scrolling, the keyboard, forms, and a second click on the same control.
+- Controls and links inside a menu that has to open. Only what shows at first is tried.
+- A hover or a click that changes only the control itself, such as its colour, or less than 1% of the
+  viewport, and neither words, state nor address.
+- The look after an action on a page that never comes to rest, such as one with a video. Words,
+  states and addresses count there too.
+- What starts later than half a second after a hover or a click, and what a control does on the copy
+  when it does nothing on the original.
+- What the page that a link leads to looks like, unless that page was cloned as well.
 - WebGL scenes after their first three seconds. A software renderer needs the whole processor for
   them, on both sides.
 - What the capture misses, and pages that were not cloned. The original is the capture, not the
