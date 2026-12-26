@@ -88,6 +88,37 @@ fn mochi_clean(cwd: &Path, home: &Path, args: &[&std::ffi::OsStr]) -> std::proce
         .output()
         .unwrap()
 }
+/// Replace the entry at `path` with what `make` creates, keeping the modification time and, where
+/// the filesystem reuses inode numbers (ext4 does, tmpfs and APFS do not), the inode number.
+#[cfg(unix)]
+fn replace_reusing_inode(path: &Path, make: impl Fn(&Path)) {
+    use std::os::unix::fs::MetadataExt;
+    let old = fs::symlink_metadata(path).unwrap();
+    // Made first: created after the removal, it could take the number itself.
+    let aside = tempfile::tempdir_in(path.parent().unwrap()).unwrap();
+    if old.is_dir() {
+        fs::remove_dir_all(path).unwrap();
+    } else {
+        fs::remove_file(path).unwrap();
+    }
+    make(path);
+    // Usually the first attempt already has the number, unless another test took it for now.
+    // Failed attempts are kept until the end, so that each new one gets a different number.
+    for n in 0..200 {
+        if fs::symlink_metadata(path).unwrap().ino() == old.ino() {
+            break;
+        }
+        fs::rename(path, aside.path().join(n.to_string())).unwrap();
+        make(path);
+    }
+    let file = fs::File::open(path).unwrap();
+    file.set_modified(old.modified().unwrap()).unwrap();
+}
+/// File times advance in ticks of up to 10 ms: wait until a change gets a new one.
+#[cfg(unix)]
+fn next_tick() {
+    std::thread::sleep(Duration::from_millis(20));
+}
 fn workspace() -> tempfile::TempDir {
     tempfile::Builder::new().prefix("ws").tempdir().unwrap()
 }
@@ -1442,19 +1473,24 @@ fn keep_runs_keeps_the_newest_groups_and_removes_older_ones() {
     assert!(again.removed.is_empty() && again.failed.is_empty());
 }
 
-// Value: protects=runs/logs files are pruned by age while evidence-named entries and hidden files in it are not; fails_when=`verification-*.log`, `handoff` or `.DS_Store` below runs/logs is removed; why_new=retention added for the layout; seam=library apply; no_claim=nothing
+// Value: protects=runs/logs files are pruned by age, also one with the longest possible name and one that an interrupted clean left under a hidden name, while evidence-named entries and other hidden files in it are not; fails_when=`verification-*.log`, `handoff` or `.DS_Store` below runs/logs is removed, or a log stays there for good because of its name; why_new=retention added for the layout; seam=library apply; no_claim=nothing
 #[test]
 fn runs_logs_prunes_files_but_not_evidence_named_entries() {
     let ws = workspace();
     let r = ws.path();
     let logs = r.join("runs/logs");
     write(logs.join("old.log"), "old");
+    write(logs.join(".mochi-clean-7-older.log"), "older");
+    let long = format!("{}.log", "l".repeat(251));
+    write(logs.join(&long), "old");
     write(logs.join("new.log"), "new");
     write(logs.join("verification-old.log"), "evidence by name");
     write(logs.join("handoff/note.md"), "evidence by name");
     write(logs.join(".DS_Store"), "hidden");
     for (n, age) in [
         ("old.log", 500),
+        (".mochi-clean-7-older.log", 600),
+        (&long, 500),
         ("new.log", 10),
         ("verification-old.log", 900),
     ] {
@@ -1470,16 +1506,14 @@ fn runs_logs_prunes_files_but_not_evidence_named_entries() {
         },
     )
     .unwrap();
-    assert_eq!(report.removed.len(), 1, "{report:?}");
-    assert!(!logs.join("old.log").exists());
-    for kept in [
-        "new.log",
-        "verification-old.log",
-        "handoff/note.md",
-        ".DS_Store",
-    ] {
-        assert!(logs.join(kept).exists(), "{kept}");
-    }
+    assert_eq!(report.removed.len(), 3, "{report:?}");
+    let left: BTreeSet<_> = fs::read_dir(&logs)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    let kept = ["new.log", "verification-old.log", "handoff", ".DS_Store"];
+    assert_eq!(left, kept.map(String::from).into());
+    assert!(logs.join("handoff/note.md").exists());
 }
 
 // Value: protects=a KEEP file pins a run group and does not use up one of the N places, and --keep protects a run directory; fails_when=a pinned or --keep'd run is removed, or a pin pushes a newer unpinned run out of the kept set; why_new=committed reports cite runs by name, so pruning needs a durable pin; seam=library apply; no_claim=nothing
@@ -1654,6 +1688,189 @@ fn run_entry_replaced_after_planning_is_not_followed() {
     assert_eq!(report.failed.len(), 2, "{report:?}");
     assert!(out.join("precious.txt").exists());
     assert!(runs.join("old.log/inner").exists());
+}
+
+// Value: protects=whatever takes the place of a planned entry is not removed, in every class and for files as well as directories, even when the filesystem gave it the same inode number and it has the same kind, size and modification time; fails_when=a planned entry is recognised by device and inode alone (ext4 gives a file created right after a deletion the old number), or without its st_ctime; why_new=an unplanned directory was deleted in 6 of 60 runs of run_entry_replaced_after_planning_is_not_followed; seam=library plan then apply, with a really reused inode where the filesystem does that and the planned number rewritten where not; no_claim=a replacement in the same clock tick as the last change to the original
+#[cfg(unix)]
+#[test]
+fn a_replacement_with_the_same_inode_is_not_removed() {
+    use std::os::unix::fs::MetadataExt;
+    let ws = workspace();
+    let r = ws.path().canonicalize().unwrap();
+    project(&r.join("site"));
+    let file = |path: &Path, text: &str| write(path, text);
+    let dir = |path: &Path, text: &str| write(path.join("f"), text);
+    let target = |path: &Path, text: &str| {
+        write(path.join("CACHEDIR.TAG"), CARGO_TAG);
+        write(path.join("f"), text);
+    };
+    type Make<'a> = &'a dyn Fn(&Path, &str);
+    let entries: [(&str, Class, Make); 5] = [
+        ("site/.output", Class::Build, &dir),
+        ("site/node_modules", Class::Deps, &dir),
+        ("target", Class::Cargo, &target),
+        ("generated/parity-runs/old", Class::Runs, &dir),
+        ("runs/logs/old.log", Class::Runs, &file),
+    ];
+    for (rel, _, make) in entries {
+        make(&r.join(rel), "planned");
+        set_age_all(&r.join(rel), 900);
+    }
+    write(r.join("generated/parity-runs/new/f"), "kept");
+    write(r.join("runs/logs/new.log"), "kept");
+    let mut plan = clean::plan(
+        &r,
+        &Options {
+            deps: true,
+            cargo: true,
+            runs: true,
+            keep_runs: Some(1),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    next_tick();
+    for (rel, class, make) in entries {
+        let path = r.join(rel);
+        let old = fs::symlink_metadata(&path).unwrap();
+        replace_reusing_inode(&path, |p| make(p, "created"));
+        let new = fs::symlink_metadata(&path).unwrap();
+        let looks = |m: &fs::Metadata| (m.file_type(), m.len(), m.modified().unwrap());
+        assert_eq!(looks(&old), looks(&new), "{rel}");
+        let c = plan.candidates.iter_mut().find(|c| c.path == path).unwrap();
+        assert_eq!((c.class, &c.status), (class, &Status::Remove), "{rel}");
+        // Where the number was not reused: plan as if it had been.
+        c.planned.as_mut().unwrap().id.1 = new.ino();
+    }
+    let check = |plan: &clean::Plan| {
+        let report = clean::apply(plan, &mut Vec::new()).unwrap();
+        assert!(report.removed.is_empty(), "{report:?}");
+        assert_eq!(report.failed.len(), entries.len(), "{report:?}");
+        for (path, why) in &report.failed {
+            assert!(why.contains("not the entry that was planned"), "{why}");
+            let content = if path.is_dir() {
+                path.join("f")
+            } else {
+                path.clone()
+            };
+            assert_eq!(fs::read_to_string(content).unwrap(), "created");
+        }
+    };
+    check(&plan);
+    // Without a record of what was planned nothing is removed either.
+    for c in &mut plan.candidates {
+        c.planned = None;
+    }
+    check(&plan);
+}
+
+// Value: protects=what clean does itself never makes it refuse the next candidate: every removal changes the times of the directories above it (the workspace root, the project, node_modules, parity-runs), and removing one hard link of a file changes the st_ctime of the other; fails_when=the workspace root or a parent directory is compared by its times, or a log whose other link was just removed counts as changed; why_new=candidates are now compared by their times too; seam=library plan then apply; no_claim=changes made by other processes
+#[cfg(unix)]
+#[test]
+fn removing_one_candidate_does_not_get_another_refused() {
+    let ws = workspace();
+    let r = ws.path();
+    // The workspace root is itself a project and holds a cargo target.
+    built(r);
+    write(r.join("target/CACHEDIR.TAG"), CARGO_TAG);
+    let runs = r.join("generated/parity-runs");
+    write(runs.join("old/out.log"), "log");
+    fs::hard_link(runs.join("old/out.log"), runs.join("old.log")).unwrap();
+    let logs = r.join("runs/logs");
+    write(logs.join("a.log"), "log");
+    fs::hard_link(logs.join("a.log"), logs.join("b.log")).unwrap();
+    set_age(&logs.join("a.log"), 900);
+    write(logs.join("new.log"), "x");
+    write(runs.join("older/f"), "x");
+    write(runs.join("new/f"), "x");
+    set_age_all(&runs.join("old"), 800);
+    set_age_all(&runs.join("older"), 900);
+    let plan = clean::plan(
+        r,
+        &Options {
+            cargo: true,
+            runs: true,
+            keep_runs: Some(1),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    next_tick();
+    let report = clean::apply(&plan, &mut Vec::new()).unwrap();
+    assert!(report.failed.is_empty(), "{report:?}");
+    // Six build outputs, the cargo target, `old/`, `old.log`, `older/`, `a.log` and `b.log`.
+    assert_eq!(report.removed.len(), 12, "{report:?}");
+    assert!(runs.join("new/f").exists());
+}
+
+// Value: protects=a candidate written to between planning and removal stays and is reported, because the table no longer describes it; fails_when=a log started again in place (same inode, same length), also when another process removed its other hard link, or a run or build directory that got a new file, is deleted with the new content; why_new=only the inode was compared, which such a change does not touch; seam=library plan then apply; no_claim=changes further down inside a candidate directory
+#[cfg(unix)]
+#[test]
+fn candidates_changed_after_planning_are_left_in_place() {
+    let ws = workspace();
+    let r = ws.path();
+    project(&r.join("site"));
+    write(r.join("site/.output/a"), "build");
+    write(r.join("generated/parity-runs/old/a"), "run");
+    write(r.join("generated/parity-runs/new/a"), "run");
+    write(r.join("runs/logs/old.log"), "old");
+    let linked = r.join("runs/logs/linked.log");
+    write(&linked, "old");
+    fs::hard_link(&linked, r.join("other-link")).unwrap();
+    write(r.join("runs/logs/new.log"), "new");
+    set_age_all(&r.join("generated/parity-runs/old"), 900);
+    set_age(&r.join("runs/logs/old.log"), 900);
+    set_age(&linked, 900);
+    let plan = clean::plan(
+        r,
+        &Options {
+            runs: true,
+            keep_runs: Some(1),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    next_tick();
+    write(r.join("site/.output/b"), "new build");
+    write(r.join("generated/parity-runs/old/b"), "new run");
+    write(r.join("runs/logs/old.log"), "NEW");
+    // Only `clean` removing a link explains a new st_ctime. Here everything else is as planned.
+    let modified = fs::metadata(&linked).unwrap().modified().unwrap();
+    fs::remove_file(r.join("other-link")).unwrap();
+    write(&linked, "NEW");
+    let file = fs::File::options().write(true).open(&linked).unwrap();
+    file.set_modified(modified).unwrap();
+    let before = snapshot(r);
+    let report = clean::apply(&plan, &mut Vec::new()).unwrap();
+    assert!(report.removed.is_empty(), "{report:?}");
+    assert_eq!(report.failed.len(), 4, "{report:?}");
+    assert_eq!(before, snapshot(r));
+}
+
+// Value: protects=a log is removed under a hidden name of its own, because another file can take its real name between the last check and the removal; fails_when=the log is unlinked by its real name again (that deleted such a file in 32 of 4000 attempts to hit this moment), or a file that already has the hidden name is overwritten; why_new=no system call checks and removes in one step; seam=library plan then apply with the hidden name in use, as the moment itself cannot be hit on purpose; no_claim=what happens to a file that did take the place, which the unit tests in src/clean.rs cover
+#[test]
+fn a_log_is_not_removed_by_its_real_name() {
+    let ws = workspace();
+    let logs = ws.path().join("runs/logs");
+    let hidden = logs.join(format!(".mochi-clean-{}-old.log", std::process::id()));
+    write(logs.join("old.log"), "old");
+    set_age(&logs.join("old.log"), 900);
+    write(&hidden, "new");
+    let plan = clean::plan(
+        ws.path(),
+        &Options {
+            runs: true,
+            keep_runs: Some(1),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let report = clean::apply(&plan, &mut Vec::new()).unwrap();
+    assert!(report.removed.is_empty(), "{report:?}");
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    assert!(report.failed[0].1.contains("in the way"), "{report:?}");
+    assert_eq!(fs::read_to_string(logs.join("old.log")).unwrap(), "old");
+    assert_eq!(fs::read_to_string(&hidden).unwrap(), "new");
 }
 
 // Value: protects=--keep-runs is validated and only valid with --runs; fails_when=`--keep-runs 0` is accepted (it would remove every unpinned run), or the flag is silently ignored without --runs; why_new=retention added for the layout; seam=real CLI; no_claim=nothing
