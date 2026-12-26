@@ -102,7 +102,7 @@ fn describe(snapshot: &Snapshot, node: usize) -> String {
 /// Equal declarations, different ones `(property, before, after)`, undecidable and unverified.
 type Comparison = (usize, Vec<(String, String, String)>, usize, usize);
 
-/// Compare two layers; `revert` on the after side means "no author declaration".
+/// Compare two layers; `revert` means "no author declaration" on either side.
 fn compare(before: &Layer, after: &Layer, metrics: &Metrics) -> Comparison {
     let mut equal = 0;
     let mut different = Vec::new();
@@ -118,8 +118,8 @@ fn compare(before: &Layer, after: &Layer, metrics: &Metrics) -> Comparison {
             skipped += 1;
             continue;
         }
-        let b = before.decls.get(prop);
-        let a = after.decls.get(prop).filter(|v| v.as_str() != "revert");
+        let [b, a] =
+            [before, after].map(|layer| layer.decls.get(prop).filter(|v| v.as_str() != "revert"));
         match (b, a) {
             (None, None) => {}
             (Some(b), Some(a)) if b == a => equal += 1,

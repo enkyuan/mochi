@@ -196,6 +196,24 @@ fn all_and_shorthand_aliases_go_to_plain_css_not_utilities() {
 }
 
 #[test]
+fn a_rule_that_takes_all_author_styles_back_is_no_difference() {
+    let p = run(
+        &[(Some(1), "p", "x"), (Some(1), "a", "y")],
+        FONT,
+        &[
+            "p { margin: 4px }",
+            ".x { all: revert; box-sizing: border-box }",
+            ".y { color: red }",
+            ".y:hover { color: revert }",
+        ],
+    );
+    verified(&p);
+    assert!(!p.files["src/styles/recipes.css"].contains("4px"));
+    let link = &p.classes[&3];
+    assert!(link.contains("hover:[color:revert]"), "{link}");
+}
+
+#[test]
 fn focus_within_and_focus_chains_are_translated_with_their_own_variants() {
     let p = run(
         &[(Some(1), "div", "box"), (Some(1), "a", "lnk")],
