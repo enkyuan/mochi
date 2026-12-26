@@ -46,7 +46,7 @@ const LOAD_MS = 45_000;
 const withoutSlash = (path: string) => path.replace(/(.)\/$/, "$1");
 const pathOf = (url: URL) => url.pathname + url.search;
 /** What names a page of a site, with or without a slash at the end. */
-const placeOf = (url: URL) => withoutSlash(url.pathname) + url.search;
+export const placeOf = (url: URL) => withoutSlash(url.pathname) + url.search;
 
 function stopDrawing(after: number) {
     const kinds = globalThis as unknown as Record<string, { prototype: any } | undefined>;

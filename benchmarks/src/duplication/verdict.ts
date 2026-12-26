@@ -2,8 +2,12 @@
 import type { ControlResult } from "./controls";
 import type { Legibility } from "./legibility";
 import { percent, sum, type LostLink, type PageLook, type Share, type View } from "./look";
+import type { MissingPage } from "./stages";
 
 export interface Measured {
+    /** How many pages the capture has, and those that the project has no route for. */
+    captured: number;
+    missing: MissingPage[];
     looks: PageLook[];
     /** The hovers and clicks that change the original. */
     controls: ControlResult[];
@@ -13,6 +17,7 @@ export interface Measured {
 }
 
 const TARGET = {
+    pages: 100,
     pixels: 90,
     text: 95,
     controls: 90,
@@ -58,13 +63,22 @@ function worst(pages: PageLook[], share: (view: View) => Share) {
     return { value, detail: left ? `${where}; ${left} of ${views.length} places not judged` : where };
 }
 
-export function checks({ looks, controls, tried, source }: Measured): Check[] {
+export function checks({ captured, missing, looks, controls, tried, source }: Measured): Check[] {
+    const pages = { same: captured - missing.length, of: captured };
     const same = controls.filter((result) => result.same).length;
     const links = sum(looks.map((page) => page.links));
     const again = source.repeated.map((group) => `${group.name} in ${group.files.length} files`);
     const least = { limit: "least", unit: "%" } as const;
     const most = { limit: "most", unit: "" } as const;
     return [
+        {
+            ...least,
+            id: "pages",
+            what: "Captured pages in the project",
+            target: TARGET.pages,
+            value: percent(pages),
+            detail: `${pages.same} of ${pages.of}`,
+        },
         {
             ...least,
             id: "pixels",
@@ -190,6 +204,11 @@ export function report(title: string, measured: Measured, gaps?: KnownGaps): str
     ];
     if (gaps && all.some((check) => statusOf(check, gaps) === "known"))
         lines.push("", `Recorded misses: ${gaps.why}`);
+    if (measured.missing.length)
+        lines.push(
+            ...["", "## Captured pages that the project lacks", ""],
+            table(["Page", "Why"], measured.missing.map(({ address, reason }) => [address, reason])),
+        );
     lines.push(
         "",
         "## Pages",

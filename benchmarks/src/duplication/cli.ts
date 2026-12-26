@@ -19,7 +19,7 @@ import { compareControls } from "./controls";
 import { measureLegibility } from "./legibility";
 import { comparePage } from "./look";
 import { readCapture, type Keep, type Site, type Viewport } from "./page";
-import { projectReport, Stages } from "./stages";
+import { missingPages, projectReport, Stages } from "./stages";
 import { checks, report, statusOf, type KnownGaps, type Measured } from "./verdict";
 
 function usage(problem: string): never {
@@ -65,13 +65,14 @@ function readOptions() {
 }
 const options = readOptions();
 
-async function measure(original: Site, rebuilt: Site, project: string, routes: string[], pictures: string) {
+/** Compare the two sites: every route of the project, at every size. */
+async function compare(original: Site, rebuilt: Site, routes: string[], pictures: string) {
     const viewports = options.viewports.split(",").map((size): Viewport => {
         const [width, height] = size.split("x").map(Number);
         return { width, height };
     });
     const ends = [...new Set([viewports[0], viewports.at(-1)!])];
-    const measured: Measured = { looks: [], controls: [], tried: 0, source: measureLegibility(project) };
+    const measured: Pick<Measured, "looks" | "controls" | "tried"> = { looks: [], controls: [], tried: 0 };
     const browser = await launch(loadPlaywright());
     const keep = (route: string, { width }: Viewport): Keep => {
         const page = route === "/" ? "home" : route.slice(1).replace(/[^\w-]+/g, "-");
@@ -136,15 +137,26 @@ async function main() {
             project = stages.rebuild(capture);
             stages.build(project);
         }
-        const { capture: from, routes } = projectReport(project!);
-        capture ??= from;
+        const made = projectReport(project!);
+        capture ??= made.capture;
         const recorded = readCapture(capture);
         const original: Site = folder
-            ? { origin: folder, answer: (url) => (url.origin === folder ? null : recorded.answer(url)) }
+            ? {
+                  ...recorded,
+                  origin: folder,
+                  answer: (url) => (url.origin === folder ? null : recorded.answer(url)),
+                  captured: undefined,
+              }
             : { ...recorded, origin: await stages.serveFiles(capture) };
         const rebuilt: Site = { origin: await stages.serveProject(project!), own: recorded.own };
         const started = Date.now();
-        const measured = await measure(original, rebuilt, project!, routes, pictures);
+        const routes = made.routes.map(({ plan }) => plan.path);
+        const measured: Measured = {
+            captured: recorded.pages.length,
+            missing: missingPages(made, recorded.pages),
+            ...(await compare(original, rebuilt, routes, pictures)),
+            source: measureLegibility(project!),
+        };
         console.log(`compare: ${((Date.now() - started) / 1000).toFixed(1)} s`);
         const results = checks(measured).map((check) => ({ ...check, status: statusOf(check, gaps) }));
         const text = report(`How close is the copy of ${options.site ?? capture}?`, measured, gaps);

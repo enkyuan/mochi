@@ -17,6 +17,7 @@ import {
     type Share,
 } from "../src/duplication/look";
 import { OpenPage, readCapture, type Site } from "../src/duplication/page";
+import { missingPages, projectReport } from "../src/duplication/stages";
 import { checks, report, statusOf, type Measured } from "../src/duplication/verdict";
 import { findChromium, launch, loadPlaywright } from "../src/parity/driver";
 
@@ -154,6 +155,8 @@ describe("verdict", () => {
         captured: null as Share | null,
     });
     const measured = (change: Partial<Measured> = {}): Measured => ({
+        captured: 1,
+        missing: [],
         looks: [
             {
                 route: "/",
@@ -177,21 +180,21 @@ describe("verdict", () => {
         },
         ...change,
     });
-    const status = (id: string, of: Measured, gaps?: Parameters<typeof statusOf>[1]) =>
-        statusOf(checks(of).find((check) => check.id === id)!, gaps);
+    const find = (id: string, of: Measured) => checks(of).find((check) => check.id === id)!;
+    const status = (id: string, of: Measured, gaps?: Parameters<typeof statusOf>[1]) => statusOf(find(id, of), gaps);
 
     test("one bad place on one page is a miss, however good the rest is", () => {
         expect(status("pixels", measured())).toBe("met");
         const [look] = measured().looks;
         const bad = measured({ looks: [look, { ...look, width: 768, views: [view(100), view(89, 100, 700)] }] });
         expect(status("pixels", bad)).toBe("missed");
-        expect(checks(bad)[0].detail).toBe("/ at 768 px, 700 px down");
+        expect(find("pixels", bad).detail).toBe("/ at 768 px, 700 px down");
     });
     test("a place that differs on every visit is not judged, and is reported", () => {
         const [look] = measured().looks;
         const moving = measured({ looks: [{ ...look, views: [view(95), view(20, 30, 800)] }] });
         expect(status("pixels", moving)).toBe("met");
-        expect(checks(moving)[0].detail).toContain("1 of 2 places not judged");
+        expect(find("pixels", moving).detail).toContain("1 of 2 places not judged");
         expect(report("Copy", moving)).toContain("95 · 20 (not judged)");
     });
     test("a place that the site showed differently when it was captured is not judged", () => {
@@ -199,7 +202,7 @@ describe("verdict", () => {
         const cards = { ...view(20), captured: share(40) };
         const rest = { ...view(93, 100, 800), captured: share(98) };
         const shuffled = measured({ looks: [{ ...look, views: [cards, rest] }] });
-        expect(checks(shuffled)[0]).toMatchObject({
+        expect(find("pixels", shuffled)).toMatchObject({
             value: 93,
             detail: "/ at 375 px, 800 px down; 1 of 2 places not judged",
         });
@@ -211,11 +214,19 @@ describe("verdict", () => {
         const about = { ...look, route: "/about", links: share(2, 10), lost: [] };
         expect(status("links", measured({ looks: [look, wide] }))).toBe("met");
         const all = measured({ looks: [look, wide, about] });
-        expect(checks(all).find((check) => check.id === "links")).toMatchObject({ value: 66.6, detail: "20 of 30" });
+        expect(find("links", all)).toMatchObject({ value: 66.6, detail: "20 of 30" });
         expect(report("Copy", all)).toContain("| / | 375, 1440 | Pricing | /pricing | / |");
         const none = { ...look, links: share(0, 0), lost: [] };
         expect(status("links", measured({ looks: [none] }))).toBe("met");
         expect(report("Copy", measured({ looks: [none] }))).not.toContain("Links that the copy lacks");
+    });
+    test("a captured page that the project lacks is a miss, with its reason", () => {
+        const reason = "a segment with characters that cannot be a file name";
+        const all = measured({ captured: 4, missing: [{ address: "https://shop.test/v1.2", reason }] });
+        expect(find("pages", all)).toMatchObject({ value: 75, detail: "3 of 4" });
+        expect(status("pages", all)).toBe("missed");
+        expect(status("pages", measured())).toBe("met");
+        expect(report("Copy", all)).toContain(`| https://shop.test/v1.2 | ${reason} |`);
     });
     test("nothing to measure is a miss", () => {
         expect(status("pixels", measured({ looks: [] }))).toBe("missed");
@@ -292,6 +303,31 @@ test("the texts of a captured page are those of the visit at that size", () => {
     expect(captured("/en", { width: 375, height: 812 })).toHaveLength(3);
     expect(captured("/", { width: 375, height: 812 })).toBeNull();
     expect(pages.map(({ route, asked }) => [route, asked.pathname])).toEqual([["/caps", "/caps/"], ["/en", "/"]]);
+});
+
+test("a captured page is missing when no route of the project has its address", () => {
+    const pages = ["/", "/blog", "/blog/", "/blog?page=2", "/v1.2", "/old"].map((path) => ({
+        url: `https://shop.test${path}`,
+        final_url: path === "/old" ? "https://shop.test/new" : undefined,
+    }));
+    const other = "https://docs.test/blog";
+    const capture = write("pages", {
+        "manifest.json": JSON.stringify({ source: "https://shop.test/", pages: [...pages, { url: other }] }),
+        ".mochi/semantic/project.report.json": JSON.stringify({
+            capture: "the folder",
+            routes: ["/", "/blog", "/new"].map((path) => ({ plan: { path, url: `https://shop.test${path}` } })),
+            skipped_routes: [
+                { url: "https://shop.test/blog/", reason: "same path as /blog" },
+                { url: "https://shop.test/blog?page=2", reason: "one route" },
+                { url: other, reason: "another origin" },
+            ],
+        }),
+    });
+    expect(missingPages(projectReport(capture), readCapture(capture).pages)).toEqual([
+        { address: "https://shop.test/blog?page=2", reason: "one route" },
+        { address: "https://shop.test/v1.2", reason: "not said" },
+        { address: other, reason: "another origin" },
+    ]);
 });
 
 test("the command explains itself when its options make no sense", () => {

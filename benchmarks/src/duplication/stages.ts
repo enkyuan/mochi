@@ -2,6 +2,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { placeOf, type SitePage } from "./page";
 
 export class Stages {
     private readonly servers: ChildProcess[] = [];
@@ -115,12 +116,27 @@ function freePort() {
     return port!;
 }
 
-/** The capture a project was made from, and its routes. */
-export function projectReport(project: string): { capture: string; routes: string[] } {
-    const file = join(project, ".mochi/semantic/project.report.json");
-    const report = JSON.parse(readFileSync(file, "utf8"));
-    return {
-        capture: report.capture,
-        routes: report.routes.map((route: { plan: { path: string } }) => route.plan.path),
-    };
+/** What a project says about itself. */
+interface ProjectReport {
+    /** The capture it was made from. */
+    capture: string;
+    routes: { plan: { path: string; url: string } }[];
+    skipped_routes: { url: string; reason: string }[];
+}
+export function projectReport(project: string): ProjectReport {
+    return JSON.parse(readFileSync(join(project, ".mochi/semantic/project.report.json"), "utf8"));
+}
+
+export interface MissingPage {
+    address: string;
+    reason: string;
+}
+/** The captured pages that a project has no route for. With another query it is another page. */
+export function missingPages({ routes, skipped_routes }: ProjectReport, pages: SitePage[]): MissingPage[] {
+    const id = (url: URL) => url.origin + placeOf(url);
+    const there = new Set(routes.map(({ plan }) => id(new URL(plan.url))));
+    const reasons = new Map(skipped_routes.map(({ url, reason }) => [id(new URL(url)), reason]));
+    return pages
+        .filter(({ address }) => !there.has(id(address)))
+        .map(({ address }) => ({ address: address.href, reason: reasons.get(id(address)) ?? "not said" }));
 }

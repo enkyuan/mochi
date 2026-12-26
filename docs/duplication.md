@@ -33,6 +33,7 @@ The browser is the one that `playwright-core` installs, or the one that `MOCHI_C
 
 | Check | Target | How it is measured |
 | --- | --- | --- |
+| Pages | 100% | Of the captured pages, those that the project has a route for; the report says why one was left out |
 | Look: pixels | 90% | Of the pixels painted on either side, those within 24 of 255 in every channel |
 | Look: text | 95% | Of the characters the original shows, those within 4 px of their place |
 | Behaviour: controls | 90% | Of the hovers and clicks that change the original, those that show, hide or lead to the same |
