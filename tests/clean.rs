@@ -1837,3 +1837,227 @@ fn protected_members_keep_their_group_and_keep_lines_are_normalised() {
         assert!(runs.join(kept).exists(), "{kept}");
     }
 }
+
+/// The `remove` rows, relative to the workspace, in table order.
+fn to_remove(plan: &clean::Plan) -> Vec<String> {
+    plan.candidates
+        .iter()
+        .filter(|c| c.status == Status::Remove)
+        .map(|c| {
+            let rel = c.path.strip_prefix(&plan.root).unwrap();
+            rel.display().to_string()
+        })
+        .collect()
+}
+/// Apparent size of everything below `dir`, every entry counted once.
+fn size_below(dir: &Path) -> u64 {
+    WalkDir::new(dir)
+        .min_depth(1)
+        .into_iter()
+        .map(|e| e.unwrap().metadata().unwrap().len())
+        .sum()
+}
+
+// Value: protects=whatever lies inside a run that is removed goes with it: it gets no `remove` row of its own, is counted once, and `--runs --apply` exits 0; fails_when=a build output, node_modules or cargo target below an old run stays a `remove` row (its bytes count twice and its removal fails as gone), or a run is dropped because its name merely starts like that of another removed run; why_new=the scan also finds projects below the run directories, so one old run with a built project made every --runs --apply exit 1; seam=library plan and real CLI binary; no_claim=rows inside a removed run that have another status than `remove`
+#[test]
+fn what_lies_inside_a_removed_run_goes_with_it() {
+    let ws = workspace();
+    let r = ws.path();
+    let runs = r.join("generated/parity-runs");
+    // `old-2` is beside `old`, not inside it. `runs/logs/old` is itself a project root.
+    let old = [
+        runs.join("old"),
+        runs.join("old-2"),
+        r.join("runs/logs/old"),
+    ];
+    for p in [old[0].join("proj"), old[1].join("proj"), old[2].clone()] {
+        project(&p);
+        for rel in [".output/a", "node_modules/.vite/a", "node_modules/react/a"] {
+            write(p.join(rel), "x");
+        }
+    }
+    write(old[0].join("target/CACHEDIR.TAG"), CARGO_TAG);
+    for dir in &old {
+        set_age_all(dir, 900);
+    }
+    write(runs.join("new/f"), "x");
+    write(r.join("runs/logs/new.log"), "x");
+    for opt_in in [false, true] {
+        let plan = clean::plan(
+            r,
+            &Options {
+                deps: opt_in,
+                cargo: opt_in,
+                runs: true,
+                keep_runs: Some(1),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            to_remove(&plan),
+            [
+                "generated/parity-runs/old",
+                "generated/parity-runs/old-2",
+                "runs/logs/old"
+            ],
+            "--deps --cargo: {opt_in}"
+        );
+        assert_eq!(
+            plan.removable_bytes(),
+            old.iter().map(|dir| size_below(dir)).sum::<u64>()
+        );
+    }
+    let home = workspace();
+    let out = mochi_clean(
+        r,
+        home.path(),
+        &[
+            "--runs".as_ref(),
+            "--keep-runs=1".as_ref(),
+            "--apply".as_ref(),
+            r.as_os_str(),
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("removed 3 directories") && text.contains("; 0 failed"),
+        "{text}"
+    );
+    for dir in &old {
+        assert!(!dir.exists(), "{dir:?}");
+    }
+    assert!(runs.join("new/f").exists() && r.join("runs/logs/new.log").exists());
+}
+
+// Value: protects=a run entry that is also a cargo target has one `remove` row with --cargo --runs, is counted and removed once, and is still not removed when a build locks it after planning; fails_when=both rows stay (the second removal fails as gone and the command exits 1), or only the `runs` row does, whose removal does not check .cargo-lock; why_new=two classes list the same directory; seam=library plan then apply with a held flock, and real CLI binary; no_claim=a target that is already in use while planning
+#[cfg(unix)]
+#[test]
+fn a_run_that_is_a_cargo_target_is_listed_and_removed_once() {
+    let ws = workspace();
+    let r = ws.path();
+    let target = r.join("generated/parity-runs/target");
+    let lock = target.join("debug/.cargo-lock");
+    write(target.join("CACHEDIR.TAG"), CARGO_TAG);
+    write(&lock, "");
+    set_age_all(&target, 900);
+    write(r.join("generated/parity-runs/new/f"), "x");
+    let plan = clean::plan(
+        r,
+        &Options {
+            cargo: true,
+            runs: true,
+            keep_runs: Some(1),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(to_remove(&plan), ["generated/parity-runs/target"]);
+    assert_eq!(plan.removable_bytes(), size_below(&target));
+    // A build starts between planning and removal.
+    let build = fs::File::open(&lock).unwrap();
+    build.lock().unwrap();
+    let report = clean::apply(&plan, &mut Vec::new()).unwrap();
+    assert!(report.removed.is_empty(), "{report:?}");
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    assert!(target.join("CACHEDIR.TAG").exists());
+    // Delete the lock file instead of only unlocking it: a child process of another test may
+    // have inherited the descriptor and hold the lock a little longer.
+    fs::remove_file(&lock).unwrap();
+    set_age_all(&target, 900);
+    let home = workspace();
+    let out = mochi_clean(
+        r,
+        home.path(),
+        &[
+            "--cargo".as_ref(),
+            "--runs".as_ref(),
+            "--keep-runs=1".as_ref(),
+            "--apply".as_ref(),
+            r.as_os_str(),
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(!target.exists());
+}
+
+// Value: protects=when a run directory is itself a project, its node_modules (a `deps` and a `runs` candidate) has one `remove` row with --deps --runs and is removed; fails_when=both rows stay, or only the `deps` row does: its removal needs the bun.lock beside it, which was removed just before as an old run entry, so node_modules stays and the command exits 1; why_new=two classes list the same directory, and here the first row is the wrong one to keep; seam=library plan and run; no_claim=node_modules that is kept while the bun.lock beside it is pruned
+#[test]
+fn a_run_that_is_node_modules_is_listed_and_removed_once() {
+    let ws = workspace();
+    let r = ws.path();
+    let logs = r.join("runs/logs");
+    project(&logs);
+    write(logs.join("node_modules/react/a"), "x");
+    set_age_all(&logs, 900);
+    write(logs.join("new.log"), "x");
+    let options = || Options {
+        deps: true,
+        runs: true,
+        keep_runs: Some(1),
+        ..Options::default()
+    };
+    assert_eq!(
+        to_remove(&clean::plan(r, &options()).unwrap()),
+        [
+            "runs/logs/bun.lock",
+            "runs/logs/node_modules",
+            "runs/logs/package.json",
+            "runs/logs/src"
+        ]
+    );
+    let (text, report) = apply(r, options()).unwrap();
+    assert_eq!(report.removed.len(), 4, "{text}");
+    assert!(!logs.join("node_modules").exists() && logs.join("new.log").exists());
+}
+
+// Value: protects=only a directory that is removed itself covers what is inside it: below a run that is kept as recent, pinned or not selected, and below a node_modules that is skipped or refused, build output is listed and removed as before and the outer directory stays; fails_when=rows are dropped without regard to the status of the outer one, so that build output is silently never cleaned; why_new=rows inside a removed directory are dropped; seam=library plan and apply; no_claim=nothing
+#[test]
+fn build_output_inside_a_directory_that_stays_is_still_removed() {
+    let ws = workspace();
+    let r = ws.path();
+    let runs = r.join("generated/parity-runs");
+    for p in [runs.join("recent/proj"), runs.join("pinned/proj")] {
+        project(&p);
+        write(p.join(".output/a"), "x");
+    }
+    write(runs.join("pinned/KEEP"), "cited");
+    for p in [r.join("skipped"), r.join("refused")] {
+        project(&p);
+        write(p.join("node_modules/.vite/a"), "x");
+    }
+    write(r.join("refused/node_modules/pkg/provenance/a"), "evidence");
+    let options = Options {
+        runs: true,
+        keep_runs: Some(1),
+        ..Options::default()
+    };
+    let plan = clean::plan(r, &options).unwrap();
+    for (outer, status) in [
+        ("parity-runs/recent", Status::KeptRecent),
+        ("parity-runs/pinned", Status::Pinned),
+        ("skipped/node_modules", Status::OptIn),
+    ] {
+        assert_eq!(find(&plan, outer).status, status, "{outer}");
+    }
+    assert!(matches!(
+        find(&plan, "refused/node_modules").status,
+        Status::Refused(_)
+    ));
+    let inner = [
+        "generated/parity-runs/pinned/proj/.output",
+        "generated/parity-runs/recent/proj/.output",
+        "refused/node_modules/.vite",
+        "skipped/node_modules/.vite",
+    ];
+    assert_eq!(to_remove(&plan), inner);
+    let without_runs = clean::plan(r, &Options::default()).unwrap();
+    assert_eq!(to_remove(&without_runs), inner);
+    let report = apply_lenient(r, options);
+    assert!(report.failed.is_empty(), "{report:?}");
+    for rel in inner {
+        let path = r.join(rel);
+        assert!(!path.exists() && path.parent().unwrap().exists(), "{rel}");
+    }
+}

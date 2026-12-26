@@ -156,6 +156,7 @@ pub struct Options {
 pub struct Plan {
     pub root: PathBuf,
     pub root_id: FileId,
+    /// Sorted by path. No `Remove` candidate lies inside another one or repeats its path.
     pub candidates: Vec<Candidate>,
     /// Unreadable entries, skipped symlinks and protected evidence directories.
     pub notes: Vec<String>,
@@ -1129,6 +1130,7 @@ pub fn plan(workspace: &Path, options: &Options) -> Result<Plan> {
         candidates.push(c);
     }
     candidates.extend(plan_runs(&root_dir, &root, options, &keep, &mut notes)?);
+    drop_covered(&mut candidates);
     candidates.sort_by(|a, b| a.path.cmp(&b.path));
     for c in &candidates {
         ensure!(
@@ -1143,6 +1145,36 @@ pub fn plan(workspace: &Path, options: &Options) -> Result<Plan> {
         candidates,
         notes,
     })
+}
+
+/// Drop each `Remove` candidate that goes together with another one: it lies inside that directory
+/// (a build output in an old run) or is the same directory (a run entry that is also a cargo
+/// target). It would be counted twice, and its removal would fail because it is already gone.
+/// Removing the inner one first is no alternative: that changes the outer one after planning.
+///
+/// Candidates with another status are never dropped, and nothing is dropped because of them.
+fn drop_covered(candidates: &mut Vec<Candidate>) {
+    /// Of two candidates for the same directory, the one with the lower rank stays.
+    fn rank(class: Class) -> u8 {
+        match class {
+            // Only this removal checks again that no build is using the target.
+            Class::Cargo => 0,
+            Class::Runs => 1,
+            // This removal needs the `package.json` and `bun.lock` beside the directory. Beside a
+            // run entry they are run entries themselves, so they may just have been removed.
+            Class::Build | Class::Deps => 2,
+        }
+    }
+    let mut removed: BTreeMap<PathBuf, u8> = BTreeMap::new();
+    for c in candidates.iter().filter(|c| c.status == Status::Remove) {
+        let best = removed.entry(c.path.clone()).or_insert(u8::MAX);
+        *best = rank(c.class).min(*best);
+    }
+    candidates.retain(|c| {
+        let mut above = c.path.ancestors().skip(1);
+        c.status != Status::Remove
+            || removed[&c.path] == rank(c.class) && !above.any(|dir| removed.contains_key(dir))
+    });
 }
 
 /// Name of a run output without its extension, so `x/`, `x.log` and `x.done` share a fate.

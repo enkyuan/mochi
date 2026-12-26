@@ -102,6 +102,12 @@ observation on the development machine, not reproducible from the repository: de
 621 MB of `node_modules` freed approximately no disk space.) The Cargo target and the bun
 cache are where real space goes.
 
+A directory is listed as `remove`, counted and deleted only once. What lies inside an old run that
+`--runs` removes (a project's build output, `node_modules`, a cargo target) goes with the run and
+gets no `remove` row of its own. Inside a run that stays, it is listed and removed as anywhere
+else. A run entry that is itself a cargo target gets one `remove` row, `cargo`, when both `--cargo`
+and `--runs` are given.
+
 Keeping what you need:
 
 - `--keep <PATH>` (repeatable) protects that project root, and any project below it, in every
