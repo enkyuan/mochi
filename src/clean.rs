@@ -150,7 +150,8 @@ pub enum Status {
     OptIn,
     /// Protected by `--keep`.
     Kept,
-    /// Protected as the newest build of its site family (`--keep-latest`).
+    /// Protected as the newest build of its site family (`--keep-latest`), or as the run
+    /// directory that holds it.
     KeptLatest,
     /// Protected as one of the newest run groups (`--keep-runs`).
     KeptRecent,
@@ -367,7 +368,12 @@ mod sys {
                 Err(e) => return Err(e.into()),
             };
             match flock(&fd, FlockOperation::NonBlockingLockExclusive) {
-                Ok(()) => Ok(false),
+                Ok(()) => {
+                    // Closing is not enough: a process that another thread starts at this moment
+                    // inherits the descriptor, and the lock with it, until it runs its program.
+                    flock(&fd, FlockOperation::Unlock)?;
+                    Ok(false)
+                }
                 Err(rustix::io::Errno::WOULDBLOCK) => Ok(true),
                 Err(e) => Err(e.into()),
             }
@@ -519,6 +525,8 @@ struct Tree {
     newest: Option<SystemTime>,
     /// First evidence directory found inside, if any.
     evidence: Option<PathBuf>,
+    /// First cargo target found that a build is using, if any ([`Scope::Build`] only).
+    building: Option<PathBuf>,
     /// Entries that could not be read or verified; their contents were not checked.
     unreadable: Vec<String>,
 }
@@ -545,6 +553,12 @@ fn tree_evidence(dir: &Dir, name: &str, scope: Scope) -> bool {
         Scope::Cargo => unambiguous || l == ".git" || is_capture(dir),
     }
 }
+/// Whether a directory in a build output or a run is a cargo target that a build is using.
+fn is_building(dir: &Dir, path: &Path, scope: Scope) -> bool {
+    matches!(scope, Scope::Build)
+        && path.file_name().is_some_and(|n| is_cargo_target(dir, n))
+        && cargo_in_use(dir)
+}
 fn name_of(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -557,6 +571,7 @@ fn survey(dir: &Dir, display: &Path, scope: Scope) -> Tree {
         bytes: 0,
         newest: None,
         evidence: None,
+        building: None,
         unreadable: Vec::new(),
     };
     let Ok(own) = dir.meta() else {
@@ -568,6 +583,9 @@ fn survey(dir: &Dir, display: &Path, scope: Scope) -> Tree {
     // The directory itself may already be evidence (a capture layout).
     if tree_evidence(dir, &name_of(display), scope) {
         tree.evidence = Some(display.to_path_buf());
+    }
+    if is_building(dir, display, scope) {
+        tree.building = Some(display.to_path_buf());
     }
     survey_into(dir, display, scope, own.id.0, 0, &mut tree);
     tree
@@ -626,6 +644,9 @@ fn survey_into(dir: &Dir, path: &Path, scope: Scope, dev: u64, depth: usize, tre
         };
         if tree.evidence.is_none() && tree_evidence(&child, &name.to_string_lossy(), scope) {
             tree.evidence = Some(child_path.clone());
+        }
+        if tree.building.is_none() && is_building(&child, &child_path, scope) {
+            tree.building = Some(child_path.clone());
         }
         survey_into(&child, &child_path, scope, dev, depth + 1, tree);
     }
@@ -1197,7 +1218,16 @@ pub fn plan(workspace: &Path, options: &Options) -> Result<Plan> {
         }
         candidates.push(c);
     }
-    candidates.extend(plan_runs(&root_dir, &root, options, &keep, &mut notes)?);
+    let runs = plan_runs(&root_dir, &root, options, &keep, &candidates, &mut notes)?;
+    // A run is removed whole. A second row for something inside it would count that twice and
+    // fail when its turn comes, because it is gone by then.
+    let removed: BTreeSet<&Path> = runs
+        .iter()
+        .filter(|r| r.status == Status::Remove)
+        .map(|r| r.path.as_path())
+        .collect();
+    candidates.retain(|c| !c.path.ancestors().any(|dir| removed.contains(dir)));
+    candidates.extend(runs);
     candidates.sort_by(|a, b| a.path.cmp(&b.path));
     for c in &candidates {
         ensure!(
@@ -1238,6 +1268,10 @@ fn derived_base(stem: &str) -> Option<&str> {
         .find_map(|suffix| stem.strip_suffix(suffix))
         .filter(|base| !base.is_empty())
 }
+/// All of them, nearest first: `x-final-gate` is derived from `x-final`, and that from `x`.
+fn derived_bases(stem: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(derived_base(stem), |base| derived_base(base))
+}
 
 /// One direct child of a run directory, inspected but not yet classified.
 struct RunEntry {
@@ -1250,18 +1284,25 @@ struct RunEntry {
     /// Evidence found inside: not a candidate at all, and its group is kept whole.
     evidence_inside: bool,
     pinned: bool,
+    /// Holds a project that `--keep-latest` keeps.
+    holds_latest: bool,
+    /// Cargo target inside it (or itself) that a build is using.
+    building: Option<PathBuf>,
 }
 
 /// Plan `--runs`: the direct children of [`RUN_DIRS`], grouped by name stem, newest
 /// groups kept, the rest `remove`. Entries with an evidence name or a capture layout, entries
 /// with evidence anywhere inside, and symlinks are never candidates; a group containing one
 /// (or an unreadable entry) is kept whole. A `KEEP` file or list, a derived name
-/// (`x-gate` of a pinned `x`) or `--keep` pins a group.
+/// (`x-gate` of a pinned `x`) or `--keep` pins a group. So does holding one of `others`, the
+/// rows of the projects and cargo targets, that `--keep-latest` keeps. A group to remove is
+/// refused while a build is using a cargo target in it.
 fn plan_runs(
     root: &Dir,
     root_path: &Path,
     options: &Options,
     keep: &[Keep],
+    others: &[Candidate],
     notes: &mut Vec<String>,
 ) -> Result<Vec<Candidate>> {
     let keep_n = options.keep_runs.unwrap_or(DEFAULT_KEEP_RUNS);
@@ -1269,6 +1310,11 @@ fn plan_runs(
         !options.runs || keep_n >= 1,
         "--keep-runs must be at least 1"
     );
+    let holds_latest: BTreeSet<&Path> = others
+        .iter()
+        .filter(|c| c.status == Status::KeptLatest)
+        .flat_map(|c| c.path.ancestors())
+        .collect();
     let mut out = Vec::new();
     for rel in RUN_DIRS {
         let (dir, dir_path) = match resolve(root, root_path, rel) {
@@ -1349,6 +1395,8 @@ fn plan_runs(
                 refused: None,
                 evidence_inside: false,
                 pinned: false,
+                holds_latest: holds_latest.contains(path.as_path()),
+                building: None,
             };
             if meta.id.0 != dir_meta.id.0 {
                 entry.refused = Some("on another filesystem (mount point)".into());
@@ -1359,6 +1407,7 @@ fn plan_runs(
                         let tree = survey(child, &path, Scope::Build);
                         entry.bytes = tree.bytes;
                         entry.newest = tree.newest;
+                        entry.building = tree.building;
                         entry.pinned = child.child_meta(OsStr::new(RUN_PIN)).is_ok();
                         if let Some(e) = tree.evidence {
                             entry.evidence_inside = true;
@@ -1409,24 +1458,30 @@ fn plan_runs(
         let direct: BTreeSet<&str> = groups
             .iter()
             .filter(|(stem, members)| {
-                listed.contains(stem.as_str()) || members.iter().any(|m| m.pinned)
+                listed.contains(stem.as_str()) || members.iter().any(|m| m.pinned || m.holds_latest)
             })
             .map(|(stem, _)| stem.as_str())
             .collect();
         for (_, stem) in order {
             let pinned = direct.contains(stem.as_str())
                 || protected_stems.contains(stem.as_str())
-                || derived_base(stem)
-                    .is_some_and(|base| direct.contains(base) || listed.contains(base))
+                || derived_bases(stem).any(|base| direct.contains(base) || listed.contains(base))
                 || groups[stem]
                     .iter()
                     .any(|m| m.refused.is_some() || m.evidence_inside);
-            let status = if pinned {
+            let status = if groups[stem].iter().any(|m| m.holds_latest) {
+                Status::KeptLatest
+            } else if pinned {
                 Status::Pinned
             } else {
                 recent += 1;
                 if recent <= keep_n {
                     Status::KeptRecent
+                } else if let Some(target) = groups[stem].iter().find_map(|m| m.building.as_ref()) {
+                    Status::Refused(format!(
+                        "a cargo build is using {} (.cargo-lock is held)",
+                        target.display()
+                    ))
                 } else {
                     Status::Remove
                 }
@@ -1840,6 +1895,11 @@ fn remove_run_entry(plan: &Plan, c: &Candidate, unlinked: &mut BTreeSet<FileId>)
                 tree.evidence.is_none(),
                 "contains evidence directory {}",
                 tree.evidence.unwrap_or_default().display()
+            );
+            ensure!(
+                tree.building.is_none(),
+                "a cargo build is using {} (.cargo-lock is held)",
+                tree.building.unwrap_or_default().display()
             );
             ensure!(
                 tree.unreadable.is_empty(),
