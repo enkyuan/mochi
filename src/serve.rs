@@ -101,6 +101,25 @@ pub fn router(root: PathBuf) -> Router {
         .fallback(get(file))
         .with_state(Arc::new(Site { root, responses }))
 }
+/// A site served on this machine for as long as this value lives.
+pub(crate) struct Background {
+    pub url: url::Url,
+    _runtime: tokio::runtime::Runtime,
+}
+
+pub(crate) fn background(site: &std::path::Path) -> anyhow::Result<Background> {
+    let root = site.canonicalize()?;
+    let runtime = tokio::runtime::Runtime::new()?;
+    let address = (std::net::Ipv4Addr::LOCALHOST, 0);
+    let listener = runtime.block_on(tokio::net::TcpListener::bind(address))?;
+    let url = url::Url::parse(&format!("http://{}/", listener.local_addr()?))?;
+    runtime.spawn(async move { axum::serve(listener, router(root)).await });
+    Ok(Background {
+        url,
+        _runtime: runtime,
+    })
+}
+
 pub async fn serve(path: PathBuf, port: u16) -> anyhow::Result<()> {
     let root = util::site_dir(&path).canonicalize()?;
     let mut listener = None;

@@ -1,6 +1,6 @@
 //! The files a page refers to: `url(..)` in styles; `src`, `srcset` and `poster` in markup.
 use crate::{
-    evidence::{Capture, Content},
+    evidence::{Attribute, Capture, Content, Node, operated::Operated},
     mirror::same_site,
     semantic::{ir::ascii_ws, project::head},
 };
@@ -190,7 +190,27 @@ pub fn in_capture(capture: &Capture) -> BTreeSet<Url> {
         return out;
     };
     let base = Url::parse(&capture.metadata.base_url).unwrap_or_else(|_| page.clone());
-    for node in &capture.nodes {
+    out.extend(in_nodes(&capture.nodes, &base));
+    let loaded: BTreeSet<&str> = capture.resources.iter().map(|r| r.url.as_str()).collect();
+    for sheet in &capture.stylesheets {
+        let Ok(base) = Url::parse(&sheet.base_url) else {
+            continue;
+        };
+        for rule in sheet.rules.iter().chain(&sheet.text_source) {
+            let font = rule.trim_start().starts_with("@font-face");
+            for url in css_urls(rule).iter().filter_map(|url| at(&base, url)) {
+                if !font || same_site(&url, &page) || loaded.contains(url.as_str()) {
+                    out.insert(url);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn in_nodes(nodes: &[Node], base: &Url) -> BTreeSet<Url> {
+    let mut out = BTreeSet::new();
+    for node in nodes {
         let Content::Element {
             tag, attributes, ..
         } = &node.content
@@ -206,33 +226,47 @@ pub fn in_capture(capture: &Capture) -> BTreeSet<Url> {
                 ("img" | "source" | "video" | "audio" | "input", "src")
                 | ("video", "poster")
                 | ("image" | "use" | "feImage", "href" | "xlink:href") => {
-                    out.extend(at(&base, &a.value));
+                    out.extend(at(base, &a.value));
                 }
-                ("link", "href") if icon => out.extend(at(&base, &a.value)),
+                ("link", "href") if icon => out.extend(at(base, &a.value)),
                 ("img" | "source", "srcset") => {
                     let sizes = parse_srcset(&a.value);
-                    out.extend(sizes.iter().filter_map(|(url, _)| at(&base, url)));
+                    out.extend(sizes.iter().filter_map(|(url, _)| at(base, url)));
                 }
                 (_, "style") => {
                     let urls = css_urls(&a.value);
-                    out.extend(urls.iter().filter_map(|url| at(&base, url)));
+                    out.extend(urls.iter().filter_map(|url| at(base, url)));
                 }
                 _ => {}
             }
         }
     }
-    let loaded: BTreeSet<&str> = capture.resources.iter().map(|r| r.url.as_str()).collect();
-    for sheet in &capture.stylesheets {
-        let Ok(base) = Url::parse(&sheet.base_url) else {
-            continue;
+    out
+}
+
+/// The files that the page shows once its controls are operated.
+pub fn in_states(capture: &Capture, operated: &Operated) -> BTreeSet<Url> {
+    let Ok(base) = Url::parse(&capture.metadata.base_url) else {
+        return BTreeSet::new();
+    };
+    let mut out = in_nodes(&operated.nodes, &base);
+    // An attribute that changed, on the element it belongs to.
+    for change in operated.states.iter().flat_map(|s| &s.changed) {
+        let own = change.node.checked_sub(capture.nodes.len());
+        let node = match own {
+            Some(own) => operated.nodes.get(own),
+            None => capture.nodes.get(change.node),
         };
-        for rule in sheet.rules.iter().chain(&sheet.text_source) {
-            let font = rule.trim_start().starts_with("@font-face");
-            for url in css_urls(rule).iter().filter_map(|url| at(&base, url)) {
-                if !font || same_site(&url, &page) || loaded.contains(url.as_str()) {
-                    out.insert(url);
-                }
+        if let (Some(node), Some(value)) = (node, &change.after) {
+            let mut node = node.clone();
+            if let Content::Element { attributes, .. } = &mut node.content {
+                *attributes = vec![Attribute {
+                    name: change.attribute.clone(),
+                    namespace: None,
+                    value: value.clone(),
+                }];
             }
+            out.extend(in_nodes(&[node], &base));
         }
     }
     out

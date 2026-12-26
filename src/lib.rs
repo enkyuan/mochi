@@ -12,6 +12,7 @@ pub mod flight;
 pub mod interpret;
 pub mod lift;
 pub mod mirror;
+pub mod operate;
 mod pace;
 pub mod parity;
 pub mod project;

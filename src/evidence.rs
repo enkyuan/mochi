@@ -15,7 +15,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-mod compact;
+pub(crate) mod compact;
+pub mod operated;
 mod raster;
 pub const CAPTURE_SCRIPT: &str = include_str!("source_capture.js");
 pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -68,7 +69,7 @@ const ATTRIBUTES: [&str; 21] = [
 /// assert!("0x812".parse::<mochi::evidence::Viewport>().is_err());
 /// # Ok::<(), anyhow::Error>(())
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 pub struct Viewport {
     pub width: u32,
     pub height: u32,
@@ -123,34 +124,47 @@ impl CaptureOptions {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Attribute {
     pub name: String,
     pub namespace: Option<String>,
     pub value: String,
 }
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Bounds {
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
 }
+impl Bounds {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            [self.x, self.y, self.width, self.height]
+                .iter()
+                .all(|v| v.is_finite())
+                && self.width >= 0.0
+                && self.height >= 0.0,
+            "invalid source bounds"
+        );
+        Ok(())
+    }
+}
 /// Scroll offset of a container as distance from its scroll start, in CSS pixels: never negative,
 /// also for right-to-left and reversed-flex containers whose `scrollLeft`/`scrollTop` count down.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Scroll {
     pub left: f64,
     pub top: f64,
 }
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Control {
     pub value: Option<String>,
     pub checked: Option<bool>,
     pub selected: Option<bool>,
     pub open: Option<bool>,
 }
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Content {
     Element {
@@ -169,7 +183,7 @@ pub enum Content {
         value: String,
     },
 }
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Node {
     pub parent: Option<usize>,
     #[serde(flatten)]
@@ -291,6 +305,71 @@ fn http_url(value: &str) -> Result<url::Url> {
         "source URL must be HTTP(S)"
     );
     Ok(url)
+}
+
+impl Content {
+    /// `styles`: how many computed styles there are to refer to.
+    fn validate(&self, styles: usize) -> Result<()> {
+        match self {
+            Content::Text { value } => {
+                ensure!(value.len() <= MAX_VALUE, "source text limit exceeded")
+            }
+            Content::Element {
+                tag,
+                namespace,
+                attributes,
+                style,
+                pseudo,
+                control,
+                bounds,
+                scroll,
+            } => {
+                ensure!(
+                    scroll
+                        .as_ref()
+                        .is_none_or(|s| [s.left, s.top].iter().all(|v| v.is_finite() && *v >= 0.0)),
+                    "invalid source scroll offset"
+                );
+                ensure!(
+                    !tag.is_empty() && tag.len() <= 128 && namespace.len() <= 1024,
+                    "invalid source element"
+                );
+                ensure!(
+                    *style < styles && pseudo.len() <= 2,
+                    "invalid source style reference"
+                );
+                for (name, id) in pseudo {
+                    ensure!(
+                        matches!(name.as_str(), "::before" | "::after") && *id < styles,
+                        "invalid pseudo style reference"
+                    );
+                }
+                ensure!(attributes.len() <= 256, "source attribute limit exceeded");
+                let mut unique = BTreeSet::new();
+                for attr in attributes {
+                    ensure!(
+                        !attr.name.is_empty()
+                            && attr.name.len() <= 1024
+                            && attr.value.len() <= MAX_VALUE
+                            && attr.namespace.as_ref().is_none_or(|ns| ns.len() <= 1024),
+                        "invalid source attribute"
+                    );
+                    ensure!(
+                        unique.insert((&attr.namespace, &attr.name)),
+                        "duplicate source attribute"
+                    );
+                }
+                if let Some(control) = control {
+                    ensure!(
+                        control.value.as_ref().is_none_or(|s| s.len() <= MAX_VALUE),
+                        "source control value limit exceeded"
+                    );
+                }
+                bounds.validate()?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Capture {
@@ -432,72 +511,7 @@ impl Capture {
                     ensure!(depths[index] <= 256, "source depth limit exceeded");
                 }
             }
-            match &node.content {
-                Content::Text { value } => {
-                    ensure!(value.len() <= MAX_VALUE, "source text limit exceeded")
-                }
-                Content::Element {
-                    tag,
-                    namespace,
-                    attributes,
-                    style,
-                    pseudo,
-                    control,
-                    bounds,
-                    scroll,
-                } => {
-                    ensure!(
-                        scroll.as_ref().is_none_or(|s| [s.left, s.top]
-                            .iter()
-                            .all(|v| v.is_finite() && *v >= 0.0)),
-                        "invalid source scroll offset"
-                    );
-                    ensure!(
-                        !tag.is_empty() && tag.len() <= 128 && namespace.len() <= 1024,
-                        "invalid source element"
-                    );
-                    ensure!(
-                        *style < self.styles.len() && pseudo.len() <= 2,
-                        "invalid source style reference"
-                    );
-                    for (name, id) in pseudo {
-                        ensure!(
-                            matches!(name.as_str(), "::before" | "::after")
-                                && *id < self.styles.len(),
-                            "invalid pseudo style reference"
-                        );
-                    }
-                    ensure!(attributes.len() <= 256, "source attribute limit exceeded");
-                    let mut unique = BTreeSet::new();
-                    for attr in attributes {
-                        ensure!(
-                            !attr.name.is_empty()
-                                && attr.name.len() <= 1024
-                                && attr.value.len() <= MAX_VALUE
-                                && attr.namespace.as_ref().is_none_or(|ns| ns.len() <= 1024),
-                            "invalid source attribute"
-                        );
-                        ensure!(
-                            unique.insert((&attr.namespace, &attr.name)),
-                            "duplicate source attribute"
-                        );
-                    }
-                    if let Some(control) = control {
-                        ensure!(
-                            control.value.as_ref().is_none_or(|s| s.len() <= MAX_VALUE),
-                            "source control value limit exceeded"
-                        );
-                    }
-                    ensure!(
-                        [bounds.x, bounds.y, bounds.width, bounds.height]
-                            .iter()
-                            .all(|v| v.is_finite())
-                            && bounds.width >= 0.0
-                            && bounds.height >= 0.0,
-                        "invalid source bounds"
-                    );
-                }
-            }
+            node.content.validate(self.styles.len())?;
         }
         ensure!(
             self.stylesheets.len() <= 128
@@ -1016,6 +1030,9 @@ pub struct Report {
     /// The scrolled-state files beside the captures, when any were collected.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub scrolled: Vec<ScrolledSummary>,
+    /// What the controls of the captured pages do, when they were operated.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub operated: Vec<operated::Summary>,
 }
 
 /// Properties of one element that differ between load and the bottom: `property -> (load, end)`.
@@ -1407,6 +1424,7 @@ pub(crate) fn inventory(root: &Path) -> Result<Report> {
         captures: Vec::new(),
         complete: 0,
         scrolled: Vec::new(),
+        operated: Vec::new(),
     };
     let mut nodes = 0;
     for (path, (url, viewport)) in paths {
@@ -1439,5 +1457,6 @@ pub(crate) fn inventory(root: &Path) -> Result<Report> {
         });
     }
     report.scrolled = scrolled_inventory(&root, &report.captures, manifest_sha256.as_deref())?;
+    report.operated = operated::inventory(&root, &report.captures)?;
     Ok(report)
 }
