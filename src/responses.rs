@@ -12,6 +12,8 @@ use url::{Position, Url};
 
 /// Files from other hosts, one directory per host.
 pub const HOSTS: &str = ".mochi-responses/hosts";
+/// Files of the site itself whose address is no file name.
+pub const UNNAMED: &str = ".mochi-responses/files";
 const INDEX: &str = ".mochi-responses/index.json";
 const MAX_INDEX: u64 = 64 * 1024 * 1024;
 
@@ -149,18 +151,37 @@ const MEDIA: &[&str] = &[
     "otf", "mp4", "webm", "mov", "mp3", "ogg", "wav",
 ];
 
+fn essence(content_type: &str) -> &str {
+    content_type.split(';').next().unwrap_or("").trim()
+}
+
+fn of_type(content_type: &str) -> Option<&'static str> {
+    let essence = essence(content_type);
+    let known = TYPES.iter().find(|(t, _)| t.eq_ignore_ascii_case(essence));
+    known.map(|(_, extension)| *extension)
+}
+
+/// Whether a server says nothing about a body with this type.
+fn is_general(content_type: &str) -> bool {
+    let essence = essence(content_type);
+    essence.is_empty() || essence.to_ascii_lowercase().ends_with("/octet-stream")
+}
+
+/// Whether the type leaves it open that the body is a picture, a font or media.
+pub fn may_be_media(content_type: &str) -> bool {
+    is_general(content_type) || of_type(content_type).is_some_and(is_media)
+}
+
 /// The extension that says what a body is: by its content type, or by its first bytes where the
 /// server gives only a general one.
 pub fn extension(content_type: &str, bytes: &[u8]) -> Option<&'static str> {
-    let essence = content_type.split(';').next().unwrap_or("").trim();
-    if let Some((_, ext)) = TYPES.iter().find(|(t, _)| t.eq_ignore_ascii_case(essence)) {
-        return Some(ext);
+    if let Some(extension) = of_type(content_type) {
+        return Some(extension);
     }
-    let general = essence.is_empty() || essence.to_ascii_lowercase().ends_with("/octet-stream");
     let starts = |magic: &[u8]| bytes.starts_with(magic);
     let brand = |at: usize, name: &[u8]| bytes.get(at..at + name.len()) == Some(name);
     match () {
-        () if !general => None,
+        () if !is_general(content_type) => None,
         () if starts(b"\x89PNG\r\n\x1a\n") => Some("png"),
         () if starts(b"\xff\xd8\xff") => Some("jpg"),
         () if starts(b"GIF8") => Some("gif"),
@@ -189,6 +210,13 @@ pub fn names_its_type(path: &str) -> bool {
 /// Whether a file with this extension is a picture, a font or media.
 pub fn is_media(extension: &str) -> bool {
     MEDIA.contains(&extension)
+}
+
+/// Whether a server can go by the name of a picture, font or media file, which says how it is
+/// sent. Browsers look into a WebP picture that is called `photo.jpg`; a file is only ever an SVG
+/// document, which can hold scripts, when its name says so.
+pub fn name_fits(path: &str, extension: &str) -> bool {
+    of_path(path).is_some_and(|e| is_media(&e) && (e == "svg") == (extension == "svg"))
 }
 
 /// A place in a project for a response that its path does not name well enough. The answer of an

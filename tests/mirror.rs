@@ -447,3 +447,101 @@ async fn pictures_from_other_hosts_are_copied_and_nothing_else() {
     }
     assert!(index.find(&at("/script.svg"), &site).is_none());
 }
+
+/// Image services put sizes, whole addresses and folders into their paths, and servers send files
+/// as something else than their name says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picture_is_stored_whatever_its_address_looks_like() {
+    use axum::{extract::OriginalUri, response::IntoResponse};
+    let long = format!("/{}.png", "a".repeat(300));
+    let odd = [
+        "/v2/resize:fit:1400/1*abc.png",
+        "/fetch/https%3A%2F%2Fcdn.test%2Fa.png",
+        "/caf%E9.png",
+        "/200",
+        "/200/300",
+        "/600x400/",
+        "/logo.svg",
+        "/badge.png",
+        &long,
+    ];
+    let page: String = odd.map(|path| format!("<img src=\"{path}\">")).concat();
+    let app = Router::new()
+        .route("/", get(|| async { axum::response::Html(page) }))
+        .fallback(get(|OriginalUri(uri): OriginalUri| async move {
+            let body = format!("picture at {}", uri.path());
+            match uri.path() {
+                "/badge.png" => ([("content-type", "image/svg+xml")], "<svg/>".to_owned()),
+                // No browser runs this: the type says it is a picture.
+                "/logo.svg" => (
+                    [("content-type", "image/png")],
+                    "<svg onload=\"x()\"/>".to_owned(),
+                ),
+                "/zipped.png" => {
+                    let headers = [("content-type", "image/png"), ("content-encoding", "gzip")];
+                    return (headers, body).into_response();
+                }
+                path if path.starts_with("/favicon") => {
+                    return axum::http::StatusCode::NOT_FOUND.into_response();
+                }
+                _ => ([("content-type", "image/png")], body),
+            }
+            .into_response()
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    let site = url::Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let elsewhere = url::Url::parse(&format!("http://localhost:{port}/")).unwrap();
+    let mut urls: BTreeSet<_> = odd.map(|path| elsewhere.join(path).unwrap()).into();
+    urls.insert(elsewhere.join("/zipped.png").unwrap());
+    let base = site.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        let client = reqwest::blocking::Client::new();
+        let assets: BTreeSet<_> = odd_urls(&base, &urls);
+        let mut report =
+            mochi::mirror::mirror(&client, std::slice::from_ref(&base), assets, &root).unwrap();
+        mochi::external::copy(&base, &root, urls, 3, &mut report).unwrap();
+        report
+    })
+    .await
+    .unwrap();
+    server.abort();
+    let failures: Vec<&str> = report
+        .failures
+        .iter()
+        .map(|f| f["error"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        failures,
+        ["not copied from its host: sent compressed (gzip)"]
+    );
+    assert_eq!(report.external_fetched, odd.len());
+    let index = mochi::responses::Responses::load(tmp.path()).unwrap();
+    for path in odd {
+        let (kind, want) = match path {
+            "/badge.png" => ("image/svg+xml", "<svg/>".to_owned()),
+            "/logo.svg" => ("image/png", "<svg onload=\"x()\"/>".to_owned()),
+            _ => ("image/png", format!("picture at {path}")),
+        };
+        let (status, sent, body) = served(tmp.path(), path).await;
+        assert_eq!((status, sent.as_str(), &body), (200, kind, &want), "{path}");
+        let stored = index.find(&elsewhere.join(path).unwrap(), &site).unwrap();
+        let file = tmp.path().join(&stored.file);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), want, "{path}");
+        // A copy from elsewhere is served by its name alone.
+        let extension = kind.trim_start_matches("image/").trim_end_matches("+xml");
+        assert_eq!(file.extension().unwrap(), extension, "{path}");
+    }
+}
+
+/// The same paths on the site at `base`.
+fn odd_urls(base: &url::Url, urls: &BTreeSet<url::Url>) -> BTreeSet<url::Url> {
+    let own = |url: &url::Url| base.join(&url[url::Position::BeforePath..]).unwrap();
+    urls.iter()
+        .filter(|url| url.path() != "/zipped.png")
+        .map(own)
+        .collect()
+}

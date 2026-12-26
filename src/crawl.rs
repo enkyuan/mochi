@@ -16,6 +16,12 @@ use std::{
 };
 use url::Url;
 
+/// How long a browser may have nothing to do.
+const IDLE: Duration = Duration::from_secs(180);
+/// How many files are asked for because captured pages name them, besides those a browser loaded.
+/// The files themselves name more, up to the limit of the mirror.
+const MAX_NAMED: usize = 50_000;
+
 // Library wait_until_navigated waits for networkAlmostIdle; long-polling pages
 // need only their own document's DOMContentLoaded event before extraction.
 // Returns what the server answered for the document, if it was asked.
@@ -589,6 +595,8 @@ fn clone_internal(
     // What the captured pages show, or would at another width: scripts may have written it.
     let mut elsewhere = BTreeSet::new();
     let mut bases = BTreeSet::new();
+    let most = assets.len() + MAX_NAMED;
+    let mut left_out = BTreeSet::new();
     let snapshots = metadata
         .iter()
         .filter_map(|page| page["source_evidence"].as_array())
@@ -602,10 +610,12 @@ fn clone_internal(
             bases.insert((page, base));
         }
         for url in references::in_capture(&capture) {
-            if mirror::same_site(&url, &base) {
+            if !mirror::same_site(&url, &base) {
+                elsewhere.insert(url);
+            } else if assets.len() < most || assets.contains(&url) {
                 assets.insert(url);
             } else {
-                elsewhere.insert(url);
+                left_out.insert(url);
             }
         }
     }
@@ -625,6 +635,10 @@ fn clone_internal(
             cache_dir: pipeline.cache_dir.clone(),
         },
     )?;
+    for url in left_out {
+        let error = "not asked for: the captured pages name too many files";
+        report.failures.push(json!({"url": url, "error": error}));
+    }
     for (page, page_base) in &bases {
         let icons = references::icons(out, page, page_base).into_iter();
         elsewhere.extend(icons.filter(|url| !mirror::same_site(url, &base)));

@@ -8,11 +8,19 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use reqwest::{blocking::Client, header, redirect::Policy};
-use std::{collections::BTreeSet, io::Read, path::Path, time::Duration};
+use std::{
+    collections::BTreeSet,
+    io::Read,
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
+};
 use url::{Host, Url};
 
 const MAX_FILES: usize = 2_000;
 const MAX_TOTAL: u64 = 256 * 1024 * 1024;
+/// A radio station never comes to an end.
+const MAX_TIME: Duration = Duration::from_secs(120);
 /// As a browser asks for a picture: image services answer with the format it prefers.
 const ACCEPT: &str =
     "image/avif,image/webp,image/apng,image/svg+xml,image/*,font/*,video/*,audio/*,*/*;q=0.8";
@@ -53,7 +61,8 @@ pub fn copy(
             .any(|e| url.path().ends_with(e))
     });
     let mut index = Responses::load(site)?;
-    let mut total = 0;
+    // What was read, also of files that were not kept.
+    let total = AtomicU64::new(0);
     let mut fail = |url: &Url, error: anyhow::Error| {
         let error = format!("not copied from its host: {error:#}");
         report
@@ -61,7 +70,7 @@ pub fn copy(
             .push(serde_json::json!({"url": url, "error": error}));
     };
     for (i, batch) in urls.chunks(jobs).enumerate() {
-        if i * jobs >= MAX_FILES || total >= MAX_TOTAL {
+        if i * jobs >= MAX_FILES || total.load(Ordering::Relaxed) >= MAX_TOTAL {
             for url in batch {
                 fail(
                     url,
@@ -72,15 +81,14 @@ pub fn copy(
         }
         let answers = mirror::parallel(batch, |url| {
             ensure!(allowed(url), "private address");
-            download(&client, url, base)
+            download(&client, url, base, &total)
         });
         for (url, answer) in batch.iter().zip(answers) {
-            match answer {
-                Ok((bytes, content_type)) => {
-                    total += bytes.len() as u64;
-                    mirror::keep(site, &mut index, base, url, &bytes, content_type)?;
-                    report.external_fetched += 1;
-                }
+            let kept = answer.and_then(|(bytes, content_type)| {
+                mirror::keep(site, &mut index, base, url, &bytes, content_type)
+            });
+            match kept {
+                Ok(_) => report.external_fetched += 1,
                 Err(error) => fail(url, error),
             }
         }
@@ -88,9 +96,14 @@ pub fn copy(
     index.save(site)
 }
 
-fn download(client: &Client, url: &Url, base: &Url) -> Result<(Vec<u8>, String)> {
+fn download(
+    client: &Client,
+    url: &Url,
+    base: &Url,
+    total: &AtomicU64,
+) -> Result<(Vec<u8>, String)> {
     let referer = format!("{}/", base.origin().ascii_serialization());
-    let response = pace::shared().send(url, || {
+    let mut response = pace::shared().send(url, || {
         client
             .get(url.clone())
             .header(header::ACCEPT, ACCEPT)
@@ -98,24 +111,41 @@ fn download(client: &Client, url: &Url, base: &Url) -> Result<(Vec<u8>, String)>
     })?;
     let status = response.status();
     ensure!(status.is_success(), "HTTP {status}");
-    let content_type = response.headers().get(header::CONTENT_TYPE);
-    let content_type = content_type
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_owned();
-    let mut bytes = Vec::new();
-    response
-        .take(mirror::MAX_BODY + 1)
-        .read_to_end(&mut bytes)?;
+    let said = |name| {
+        let value = response.headers().get(name).and_then(|v| v.to_str().ok());
+        value.unwrap_or_default().to_owned()
+    };
+    let content_type = said(header::CONTENT_TYPE);
+    let encoding = said(header::CONTENT_ENCODING);
+    let not_media = || format!("not a picture, font or media file ({content_type:?})");
+    ensure!(responses::may_be_media(&content_type), not_media());
+    // Some stores send what they were given, whatever the request accepts.
     ensure!(
-        bytes.len() as u64 <= mirror::MAX_BODY,
-        "response exceeds 64 MiB"
+        matches!(encoding.as_str(), "" | "identity"),
+        "sent compressed ({encoding})"
     );
+    let too_large = "response exceeds 64 MiB";
+    ensure!(
+        response.content_length().unwrap_or(0) <= mirror::MAX_BODY,
+        too_large
+    );
+    let (mut bytes, mut part) = (Vec::new(), vec![0; 64 * 1024]);
+    let started = Instant::now();
+    loop {
+        let n = response.read(&mut part)?;
+        if n == 0 {
+            break;
+        }
+        total.fetch_add(n as u64, Ordering::Relaxed);
+        bytes.extend_from_slice(&part[..n]);
+        ensure!(bytes.len() as u64 <= mirror::MAX_BODY, too_large);
+        ensure!(
+            started.elapsed() < MAX_TIME,
+            "still arriving after {MAX_TIME:?}"
+        );
+    }
     let extension = responses::extension(&content_type, &bytes);
-    ensure!(
-        extension.is_some_and(responses::is_media),
-        "not a picture, font or media file ({content_type:?})"
-    );
+    ensure!(extension.is_some_and(responses::is_media), not_media());
     if extension == Some("svg")
         && let Some(reason) = crate::export::svg_hazard(&bytes)
     {

@@ -145,17 +145,22 @@ pub fn output_path(root: &Path, u: &Url, page: bool) -> Result<PathBuf> {
 }
 /// Where a response belongs: the file its path names or, where that would hide another response of
 /// the same path or not say what it is, one beside it that is named after its content.
-fn place(root: &Path, u: &Url, content_type: &str, bytes: &[u8]) -> Result<PathBuf> {
+fn place(root: &Path, u: &Url, own: bool, content_type: &str, bytes: &[u8]) -> Result<PathBuf> {
     let plain = output_path(root, u, false)?;
-    let named = responses::names_its_type(u.path());
-    if (named || u.query().is_none())
+    let extension = responses::extension(content_type, bytes);
+    let named = responses::names_its_type(u.path())
+        && (own || extension.is_none_or(|e| responses::name_fits(u.path(), e)));
+    let folder = u.path().ends_with('/');
+    let page = extension.is_none_or(|e| e == "html");
+    if (named || (own && u.query().is_none() && (page || !folder)))
         && !plain.is_dir()
         && (!plain.exists() || std::fs::read(&plain)? == bytes)
     {
         return Ok(plain);
     }
     let text = |part: Option<&std::ffi::OsStr>| part.map(|s| s.to_string_lossy().into_owned());
-    let stem = text(if named {
+    // The name `output_path` gives to a folder is `index.html`.
+    let stem = text(if named || folder {
         plain.file_stem()
     } else {
         plain.file_name()
@@ -164,11 +169,15 @@ fn place(root: &Path, u: &Url, content_type: &str, bytes: &[u8]) -> Result<PathB
     let extension = if named {
         text(plain.extension())
     } else {
-        responses::extension(content_type, bytes).map(str::to_owned)
+        extension.map(str::to_owned)
     };
+    Ok(plain.with_file_name(by_content(&format!("{stem}-"), extension.as_deref(), bytes)))
+}
+
+fn by_content(stem: &str, extension: Option<&str>, bytes: &[u8]) -> String {
     let hash = &crate::cache::fingerprint(bytes)[..12];
     let extension = extension.map_or(String::new(), |e| format!(".{e}"));
-    Ok(plain.with_file_name(format!("{stem}-{hash}{extension}")))
+    format!("{stem}{hash}{extension}")
 }
 
 /// Save a response and record which address it answers; `false` when the file was there already.
@@ -180,17 +189,29 @@ pub(crate) fn keep(
     bytes: &[u8],
     content_type: String,
 ) -> Result<bool> {
-    let path = if same_site(u, base) {
-        place(site, u, &content_type, bytes)?
+    let own = same_site(u, base);
+    let (root, unnamed) = if own {
+        (site.to_path_buf(), site.join(responses::UNNAMED))
     } else {
         let host = u.host_str().context("address without a host")?;
-        place(
-            &site.join(responses::HOSTS).join(host),
-            u,
-            &content_type,
-            bytes,
-        )?
+        let root = site.join(responses::HOSTS).join(host);
+        (root.clone(), root)
     };
+    let save = |path: PathBuf| -> Result<(PathBuf, bool)> {
+        let new = !path.exists();
+        if new {
+            util::write(site, &path, bytes)?;
+        }
+        Ok((path, new))
+    };
+    let (path, new) = place(&root, u, own, &content_type, bytes)
+        .and_then(save)
+        .or_else(|_| {
+            // Not every address is a file name: `resize:fit:1400`, a whole address in one segment,
+            // `/200` beside `/200/300`. The index finds the file whatever it is called.
+            let extension = responses::extension(&content_type, bytes);
+            save(unnamed.join(by_content("", extension, bytes)))
+        })?;
     let stored = Stored {
         file: path
             .strip_prefix(site)?
@@ -199,10 +220,6 @@ pub(crate) fn keep(
         content_type,
         sha256: crate::cache::fingerprint(bytes),
     };
-    let new = !path.exists();
-    if new {
-        util::write(site, &path, bytes)?;
-    }
     index.record(u, base, stored);
     Ok(new)
 }
