@@ -3,7 +3,7 @@
 //! Nothing here invents content: text, links and keys come from the capture;
 //! behavior comes from recovered state machines; what is neither stays a gap.
 use super::jsx::Jsx;
-use super::naming::{component_name, section_name};
+use super::naming::names;
 use super::ts::{ex_ts, ident, kebab, ts_string, type_name};
 use super::ui::{self, wrapper_name};
 use super::{
@@ -89,6 +89,12 @@ impl<'a> Cx<'a> {
         } else {
             format!("@/data/{}/{}", self.ns, kebab(name))
         }
+    }
+
+    /// Is there no component yet that would be written to the same file?
+    fn is_free(&self, name: &str) -> bool {
+        let file = kebab(name);
+        !self.names.values().any(|taken| kebab(taken) == file)
     }
 
     /// The class strings hold the looks of every state (see [`StyleBridge::translates_states`]).
@@ -262,7 +268,7 @@ fn part_with(
     if kind != Kind::Frame || n.attr("role").is_some_and(of_controls) {
         skip.push("role");
     }
-    // Parts refer to each other by ids of Base UI's own.
+    // Parts refer to each other by ids of Base UI's own. A name from elsewhere on the page stays.
     if kind != Kind::Frame && !n.attr("id").is_some_and(|id| cx.targets.contains(id)) {
         skip.push("id");
     }
@@ -1744,8 +1750,165 @@ fn styles_differ(cx: &Cx<'_>, instances: &[NodeId]) -> Option<String> {
     None
 }
 
+/// Can the component be rendered by name wherever its markup stands? The others need something
+/// from the page.
+fn is_seed(m: &Match) -> bool {
+    match m.primitive {
+        Primitive::Tabs
+        | Primitive::ToggleGroup
+        | Primitive::Toggle
+        | Primitive::Accordion
+        | Primitive::Switch => true,
+        Primitive::Collapsible => parts(m, "Trigger").iter().all(|t| t.node != m.root),
+        _ => false,
+    }
+}
+
+/// The element a component stands for.
+fn root_of(cx: &Cx<'_>, m: &Match) -> Option<NodeId> {
+    let root = || {
+        parts(m, "Root")
+            .first()
+            .or(parts(m, "").first())
+            .map(|p| p.node)
+    };
+    cx.linked(m).map(|l| l.scope).or_else(root)
+}
+
+/// Everything a component writes: its element, or its parts where they stand apart.
+fn pieces(cx: &Cx<'_>, m: &Match) -> Vec<NodeId> {
+    let apart: Vec<NodeId> = match m.primitive {
+        Primitive::Dialog => ["Trigger", "Popup"].map(|p| parts(m, p)).concat(),
+        Primitive::Collapsible if !is_seed(m) => ["Trigger", "Panel"].map(|p| parts(m, p)).concat(),
+        _ => return root_of(cx, m).into_iter().collect(),
+    }
+    .iter()
+    .map(|p| p.node)
+    .collect();
+    apart
+}
+
+/// Can one component stand for two controls of a kind?
+#[derive(PartialEq)]
+enum Twin {
+    /// Their markup is the same but for what links their parts.
+    Same,
+    /// The words are the same and something else is not.
+    Close(String),
+    No,
+}
+
+fn twin_gap(m: &Match, why: &str) -> String {
+    format!(
+        "it also stands for the control at node {}, which differs: {why}",
+        m.root
+    )
+}
+
+fn twin(cx: &Cx<'_>, a: &Match, b: &Match) -> Twin {
+    let doc = cx.doc;
+    let (first, second) = (pieces(cx, a), pieces(cx, b));
+    // Two controls in one element are not one control seen twice.
+    if first.len() != second.len() || first.iter().any(|n| second.contains(n)) {
+        return Twin::No;
+    }
+    let own = |id: &str| {
+        let node = doc.by_id.get(id).copied();
+        let mut around = node
+            .into_iter()
+            .chain(node.into_iter().flat_map(|n| doc.ancestors(n)));
+        node.is_none() || around.any(|n| first.contains(&n) || second.contains(&n))
+    };
+    let mut result = Twin::Same;
+    let mut pairs: Vec<(NodeId, NodeId)> = first.iter().copied().zip(second.clone()).collect();
+    while let Some((x, y)) = pairs.pop() {
+        let (n, o) = (doc.node(x), doc.node(y));
+        if n.tag != o.tag {
+            return Twin::No;
+        }
+        if n.text.is_some() {
+            let text = |id| collapse_ws(&doc.run_text(&doc.text_run(id)));
+            if text(x) != text(y) {
+                return Twin::No;
+            }
+            continue;
+        }
+        for name in n.attrs.keys().chain(o.attrs.keys()) {
+            let (v, w) = (n.attr(name), o.attr(name));
+            if v == w || links_parts(cx, name, [v, w], &own) {
+                continue;
+            }
+            // How it looks and what it was set to; anything else is content.
+            let minor = matches!(
+                name.as_str(),
+                "class"
+                    | "style"
+                    | "id"
+                    | "for"
+                    | "name"
+                    | "form"
+                    | "list"
+                    | "open"
+                    | "checked"
+                    | "selected"
+                    | "hidden"
+                    | "inert"
+            ) || matches!(
+                name.strip_prefix("aria-"),
+                Some(
+                    "selected"
+                        | "expanded"
+                        | "pressed"
+                        | "checked"
+                        | "current"
+                        | "hidden"
+                        | "labelledby"
+                        | "describedby"
+                )
+            );
+            if !minor {
+                return Twin::No;
+            }
+            result = Twin::Close(format!("`{name}` of its <{}>", n.tag));
+        }
+        let kids = |id| crate::semantic::components::aligned_children(doc, id);
+        let (k, l) = (kids(x), kids(y));
+        if k.len() != l.len() {
+            return Twin::No;
+        }
+        pairs.extend(k.into_iter().zip(l));
+    }
+    result
+}
+
+/// Does an attribute only tie the parts of a control together, or is it for scripts? `own` tells
+/// the ids of the controls compared.
+fn links_parts(
+    cx: &Cx<'_>,
+    name: &str,
+    values: [Option<&str>; 2],
+    own: &dyn Fn(&str) -> bool,
+) -> bool {
+    let all = |test: &dyn Fn(&str) -> bool| values.iter().all(|v| v.is_some_and(test));
+    match name {
+        "id" => !values.iter().flatten().any(|id| cx.targets.contains(id)),
+        "tabindex" | "headers" => true,
+        "aria-controls"
+        | "aria-labelledby"
+        | "aria-describedby"
+        | "aria-owns"
+        | "aria-activedescendant"
+        | "aria-details" => {
+            let mut ids = values.iter().flatten().flat_map(|v| v.split_whitespace());
+            ids.all(own)
+        }
+        // A gradient or a mask that a drawing refers to within itself.
+        _ => name.starts_with("data-") || all(&|v| v.contains("url(#")),
+    }
+}
+
 /// Components for repeated structures whose name and every varying slot are semantic.
-fn group_components(cx: &mut Cx<'_>, taken: &BTreeSet<String>, out: &mut Emitted) {
+fn group_components(cx: &mut Cx<'_>, out: &mut Emitted) {
     let doc = cx.doc;
     let a = cx.a;
     // Pattern parts are rendered by the pattern emitters, never as group instances.
@@ -1765,7 +1928,7 @@ fn group_components(cx: &mut Cx<'_>, taken: &BTreeSet<String>, out: &mut Emitted
                 )
         })
         .collect();
-    let mut used: BTreeSet<String> = taken.clone();
+    let mut used: BTreeSet<String> = BTreeSet::new();
     struct Pending {
         name: String,
         group: usize,
@@ -1805,7 +1968,7 @@ fn group_components(cx: &mut Cx<'_>, taken: &BTreeSet<String>, out: &mut Emitted
             continue;
         }
         let name = g.component_name.clone().unwrap();
-        if ui::is_wrapper_name(&name) || !used.insert(name.clone()) {
+        if ui::is_wrapper_name(&name) || !cx.is_free(&name) || !used.insert(kebab(&name)) {
             out.skipped_groups.push(format!(
                 "`{name}` ({} instances, first node {}): the name is already used by another component or a ui wrapper",
                 g.instances.len(),
@@ -2149,11 +2312,13 @@ pub fn emit(a: &PageAnalysis, opts: &EmitOptions<'_>) -> Emitted {
         ns: opts.namespace.to_owned(),
         targets: targets(doc),
     };
-    // Names; duplicate usage of the same component is emitted once.
-    let mut by_name: BTreeMap<String, usize> = BTreeMap::new();
+    // Names; what is written the same way is one component. A project is emitted twice, first
+    // to learn which matches are placed (see `switches`), so what decides here is the markup:
+    // class names differ between the two.
     let mut also: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut emittable: Vec<&Match> = Vec::new();
     let mut name_sources: BTreeMap<usize, String> = BTreeMap::new();
+    let mut twin_gaps: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for m in &a.recognition.matches {
         if !supported(m.primitive) {
             continue;
@@ -2175,63 +2340,71 @@ pub fn emit(a: &PageAnalysis, opts: &EmitOptions<'_>) -> Emitted {
             });
             continue;
         }
-        let own = component_name(doc, m).and_then(|(name, src)| {
-            if !ui::is_wrapper_name(&name) {
-                return Some((name, src));
-            }
-            // The name is a ui wrapper's: qualify it with the nearest named ancestor.
-            let anc = doc.ancestors(m.root).find_map(|a| {
-                let n = doc.node(a);
-                n.attr("data-component").map(str::to_owned).or_else(|| {
-                    n.classes
-                        .iter()
-                        .find(|c| {
-                            c.len() >= 3
-                                && !crate::semantic::components::is_state_class(c)
-                                && !crate::semantic::components::is_utility_class(c)
-                        })
-                        .cloned()
-                })
-            })?;
-            let qualified = super::ts::join_words(&[&anc, &name]);
-            (!ui::is_wrapper_name(&qualified))
-                .then(|| (qualified, format!("{src}, qualified by ancestor `{anc}`")))
-        });
-        // Identical usage: the same parts with the same keys and visible text.
-        let same_usage = |first: usize| {
-            let sig = |x: &Match| -> Vec<(String, Option<String>, String)> {
-                x.parts
-                    .iter()
-                    .map(|p| (p.part.clone(), p.key.clone(), doc.visible_text(p.node, 80)))
-                    .collect()
-            };
-            let other = &a.recognition.matches[first];
-            other.primitive == m.primitive && other.label == m.label && sig(other) == sig(m)
-        };
-        let free = |name: &str| by_name.get(name).is_none_or(|first| same_usage(*first));
-        let named = own.clone().filter(|(name, _)| free(name)).or_else(|| {
-            section_name(doc, m).filter(|(name, _)| !ui::is_wrapper_name(name) && free(name))
-        });
-        match named {
-            Some((name, source)) => {
-                name_sources.insert(m.id, source);
-                if let Some(first) = by_name.get(&name) {
-                    also.entry(*first).or_default().push(m.id);
-                    continue;
-                }
-                by_name.insert(name.clone(), m.id);
-                cx.names.insert(m.id, name);
-                emittable.push(m);
-            }
-            None => out.skipped.push(Skipped {
-                match_id: m.id,
-                primitive: m.primitive,
-                reason: match own {
-                    Some((name, _)) => format!("name `{name}` is already used by a different pattern; no further semantic name is derivable"),
-                    None => "no semantic name: no data-component, class block, accessible name or section heading on the pattern".into(),
-                },
-            }),
+        let of_kind = emittable.iter().filter(|e| e.primitive == m.primitive);
+        let twins: Vec<(usize, Twin)> = of_kind.map(|e| (e.id, twin(&cx, e, m))).collect();
+        if let Some((first, _)) = twins.iter().find(|(_, t)| *t == Twin::Same) {
+            also.entry(*first).or_default().push(m.id);
+            continue;
         }
+        let names = names(doc, m);
+        if let Some((name, source)) = names.iter().find(|(name, _)| cx.is_free(name)) {
+            cx.names.insert(m.id, name.clone());
+            name_sources.insert(m.id, source.clone());
+            emittable.push(m);
+            continue;
+        }
+        let close = twins.iter().find_map(|(first, t)| match t {
+            Twin::Close(why) => Some((*first, why)),
+            _ => None,
+        });
+        if let Some((first, why)) = close {
+            also.entry(first).or_default().push(m.id);
+            twin_gaps.entry(first).or_default().push(twin_gap(m, why));
+            continue;
+        }
+        out.skipped.push(Skipped {
+            match_id: m.id,
+            primitive: m.primitive,
+            reason: match names.own {
+                Some((name, _)) => format!("name `{name}` is already used by a different pattern; no further semantic name is derivable"),
+                None => "no semantic name: no data-component, class block, accessible name or section heading on the pattern".into(),
+            },
+        });
+    }
+    // The same markup can look different by where it stands. The styles of a shared component
+    // are the first usage's, so a usage with other ones gets a component of its own.
+    if cx.states() {
+        for first in emittable.clone().into_iter().filter(|m| is_seed(m)) {
+            let mut kept: Vec<&Match> = vec![first];
+            for id in also.remove(&first.id).unwrap_or_default() {
+                let m = &a.recognition.matches[id];
+                let differs = |k: &Match| {
+                    let mut pairs = pieces(&cx, k).into_iter().zip(pieces(&cx, m));
+                    pairs.find_map(|(a, b)| styles_differ(&cx, &[a, b]))
+                };
+                let alike = kept.iter().find(|k| differs(k).is_none()).copied();
+                let names = names(doc, m);
+                let free = names.iter().find(|(name, _)| cx.is_free(name));
+                match (alike, free) {
+                    (None, Some((name, source))) => {
+                        cx.names.insert(id, name.clone());
+                        name_sources.insert(id, source.clone());
+                        emittable.push(m);
+                        kept.push(m);
+                    }
+                    (None, None) => {
+                        let why = differs(first).unwrap_or_default();
+                        twin_gaps
+                            .entry(first.id)
+                            .or_default()
+                            .push(twin_gap(m, &why));
+                        also.entry(first.id).or_default().push(id);
+                    }
+                    (Some(k), _) => also.entry(k.id).or_default().push(id),
+                }
+            }
+        }
+        emittable.sort_by_key(|m| m.id);
     }
     for m in &a.recognition.matches {
         if !supported(m.primitive) && !out.skipped.iter().any(|s| s.match_id == m.id) {
@@ -2243,51 +2416,30 @@ pub fn emit(a: &PageAnalysis, opts: &EmitOptions<'_>) -> Emitted {
             });
         }
     }
-    let taken: BTreeSet<String> = cx.names.values().cloned().collect();
-    group_components(&mut cx, &taken, &mut out);
+    group_components(&mut cx, &mut out);
     // A pattern that needs no props can be rendered by name wherever another component's
     // content contains it (a tab set inside an accordion panel).
-    for m in &emittable {
-        let seed = match m.primitive {
-            Primitive::Tabs
-            | Primitive::ToggleGroup
-            | Primitive::Toggle
-            | Primitive::Accordion
-            | Primitive::Switch => true,
-            Primitive::Collapsible => parts(m, "Trigger").iter().all(|t| t.node != m.root),
-            _ => false,
+    let is_part_of_another = |id: usize, node: NodeId| {
+        let mut others = a.recognition.matches.iter().filter(|o| o.id != id);
+        others.any(|o| o.parts.iter().any(|p| p.node == node))
+    };
+    let mut usages: Vec<(usize, usize)> = Vec::new();
+    for m in emittable.iter().filter(|m| is_seed(m)) {
+        let same = also.get(&m.id).into_iter().flatten();
+        usages.extend(same.chain([&m.id]).map(|id| (*id, m.id)));
+    }
+    usages.sort();
+    for (id, component) in usages {
+        let Some(node) = root_of(&cx, &a.recognition.matches[id]) else {
+            continue;
         };
-        let root_of = |m: &Match| {
-            cx.linked(m).map(|l| l.scope).or_else(|| {
-                parts(m, "Root")
-                    .first()
-                    .or(parts(m, "").first())
-                    .map(|p| p.node)
-            })
-        };
-        let root_node = root_of(m);
-        let is_other_part = a
-            .recognition
-            .matches
-            .iter()
-            .any(|o| o.id != m.id && o.parts.iter().any(|p| Some(p.node) == root_node));
-        if let (true, Some(node)) = (seed && !is_other_part, root_node) {
-            let name = cx.names[&m.id].clone();
-            // Identical usages elsewhere on the page render the same component.
-            let usages = std::iter::once((m.id, node)).chain(
-                also.get(&m.id)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|dup| Some((*dup, root_of(&a.recognition.matches[*dup])?))),
-            );
-            for (id, node) in usages.collect::<Vec<_>>() {
-                if let std::collections::hash_map::Entry::Vacant(slot) = cx.group_calls.entry(node)
-                {
-                    slot.insert((name.clone(), format!("<{name} />")));
-                    out.placed_matches.insert(id);
-                }
-            }
+        if cx.group_calls.contains_key(&node) || is_part_of_another(id, node) {
+            continue;
         }
+        let name = cx.names[&component].clone();
+        let call = format!("<{name} />");
+        cx.group_calls.insert(node, (name, call));
+        out.placed_matches.insert(id);
     }
     // Nested patterns (an accordion inside a dialog).
     let mut nested_of: BTreeMap<usize, Vec<&Match>> = BTreeMap::new();
@@ -2360,7 +2512,8 @@ pub fn emit(a: &PageAnalysis, opts: &EmitOptions<'_>) -> Emitted {
             _ => Err("unsupported".into()),
         };
         match result {
-            Ok(c) => {
+            Ok(mut c) => {
+                c.gaps.extend(twin_gaps.remove(&m.id).unwrap_or_default());
                 let file = cx.comp_path(&name);
                 let mut source = format!(
                     "// Generated by `mochi semantic` from rule `{}` (confidence {:.2}).\n// Evidence and gaps: see the semantic report. Original class names are kept until the styles workstream replaces them.\n{}",

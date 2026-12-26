@@ -1,9 +1,11 @@
 //! Component names for emitted compositions: `data-component` of the nearest
 //! element, else the root's BEM class block, else the accessible name, else the
-//! `id` of the one panel it opens, else the heading of its section; never an
-//! index or a hash. Returns the name with the evidence it came from.
+//! `id` of the one panel it opens, else a heading above it, else what it says
+//! first; never an index or a hash. Every name comes with its evidence.
 use super::ts::join_words;
-use crate::semantic::ir::Doc;
+use super::ui::is_wrapper_name;
+use crate::semantic::components::{is_state_class, is_utility_class, words};
+use crate::semantic::ir::{Doc, Node, NodeId, is_blank};
 use crate::semantic::patterns::{Match, Primitive};
 
 fn noun(p: Primitive) -> &'static str {
@@ -59,34 +61,92 @@ fn panel_id<'a>(doc: &'a Doc, m: &Match) -> Option<&'a str> {
     doc.node(panel.node).attr("id").filter(|id| {
         id.chars()
             .all(|c| c.is_ascii_alphabetic() || matches!(c, '-' | '_'))
-            && crate::semantic::components::words(id)
-                .iter()
-                .any(|w| w.len() >= 3)
+            && words(id).iter().any(|w| w.len() >= 3)
     })
 }
 
-pub fn component_name(doc: &Doc, m: &Match) -> Option<(String, String)> {
-    let root = doc.node(m.root);
+/// A name and what it was read from.
+pub type Name = (String, String);
+
+/// The names a match can go by, best first.
+#[derive(Default)]
+pub struct Names {
+    /// What the pattern itself is called.
+    pub own: Option<Name>,
+    /// After the headings it stands under and, when its own name does not tell it apart, after
+    /// what its first members say.
+    pub others: Vec<Name>,
+}
+
+impl Names {
+    pub fn iter(&self) -> impl Iterator<Item = &Name> {
+        self.own.iter().chain(&self.others)
+    }
+}
+
+pub fn names(doc: &Doc, m: &Match) -> Names {
+    let own = component_name(doc, m).and_then(|name| qualified(doc, m, name));
+    let noun = noun(m.primitive);
+    let headings = headings(doc, m);
+    let of_heading = |text: &String, rest: &str| {
+        let source = format!("heading `{text}` above it");
+        (join_words(&[text, rest]), source)
+    };
+    let mut others: Vec<Name> = headings.iter().map(|h| of_heading(h, noun)).collect();
+    if let Some((own, _)) = &own {
+        others.extend(headings.iter().map(|h| of_heading(h, own)));
+        if let Some(said) = first_words(doc, m) {
+            let source = format!("what it says first, `{said}`");
+            others.push((join_words(&[&said, noun]), source));
+        }
+    }
+    others.retain(|(name, _)| is_component_name(name) && !is_wrapper_name(name));
+    Names { own, others }
+}
+
+/// A name that is a ui wrapper's gets the nearest named ancestor in front.
+fn qualified(doc: &Doc, m: &Match, (name, source): Name) -> Option<Name> {
+    if !is_wrapper_name(&name) {
+        return Some((name, source));
+    }
+    let around = doc.ancestors(m.root).find_map(|a| {
+        let n = doc.node(a);
+        let class = || {
+            n.classes
+                .iter()
+                .find(|c| c.len() >= 3 && !is_state_class(c) && !is_utility_class(c))
+        };
+        n.attr("data-component")
+            .or_else(|| class().map(String::as_str))
+    })?;
+    let name = join_words(&[around, &name]);
+    let source = format!("{source}, qualified by ancestor `{around}`");
+    (!is_wrapper_name(&name)).then_some((name, source))
+}
+
+fn component_name(doc: &Doc, m: &Match) -> Option<Name> {
+    // A lone toggle is its own root's only content: what the root does not say, it does.
+    let toggle = m.parts.iter().filter(|_| m.primitive == Primitive::Toggle);
+    let elements: Vec<&Node> = std::iter::once(m.root)
+        .chain(toggle.map(|p| p.node))
+        .map(|n| doc.node(n))
+        .collect();
+    let label = m.label.clone().or_else(|| elements.last()?.name.clone());
+    let label = label.filter(|l| !l.is_empty());
     let own = std::iter::once(m.root)
         .chain(doc.ancestors(m.root))
-        .find_map(|n| {
-            doc.node(n)
-                .attr("data-component")
-                .map(|d| (d.to_owned(), n))
-        });
-    let class = root
-        .classes
-        .iter()
-        .filter(|c| {
-            !crate::semantic::components::is_state_class(c)
-                && !crate::semantic::components::is_utility_class(c)
-        })
-        .max_by_key(|c| c.len())
-        .cloned();
+        .find_map(|n| doc.node(n).attr("data-component"));
+    let class = elements.iter().find_map(|n| {
+        let named = n.classes.iter();
+        named
+            .filter(|c| !is_state_class(c) && !is_utility_class(c))
+            .max_by_key(|c| c.len())
+            .filter(|c| c.len() >= 3)
+    });
     let n = noun(m.primitive);
     // `faq-accordion` needs no second noun, `faq` does.
     let with_noun = |c: &str| {
-        let words = crate::semantic::components::words(c);
+        let words = words(c);
         let describing = words
             .last()
             .is_some_and(|w| SELF_DESCRIBING.contains(&w.as_str()));
@@ -96,10 +156,10 @@ pub fn component_name(doc: &Doc, m: &Match) -> Option<(String, String)> {
             join_words(&[c, n])
         }
     };
-    let (base, source): (String, String) = if let Some((dc, _)) = own {
-        let label = m.label.clone().unwrap_or_default();
+    let (base, source): Name = if let Some(dc) = own {
+        let label = label.unwrap_or_default();
         (
-            join_words(&[&dc, &label, n]),
+            join_words(&[dc, &label, n]),
             format!(
                 "data-component `{dc}`{}",
                 if label.is_empty() {
@@ -109,9 +169,9 @@ pub fn component_name(doc: &Doc, m: &Match) -> Option<(String, String)> {
                 }
             ),
         )
-    } else if let Some(c) = class.filter(|c| c.len() >= 3) {
-        (with_noun(&c), format!("root class `{c}`"))
-    } else if let Some(label) = m.label.clone().filter(|l| !l.is_empty()) {
+    } else if let Some(c) = class {
+        (with_noun(c), format!("root class `{c}`"))
+    } else if let Some(label) = label {
         (
             join_words(&[&label, n]),
             format!("accessible name `{label}`"),
@@ -123,23 +183,80 @@ pub fn component_name(doc: &Doc, m: &Match) -> Option<(String, String)> {
     is_component_name(&base).then_some((base, source))
 }
 
-/// A name from the heading of the section around a match (`Themes` -> `ThemesTabs`): for what has
-/// no name of its own, and to tell apart what shares one. A long heading is a sentence, not a name.
-pub fn section_name(doc: &Doc, m: &Match) -> Option<(String, String)> {
-    let section = doc
-        .ancestors(m.root)
-        .find(|a| matches!(doc.node(*a).tag.as_str(), "section" | "article"))?;
-    let heading = doc
-        .descendants(section)
-        .into_iter()
-        .take_while(|n| *n != m.root)
-        .find(|n| doc.node(*n).role() == Some("heading"))?;
-    let text = doc.visible_text(heading, 60);
-    if crate::semantic::components::words(&text).len() > 4 {
-        return None;
+/// More words than this are a sentence, not a name.
+const MAX_WORDS: usize = 4;
+
+/// The headings a match stands under, nearest first, out to the landmark around it.
+fn headings(doc: &Doc, m: &Match) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut inside = m.root;
+    for around in doc.ancestors(m.root) {
+        let children = doc.element_children(around);
+        let before: Vec<NodeId> = children.take_while(|c| *c != inside).collect();
+        let tag = doc.node(around).tag.as_str();
+        // The title right above it; in a section also one with an introduction under it.
+        let title = before
+            .iter()
+            .rev()
+            .find_map(|c| title(doc, *c))
+            .or_else(|| {
+                let mut all = before.iter().flat_map(|c| doc.descendants(*c));
+                let first = all.find(|n| doc.node(*n).role() == Some("heading"));
+                first.filter(|_| matches!(tag, "section" | "article"))
+            });
+        if let Some(title) = title {
+            let text = doc.visible_text(title, 60);
+            let len = words(&text).len();
+            if (1..=MAX_WORDS).contains(&len) && !out.contains(&text) {
+                out.push(text);
+            }
+        }
+        let landmark = matches!(
+            tag,
+            "main" | "header" | "footer" | "nav" | "aside" | "dialog" | "body"
+        );
+        if landmark {
+            break;
+        }
+        inside = around;
     }
-    let name = join_words(&[&text, noun(m.primitive)]);
-    is_component_name(&name).then(|| (name, format!("heading `{text}` of its section")))
+    out
+}
+
+/// The heading an element is: itself, or the one it holds with at most links and buttons beside it.
+fn title(doc: &Doc, id: NodeId) -> Option<NodeId> {
+    let heading = |n: &NodeId| doc.node(*n).role() == Some("heading");
+    let within: Vec<NodeId> = std::iter::once(id).chain(doc.descendants(id)).collect();
+    let mut found = within.iter().copied().filter(heading);
+    let (title, None) = (found.next()?, found.next()) else {
+        return None;
+    };
+    let told_by =
+        |n: NodeId| n == title || matches!(doc.node(n).role(), Some("link" | "button" | "heading"));
+    let elsewhere = within.iter().any(|n| {
+        let text = doc.node(*n).text.as_deref();
+        text.is_some_and(|t| !is_blank(t)) && !doc.ancestors(*n).any(told_by)
+    });
+    (!elsewhere).then_some(title)
+}
+
+/// The labels of the first members, as many as make a short name.
+fn first_words(doc: &Doc, m: &Match) -> Option<String> {
+    let members = m
+        .parts
+        .iter()
+        .filter(|p| matches!(p.part.as_str(), "Tab" | "Toggle" | "Trigger"))
+        .map(|p| doc.visible_text(p.node, 60));
+    let mut said: Vec<String> = Vec::new();
+    let mut len = 0;
+    for label in m.label.iter().cloned().chain(members) {
+        len += words(&label).len();
+        if len > MAX_WORDS {
+            break;
+        }
+        said.push(label);
+    }
+    Some(said.join(" ")).filter(|s| !s.is_empty())
 }
 
 fn is_component_name(name: &str) -> bool {

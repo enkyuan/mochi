@@ -476,10 +476,112 @@ fn controls_that_share_a_name_or_have_none_are_named_after_their_section() {
     let a = PageAnalysis::from_parts("x", doc, Vec::new());
     let e = emit::emit(&a, &EmitOptions::default());
     let names: Vec<_> = e.components.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["ExamplesTabs", "ThemesTabs", "IntegrationsTabs"]);
-    let reasons: Vec<_> = e.skipped.iter().map(|s| s.reason.as_str()).collect();
-    assert_eq!(reasons.len(), 1, "{reasons:?}");
-    assert!(reasons[0].contains("`ExamplesTabs` is already used"));
+    // A long heading is no name; what the control says first is one.
+    let expected = [
+        "ExamplesTabs",
+        "ThemesTabs",
+        "ExamplesFirst3Tabs",
+        "IntegrationsTabs",
+    ];
+    assert_eq!(names, expected);
+    assert!(e.skipped.is_empty(), "{:?}", e.skipped);
+}
+
+#[test]
+fn controls_with_the_same_words_and_other_content_are_two_components() {
+    let plan = |name: &str, month: &str, year: &str| {
+        format!(
+            r#"<section><h3>{name}</h3><div role="group" aria-label="Billing" class="billing">
+            <button aria-pressed="true">Monthly</button><button aria-pressed="false">Yearly</button></div>
+            <p class="price">{month}</p><p class="price" hidden>{year}</p></section>"#
+        )
+    };
+    let page = [
+        plan("Basic", "$10", "$100"),
+        plan("Pro", "$20", "$200"),
+        plan("Basic", "$10", "$100"),
+    ];
+    let a = PageAnalysis::from_parts("x", Doc::from_html(&page.concat()), Vec::new());
+    let e = emit::emit(
+        &a,
+        &EmitOptions {
+            style: &Translated,
+            page: true,
+            ..Default::default()
+        },
+    );
+    let names: Vec<_> = e.components.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["BillingToggleGroup", "ProToggleGroup"]);
+    // Only the plan that is there twice is written once.
+    assert_eq!(e.components[0].also_matches, [2]);
+    assert!(e.components[1].also_matches.is_empty());
+    let page = &e.page.as_ref().unwrap().jsx;
+    assert_eq!(page.matches("<BillingToggleGroup />").count(), 2, "{page}");
+    assert_eq!(page.matches("<ProToggleGroup />").count(), 1, "{page}");
+    assert!(e.files[&e.components[1].file].contains("$200"));
+}
+
+#[test]
+fn two_components_never_share_a_file() {
+    let faq = |n: u8, question: &str| {
+        format!(
+            r#"<div class="faq"><div><button aria-expanded="false" aria-controls="a{n}">{question}</button><div id="a{n}" hidden>x</div></div>
+            <div><button aria-expanded="false" aria-controls="b{n}">Who pays for it in the end?</button><div id="b{n}" hidden>y</div></div></div>"#
+        )
+    };
+    let page = format!(
+        "<section><h2>FAQ</h2>{}<p>More</p>{}</section>",
+        faq(1, "What is it?"),
+        faq(2, "Can I leave?")
+    );
+    let (e, _) = emit_html(&page);
+    let files: Vec<_> = e.components.iter().map(|c| c.file.as_str()).collect();
+    // `FAQAccordion`, after the heading, would be written over `FaqAccordion`.
+    let expected = [
+        "src/components/faq-accordion.tsx",
+        "src/components/can-i-leave-accordion.tsx",
+    ];
+    assert_eq!(files, expected);
+}
+
+/// Classes by where an element stands, as the translated ones are.
+struct ByPlace;
+impl emit::StyleBridge for ByPlace {
+    fn class_name(&self, doc: &Doc, node: usize, _original: &[String]) -> String {
+        let dark = doc.ancestors(node).any(|a| doc.node(a).tag == "header");
+        (if dark { "text-white" } else { "text-black" }).to_owned()
+    }
+    fn translates_states(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn the_same_control_in_another_look_is_a_component_of_its_own() {
+    let toggle = r#"<div><button class="theme" aria-pressed="false">Dark</button></div>"#;
+    let emit = |page: String| {
+        let a = PageAnalysis::from_parts("x", Doc::from_html(&page), Vec::new());
+        let options = EmitOptions {
+            style: &ByPlace,
+            page: true,
+            ..Default::default()
+        };
+        emit::emit(&a, &options)
+    };
+    let e = emit(format!(
+        "<header>{toggle}</header><main><h2>Reading</h2>{toggle}{toggle}</main>"
+    ));
+    let names: Vec<_> = e.components.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["ThemeToggle", "ReadingToggle"], "{:?}", e.skipped);
+    assert_eq!(e.components[1].also_matches.len(), 1);
+    assert_eq!(e.placed_matches.len(), 3);
+    // Without a name for it the first one stands for it, and the report says so.
+    let e = emit(format!("<header>{toggle}</header><main>{toggle}</main>"));
+    let gaps = &e.components[0].gaps;
+    assert!(
+        gaps.iter().any(|g| g.contains("it also stands for")),
+        "{gaps:?}"
+    );
 }
 
 // ---- repeated components ------------------------------------------------------------
