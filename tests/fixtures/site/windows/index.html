@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fixture windows</title>
+<meta name="description" content="Menus, lists and windows that stand in the page all the time and are only shown.">
+<link rel="icon" type="image/png" href="/_astro/reference.png">
+<link rel="stylesheet" href="/styles/site.css">
+<link rel="stylesheet" href="/windows/windows.css">
+<script defer src="/windows/windows.js"></script>
+</head>
+<body><header><a href="/">Fixture</a> <a href="/controls/">Controls</a> <a href="/menus/">Menus</a></header>
+<main>
+<h1>Fixture windows</h1>
+<section class="row" aria-label="Orders">
+<div class="holder"><button type="button" class="push" id="filter" aria-haspopup="menu" aria-expanded="false" aria-controls="filter-menu">Filter</button><div class="choices" role="menu" id="filter-menu" hidden><a class="choices__item" role="menuitem" href="/pricing">Prices</a><button type="button" class="choices__item" role="menuitemcheckbox" aria-checked="false">Sold</button><button type="button" class="choices__item" role="menuitem">Reset</button></div></div>
+<div class="holder"><button type="button" class="push" id="language" aria-haspopup="listbox" aria-expanded="false" aria-controls="languages" aria-label="Language">English</button><ul class="languages" role="listbox" id="languages" aria-label="Language"><li class="languages__item" role="option" aria-selected="true">English</li><li class="languages__item" role="option" aria-selected="false">Suomi</li><li class="languages__item" role="option" aria-selected="false">Frysk</li></ul></div>
+<button type="button" class="push" id="share" aria-expanded="false">Share</button>
+<button type="button" class="push" id="join" aria-haspopup="dialog" aria-controls="news">Newsletter</button>
+<button type="button" class="push" id="settings">Settings</button>
+<button type="button" class="push" popovertarget="note">Note</button><div popover id="note" class="note"><p>Shown by the browser alone.</p></div>
+<button type="button" class="term" aria-describedby="iban">IBAN</button><span class="bubble" role="tooltip" id="iban">The number of a bank account</span>
+</section>
+<p>Every window on this page is in it from the start. Only the one behind the button Share is made when it is asked for, and a script measures where it goes.</p>
+</main>
+<div class="shade"></div>
+<div class="news" id="news" role="dialog" aria-modal="true" aria-labelledby="news-title" inert><h2 class="news__title" id="news-title">Once a month</h2><p>What is new, in one letter.</p><button type="button" class="push" id="news-close">Not now</button></div>
+<dialog class="settings" id="settings-box" aria-label="Settings"><p>Nothing to set.</p><button type="button" class="push" id="settings-close">Done</button></dialog>
+<footer><a href="/">Home</a></footer>
+</body>
+</html>

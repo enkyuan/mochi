@@ -35,6 +35,12 @@ manifest for failed resources. `--extract` adds text, metadata and screenshots; 
 defaults to 200. Trackers and robots rules can be overridden with `--keep-trackers` and
 `--ignore-robots`. Set `MOCHI_CHROME` if browser discovery fails.
 
+When a site answers HTTP 429, mochi waits as long as the site asks (two minutes at most), then goes
+on more slowly. A page that is refused again and again is given up. A site that refuses eight
+addresses in a row is left alone, and the pages that were not tried are listed under `skipped` in the
+manifest. So is a page that answers with a bot check: mochi does not try to pass one. Robots rules
+may set a `Crawl-delay` between pages; 30 seconds is the most it waits.
+
 The crates.io package is `mochi-web`; the executable and Rust library are named `mochi`.
 
 ## Output
@@ -49,6 +55,8 @@ example/
     about/index.html
     _next/static/...       # when present on a Next.js site
     assets/...            # original asset paths vary by site
+    .mochi-responses/     # which file answers which address, query strings included; with
+                          # --source-evidence also pictures, fonts and media from other hosts
   extract/                # only with --extract
     page-00000.json
     page-00000.txt
@@ -60,6 +68,7 @@ example/
     manifests/page-00000.json
     pages/page-00000-375x812.json
     screens/page-00000-375x812.png
+    states/page-00000-375x812.json # what the controls of the page do when they are operated
     report.json           # offline validation and completeness summary
     project.json          # offline model, after model-project
 ```
@@ -112,8 +121,14 @@ descriptors, active `::before`/`::after` styles, resource observations, and view
 It captures the initial state at 375x812, 768x1024, and 1440x900; override with, for example,
 `--source-viewports 375x812,1440x900`. Sizes are CSS pixels with device scale 1; this changes
 viewport dimensions, not the browser's user agent or touch mode. The observed color scheme
-is recorded; themes and controls are not automatically toggled. Fonts get a bounded readiness
+is recorded; themes are not automatically toggled. Fonts get a bounded readiness
 wait. Screenshots are references, not proof that an application was reconstructed.
+
+After the snapshots, the capture opens the menus, tabs, dialogs and other controls of every page and
+records what each one does, up to 40 per page and size. It follows no links, sends no forms and lets
+only `GET`, `HEAD` and `OPTIONS` requests out. `--controls 0` turns it off, and
+`mochi operate <clone>` does the same later on the local copy: see
+[what the controls of a page do](docs/operate.md).
 
 `check-evidence <clone>` runs offline, validates the expected captures against per-page
 viewport manifests and the clone inventory, verifies screenshot hashes and dimensions,
@@ -134,10 +149,10 @@ capture rather than silently clipping content and claiming completeness.
 
 Blocked/unloaded stylesheets, missing images/fonts, open shadow roots, embedded frame/canvas/video
 content, and omitted sensitive control values are reported as issues. Closed shadow roots,
-other interaction states, animation timelines, and arbitrary-site fidelity are outside this
-capture scope. Font declarations and resource observations do not verify font binary metadata,
-licensing, or availability of every remote asset. Query variants remain distinct in source
-capture; the mirror retains its existing file-path collision reporting.
+states that operating single controls does not reach, animation timelines, and arbitrary-site
+fidelity are outside this capture scope. Font declarations and resource observations do not
+verify font binary metadata, licensing, or availability of every remote asset. Query variants
+remain distinct in source capture; the mirror retains its existing file-path collision reporting.
 
 `model-project <clone>` derives `reconstruction/project.json` offline from complete evidence.
 It preserves literal URLs/queries and full observations, pools styles by exact content hash,
@@ -267,6 +282,12 @@ isolate concurrent local filesystem changes. Edits are atomic per file, not acro
 [MIT](LICENSE).
 
 New exports use Bun, Base UI, Tailwind v4 and Motion. `components/ui` is reserved for Base UI primitives; styled compositions live in `components/compositions`. For editable typed components and scoped tokens, see the [authored source export](docs/authored-export.md). It consumes a reviewed semantic specification; automated semantic inference remains unfinished.
+
+### How close is a copy?
+
+One command clones a site, rebuilds it, and compares the two in a browser: matching pixels, text in
+place, what hovers and clicks do, where links lead, and how legible the source is, each against a
+target. See [duplication](docs/duplication.md). CI runs it on the test site of this repository.
 
 ### Reconstruction benchmarks
 

@@ -15,7 +15,7 @@ export function LinksNavigationMenu({ dropdowns, ...props }: Props) {
   return (
     <NavigationMenuRoot render={<div />} className="contents" {...props}>
       <NavigationMenuList render={<nav />} className="tw-nav tw-links">
-        <NavigationMenuItem value='products' render={<div />} className="tw-div">
+        <NavigationMenuItem value="products" render={<div />} className="tw-div">
           <NavigationMenuTrigger className="tw-button tw-nav-link">
             Products
           </NavigationMenuTrigger>
@@ -23,7 +23,7 @@ export function LinksNavigationMenu({ dropdowns, ...props }: Props) {
             {dropdowns.products}
           </NavigationMenuContent>
         </NavigationMenuItem>
-        <NavigationMenuItem value='features' render={<div />} className="tw-div">
+        <NavigationMenuItem value="features" render={<div />} className="tw-div">
           <NavigationMenuTrigger className="tw-button tw-nav-link">
             Features
           </NavigationMenuTrigger>

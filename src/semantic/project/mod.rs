@@ -1,11 +1,11 @@
 //! Whole-project assembly: every captured route becomes a TanStack Start file route whose page
 //! component renders the captured body with Base UI compositions and repeated-structure
-//! components in place; assets and fonts are copied with provenance; captured stylesheets
-//! come through the tokens pipeline as provisional styles. Missing pieces (final styles, behavior,
-//! motion, canvas/WebGL, scripts) stay explicit placeholders and gap entries in the report.
+//! components in place; assets and fonts are copied with provenance; the page's styles come
+//! translated, or as the captured stylesheets. Missing pieces (motion, canvas/WebGL, scripts and
+//! the behavior no composition has) stay explicit placeholders and gap entries in the report.
 //! Nothing here runs or embeds a recovered bundle.
 mod assets;
-mod head;
+pub(crate) mod head;
 mod inventory;
 mod refs;
 mod routes;
@@ -15,8 +15,9 @@ mod template;
 
 use super::emit::{self, EmitOptions, OriginalClasses};
 use super::ir::Doc;
-use super::{analyze_capture, report};
-use crate::evidence;
+use super::tokens::capture::{make_way, names_make_way};
+use super::{PageAnalysis, analyze_capture, report, switches};
+use crate::evidence::{self, Capture};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -205,7 +206,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
     ensure!(!plans.is_empty(), "no capturable route: {skipped_routes:?}");
     let origin = Url::parse(&plans[0].url)?;
     let route_paths: BTreeSet<String> = plans.iter().map(|p| p.path.clone()).collect();
-    let assets = assets::Assets::new(capture_dir, &origin);
+    let assets = assets::Assets::new(capture_dir, &origin)?;
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut gaps: Vec<String> = Vec::new();
     let mut route_reports = Vec::new();
@@ -214,10 +215,32 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
     let mut custom: BTreeSet<String> = BTreeSet::new();
     let mut sources: Vec<RouteSource> = Vec::new();
 
-    // Styles first: the translation decides which class names the markup carries.
+    // Every page is read and analyzed before the styles, which take most of the time: an
+    // incomplete capture is refused at once, and the translation needs the recognized controls.
+    let pages = plans
+        .iter()
+        .map(|plan| {
+            let capture = evidence::load(capture_dir, Path::new(&plan.evidence))
+                .with_context(|| format!("loading {}", plan.evidence))?;
+            let analysis = analyze_capture(capture_dir, &plan.evidence, &capture, true)
+                .with_context(|| format!("analyzing {}", plan.evidence))?;
+            Ok((capture, analysis))
+        })
+        .collect::<Result<Vec<(Capture, PageAnalysis)>>>()?;
+
+    let operated: Vec<bool> = (pages.iter())
+        .map(|(_, a)| a.doc.recorded.operated)
+        .collect();
+
+    // Then the styles: the translation decides which class names the markup carries.
     let mut gaps_styles: Vec<String> = Vec::new();
-    let translation = if opts.tokens && opts.styles == StyleSource::Translated {
-        match styles::translate_routes(capture_dir, &plans, None) {
+    let mut translation = if opts.tokens && opts.styles == StyleSource::Translated {
+        let rebuilt = pages.iter().map(|(_, a)| styles::Rebuilt {
+            switches: switches::collect(a),
+            recorded: a.doc.recorded.clone(),
+        });
+        let rebuilt = rebuilt.collect();
+        match styles::translate_routes(capture_dir, &plans, rebuilt, None) {
             Ok(t) => Some(t),
             Err(e) => {
                 gaps_styles.push(format!(
@@ -230,18 +253,45 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         None
     };
     gaps.append(&mut gaps_styles);
+    // The files that styles name, at the addresses the project serves them from.
+    if let Some(t) = &mut translation {
+        for (name, text) in [
+            ("tokens.css", &mut t.tokens_css),
+            ("at-rules.css", &mut t.at_rules_css),
+            ("recipes.css", &mut t.recipes_css),
+        ] {
+            *text = assets.rewrite_css(text, &origin, &format!("css:{name}"));
+        }
+        for (plan, tp) in plans.iter().zip(&mut t.plans) {
+            let referrer = format!("class:{}", plan.path);
+            for class in tp.classes.values_mut().filter(|c| c.contains("url(")) {
+                *class = assets.rewrite_class(class, &origin, &referrer);
+            }
+            let classes: BTreeMap<_, _> = tp.classes.iter().collect();
+            let classes = serde_json::to_string_pretty(&classes)?;
+            tp.files.insert("styles.classes.json".into(), classes);
+        }
+    }
 
-    for (route_ix, plan) in plans.iter().enumerate() {
+    for (route_ix, (plan, (capture, mut analysis))) in plans.iter().zip(pages).enumerate() {
         let bridge = translation.as_ref().map(|t| t.plans[route_ix].bridge());
+        let sheets = capture.stylesheets.iter();
+        if bridge.is_none()
+            && names_make_way(sheets.flat_map(|s| s.rules.iter().chain(&s.text_source)))
+        {
+            // The stylesheets that these pages keep read the other names.
+            let attrs = analysis.doc.nodes.iter_mut().flat_map(|n| &mut n.attrs);
+            attrs
+                .filter(|(name, _)| *name == "style")
+                .for_each(|(_, value)| *value = make_way(value));
+        }
         let style: &dyn emit::StyleBridge = match &bridge {
             Some(b) => b,
             None => &OriginalClasses,
         };
-        let capture = evidence::load(capture_dir, Path::new(&plan.evidence))
-            .with_context(|| format!("loading {}", plan.evidence))?;
-        let base = Url::parse(&capture.url)?;
+        let page_url = Url::parse(&capture.url)?;
+        let base = Url::parse(&capture.metadata.base_url).unwrap_or_else(|_| page_url.clone());
         let referrer = format!("route:{}", plan.path);
-        let analysis = analyze_capture(capture_dir, &plan.evidence, &capture, true)?;
         let rewrite = |raw: &str| assets.resolve(raw, &base, &referrer);
         let emitted = emit::emit(
             &analysis,
@@ -253,7 +303,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
             },
         );
         // Head: the mirrored response carries icons and JSON-LD that the snapshot does not.
-        let head_info = head::read(capture_dir, &base)
+        let head_info = head::read(capture_dir, &page_url)
             .map(|h| head::parse(&h))
             .unwrap_or_default();
         let mut links: Vec<Vec<(String, String)>> = Vec::new();
@@ -379,7 +429,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         }
         if inv.patterns_without_composition > 0 {
             gaps.push(format!(
-                "{}: {} recognized pattern(s) have no composition emitter and render as plain markup (see the per-route report)",
+                "{}: {} recognized pattern(s) render as plain markup (the per-route report says why)",
                 plan.path, inv.patterns_without_composition
             ));
         }
@@ -418,7 +468,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         });
     }
 
-    // Styles: tokens and the rewritten captured stylesheets, provisional until the class bridge lands.
+    // Styles: tokens with the translated classes or the rewritten captured stylesheets.
     let mut style_imports: Vec<String> = Vec::new();
     let mut styles = StylesReport {
         source: "none",
@@ -434,17 +484,10 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
             ("at-rules.css", &t.at_rules_css),
             ("recipes.css", &t.recipes_css),
         ] {
-            assets.scan_css(text, &origin, &format!("css:{name}"));
             put(&mut files, &format!("src/styles/{name}"), text.clone());
             app_css.push_str(&format!("@import \"./{name}\";\n"));
         }
         for (plan, tp) in plans.iter().zip(&t.plans) {
-            // `url(..)` inside an arbitrary-value class names a file the project must serve.
-            let joined: String = tp.classes.values().cloned().collect::<Vec<_>>().join(" ");
-            let base = Url::parse(&plan.url)?;
-            for u in assets::css_urls(&joined) {
-                assets.resolve(&u, &base, &format!("class:{}", plan.path));
-            }
             for (path, text) in styles::evidence_files(&plan.ns, tp) {
                 put(&mut files, &path, text);
             }
@@ -480,8 +523,42 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
                 r.check.compared,
                 plan.ns
             ));
+            let s = &r.switches;
+            if s.members > 0 {
+                let mut text = format!(
+                    "styles: {}: {} tab(s), item(s) or other members of controls can be switched; {} element(s) change with them",
+                    plan.path, s.members, s.elements_that_change
+                );
+                for (what, which) in [
+                    (
+                        "nothing in the capture says how these look in their other state",
+                        &s.without_a_second_look,
+                    ),
+                    (
+                        "shown by removing what hides them, as no style for it was found",
+                        &s.shown_by_assumption,
+                    ),
+                    (
+                        "out of sight while closed by an assumption, as no style for it was found",
+                        &s.closed_by_assumption,
+                    ),
+                    (
+                        "closed panels left as captured, as the open one would move without them: choosing another shows nothing",
+                        &s.closed_in_place,
+                    ),
+                    (
+                        "seen to change the page elsewhere, which is not written",
+                        &s.left_out_elsewhere,
+                    ),
+                ] {
+                    if !which.is_empty() {
+                        text.push_str(&format!("; {what}: {}", which.join(", ")));
+                    }
+                }
+                gaps.push(text);
+            }
         }
-        gaps.push("styles: styles of interactive states are baked as the capture showed them (the selected tab's look, an open menu); no state variant is derived from a capture of one state".into());
+        gaps.push("styles: how a control looks open, selected or pressed is written for the controls the project rebuilds and for <details>: as it was seen when they were operated, else as the stylesheets and members captured in that state have it. Everything else keeps the state the capture showed".into());
     } else if opts.tokens {
         match super::tokens::pipeline::run(capture_dir, &Default::default()) {
             Ok(out) => {
@@ -494,8 +571,9 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
                 sheets.sort();
                 sheets.dedup_by(|a, b| a.1 == b.1);
                 for (path, text) in &out.files {
+                    let mut text = text.clone();
                     if let Some(name) = path.strip_prefix("src/styles/rewritten/") {
-                        assets.scan_css(text, &origin, &format!("css:{name}"));
+                        text = assets.rewrite_css(&text, &origin, &format!("css:{name}"));
                         // A declaration with no value is dropped by the browser together with
                         // whatever the original shorthand set: say so instead of passing it on.
                         let empty = text.matches(": ;").count();
@@ -510,7 +588,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
                     } else {
                         format!(".mochi/provenance/tokens/{path}")
                     };
-                    put(&mut files, &target, text.clone());
+                    put(&mut files, &target, text);
                 }
                 if out.files.contains_key("src/styles/tokens.css") {
                     app_css.push_str("@import \"./tokens.css\";\n");
@@ -654,8 +732,14 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         ));
     }
 
+    let pages = operated.len();
+    let seen = match operated.iter().filter(|o| **o).count() {
+        0 => "the capture operated none of them, so what a script adds on use is absent (`mochi operate` records it)".to_owned(),
+        all if all == pages => "they do what was seen when they were operated".to_owned(),
+        some => format!("they do what was seen when they were operated, on {some} of {pages} routes: on the others what a script adds on use is absent (`mochi operate` records it)"),
+    };
     gaps.extend([
-        "behavior: no original script runs. Controls that were recognized are Base UI compositions with the state the captured bundle showed; every other interactive behavior (animation, scroll effects, forms, analytics) is absent".into(),
+        format!("behavior: no original script runs. Controls that were recognized are Base UI compositions that start as the capture shows them; {seen}. Every other interactive behavior (animation, scroll effects, forms, analytics) is absent"),
         "motion: entrance, scroll and state animations are not translated (milestone: src/semantic/motion)".into(),
         "graphics: canvas, WebGL and video elements are markup only, with no drawing code or shaders (milestone: src/semantic/graphics, `mochi lift`)".into(),
         "responsive: each route renders the DOM of one evidence viewport; DOM that differs between viewports is not merged".into(),
@@ -791,15 +875,22 @@ fn readme(r: &ProjectReport) -> String {
          This is an editable TanStack Start project: {} route(s), Base UI primitives only under `src/components/ui/`, \
          compositions and data modules per route under `src/components/<route>/` and `src/data/<route>/`, \
          assets under `public/` with provenance in `.mochi/provenance/assets.json`.\n\n\
-         It is **not** a finished conversion. {} Behavior, motion, \
-         canvas/WebGL and scripts are absent. Read `.mochi/semantic/project.report.md` for every recognized pattern, \
-         inventory count and gap before relying on it.\n\n```sh\nbun install --frozen-lockfile\nbun run check\nbun run build\nbun run dev   # http://127.0.0.1:3000\n```\n",
+         It is **not** a finished conversion. {} The controls in the compositions work. What else a script did \
+         on the original is absent: motion, canvas/WebGL, content that no control was seen to show, and controls \
+         that stayed plain markup. \
+         Read `.mochi/semantic/project.report.md` for every recognized pattern, inventory count and gap before \
+         relying on it.\n\n```sh\nbun install --frozen-lockfile\nbun run check\nbun run build\nbun run dev   # http://127.0.0.1:3000\n```\n",
         r.capture,
         r.routes.len(),
         if r.styles.source == "none" {
             "No stylesheet is included, so pages render unstyled."
+        } else if r.styles.sheets.iter().any(|s| s.ends_with("/recipes.css")) {
+            "Styles are the original's, translated into Tailwind utilities and the shared recipes in \
+             `src/styles/recipes.css`; what could not be translated is in the reports under \
+             `.mochi/provenance/styles/`."
         } else {
-            "Styles are provisional rewritten captured stylesheets."
+            "Styles are the captured stylesheets with the original class names, so every control keeps the \
+             look it had at the capture."
         }
     )
 }

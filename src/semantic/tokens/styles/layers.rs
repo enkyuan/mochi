@@ -9,7 +9,11 @@
 use super::super::cascade::{Cascade, Toggles, Winner, winner_cmp};
 use super::super::css::{self, Component, Item, Node, Sheet, Tok};
 use super::super::eval;
+use super::super::eval::Metrics;
 use super::super::selector::{Dom, Tri};
+use super::super::verify::signature;
+use super::switches::{Gate, Look};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -205,8 +209,10 @@ pub struct Layer {
     pub order: Vec<String>,
     /// Exact winners that write to the same longhand (`padding` and `padding-top`).
     pub conflicts: Vec<(String, String)>,
-    /// Properties that depend on a condition the capture cannot decide.
+    /// Properties that depend on a condition the capture cannot decide. `decls` has what holds
+    /// without the rules behind it, `undecided` what they say.
     pub uncertain: BTreeSet<String>,
+    pub undecided: Vec<(String, String)>,
     /// Count of `!important` winners flattened to plain declarations.
     pub important: usize,
     /// Declarations the capture serialized with an empty value (Chrome does this for some
@@ -411,6 +417,9 @@ pub fn scrolled_plan(
     (out, stale)
 }
 
+/// One element at one width: at rest and in each forced state.
+pub type AtWidth = (Layer, BTreeMap<State, Layer>);
+
 /// What another captured viewport says about the elements of the primary snapshot: for every
 /// paired element, its own author layer at that viewport's width, valid for the widths
 /// `lo..hi` (the run of width intervals that activate the same rules as the captured width).
@@ -425,6 +434,26 @@ pub struct Overlay {
     /// The same elements in each forced state and under reduced motion, resolved on the other
     /// capture's own DOM.
     pub states: HashMap<usize, BTreeMap<State, Layer>>,
+    /// The same two for the look behind each of the element's gates, in gate order.
+    pub gated: HashMap<usize, Vec<AtWidth>>,
+}
+
+impl Overlay {
+    /// The element's layer in one look and one forced state (`None` = at rest).
+    pub fn layer(&self, node: usize, look: Look, state: Option<State>) -> Option<&Layer> {
+        let (rest, states) = match look {
+            Look::Resting => (self.layers.get(&node)?, self.states.get(&node)),
+            Look::Gated(at) => {
+                let (rest, states) = self.gated.get(&node)?.get(at)?;
+                (rest, Some(states))
+            }
+        };
+        Some(
+            state
+                .and_then(|s| states.and_then(|m| m.get(&s)))
+                .unwrap_or(rest),
+        )
+    }
 }
 
 /// A duration (or a list of them) of at most a millisecond: `0s`, `0ms`, `.01ms`, `1e-05s`.
@@ -576,14 +605,103 @@ pub fn reveal_plan(
     out
 }
 
+/// Which rules behind an undecidable condition (a container query, `:lang()`) applied in the
+/// capture: those whose value the element has while the decided declaration says another. A size
+/// is captured as the length it came to, which `25%`, `auto` or `1fr` cannot be compared with; of
+/// these a rule applied when the box has a size although it is 0 without the rule.
+pub fn undecided_plan(
+    at_capture: &Layer,
+    computed: &BTreeMap<String, String>,
+    metrics: &Metrics,
+) -> Vec<Settle> {
+    let lookup = |name: &str| computed.get(name).map(|v| css::parse_components(v));
+    // The two ways a signature writes one length.
+    let length = |s: &str| -> Option<f64> {
+        let px = s.strip_prefix("g:px:");
+        px.or_else(|| s.strip_prefix("c:")?.strip_suffix("px"))?
+            .parse()
+            .ok()
+    };
+    let mut out: Vec<Settle> = Vec::new();
+    for (prop, value) in &at_capture.undecided {
+        let (Some(author), Some(has)) = (at_capture.decls.get(prop), computed.get(prop)) else {
+            continue;
+        };
+        let of = |text: &str| {
+            let value = eval::substitute_vars(&css::parse_components(text), &lookup, 0)?;
+            Some(signature(prop, &value, metrics))
+        };
+        let (Some(decided), Some(said), Some(has)) = (of(author), of(value), of(has)) else {
+            continue;
+        };
+        let nothing = length(&decided) == Some(0.0) || matches!(&*decided, "g:0fr" | "g:0%");
+        let opened = nothing && length(&has).is_some_and(|l| l > 0.0) && length(&said).is_none();
+        if decided != has && (said == has || opened) {
+            out.push(Settle {
+                prop: prop.clone(),
+                author: author.clone(),
+                value: value.clone(),
+            });
+        }
+    }
+    out
+}
+
 impl Layer {
-    /// Replace the declarations a [`Settle`] names, where they still carry the author value.
+    /// Take the values of [`undecided_plan`] where the same rule is in play over the same
+    /// declaration.
+    pub fn apply_undecided(&mut self, plan: &[Settle]) {
+        for s in plan {
+            let said = |(prop, value): &(String, String)| *prop == s.prop && *value == s.value;
+            if self.undecided.iter().any(said) && self.decls.get(&s.prop) == Some(&s.author) {
+                self.decls.insert(s.prop.clone(), s.value.clone());
+            }
+        }
+    }
+
+    /// Replace the declarations a [`Settle`] names, where they still carry the author value;
+    /// `revert` takes the declaration away.
     pub fn apply_settle(&mut self, plan: &[Settle]) {
         for s in plan {
             if self.decls.get(&s.prop).is_some_and(|d| *d == s.author) {
-                self.decls.insert(s.prop.clone(), s.value.clone());
+                if s.value == REVERT {
+                    self.decls.remove(&s.prop);
+                    self.order.retain(|p| *p != s.prop);
+                    self.conflicts.retain(|(a, b)| *a != s.prop && *b != s.prop);
+                } else {
+                    self.decls.insert(s.prop.clone(), s.value.clone());
+                }
                 self.settled.push(s.prop.clone());
             }
+        }
+    }
+
+    /// Write declarations over what the layer says.
+    pub fn declare(&mut self, decls: &[(String, String)]) {
+        const AXES: [&str; 2] = ["overflow-x", "overflow-y"];
+        for (prop, value) in decls {
+            let mut gone = vec![prop.as_str()];
+            if prop == "overflow" {
+                gone.extend(AXES);
+            } else if AXES.contains(&prop.as_str())
+                && let Some(both) = self.decls.get("overflow").cloned()
+            {
+                gone.push("overflow");
+                let mut values = both.split_whitespace();
+                let x = values.next().unwrap_or_default().to_string();
+                let y = values.next().map_or(x.clone(), str::to_string);
+                for (axis, value) in AXES.into_iter().zip([x, y]) {
+                    self.decls.insert(axis.into(), value);
+                    self.order.push(axis.into());
+                }
+            }
+            let gone = |p: &String| gone.contains(&p.as_str());
+            self.decls.retain(|p, _| !gone(p));
+            self.order.retain(|p| !gone(p));
+            self.conflicts.retain(|(a, b)| !gone(a) && !gone(b));
+            self.decls.insert(prop.clone(), value.clone());
+            self.order.push(prop.clone());
+            self.settled.push(prop.clone());
         }
     }
 }
@@ -630,16 +748,19 @@ fn four(parts: &[String]) -> Option<[String; 4]> {
 }
 
 /// Expand a box shorthand into longhands, or `None` to keep it as written. A bare `var()`
-/// could hold several values, so it blocks the expansion (`calc(var(--spacing) * 4)` does not).
+/// could hold several values, so it blocks the expansion (`calc(var(--spacing) * 4)` does not,
+/// nor does the one length that is multiplied there).
 pub fn expand_box(name: &str, value: &[Component]) -> Option<Vec<(String, String)>> {
     if !EXPANDED.contains(&name) {
         return None;
     }
     let trimmed = css::trim(value);
-    if trimmed
-        .iter()
-        .any(|c| matches!(c, Component::Func(f, _) if matches!(f.as_str(), "var" | "env" | "attr")))
-    {
+    let several = |c: &Component| match c {
+        Component::Func(f, inner) if f == "var" => css::to_css(&css::trim(inner)) != "--spacing",
+        Component::Func(f, _) => matches!(f.as_str(), "env" | "attr"),
+        _ => false,
+    };
+    if trimmed.iter().any(several) {
         return None;
     }
     if trimmed
@@ -733,6 +854,12 @@ pub fn layer_for<D: Dom + ?Sized>(
         uncertain: resolved.uncertain.clone(),
         ..Default::default()
     };
+    for (name, value) in &resolved.undecided {
+        let text = || vec![(name.clone(), css::to_css(&css::trim(value)))];
+        layer
+            .undecided
+            .extend(expand_box(name, value).unwrap_or_else(text));
+    }
     let mut ordered: Vec<(&String, &Winner)> = resolved.winners.iter().collect();
     ordered.sort_by(|a, b| winner_cmp(a.1, b.1).then(a.0.cmp(b.0)));
     for (i, (a, _)) in ordered.iter().enumerate() {
@@ -975,17 +1102,29 @@ pub fn atoms(prop: &str) -> BTreeSet<String> {
 
 /// Do two properties write to the same longhand? `all` overlaps everything.
 pub fn overlaps(a: &str, b: &str) -> bool {
-    if a == b {
+    if a == b || a == "all" || b == "all" {
         return true;
     }
-    if a == "all" || b == "all" {
-        return true;
+    // A custom property is its own longhand.
+    if a.starts_with("--") || b.starts_with("--") {
+        return false;
     }
-    if prefixed_family(a, b) || prefixed_family(b, a) {
-        return true;
+    // Every layer asks this about each pair of its declarations, and the names repeat.
+    thread_local! {
+        static KNOWN: RefCell<HashMap<String, HashMap<String, bool>>> = RefCell::default();
     }
-    let (x, y) = (atoms(a), atoms(b));
-    x.intersection(&y).next().is_some()
+    KNOWN.with_borrow_mut(|known| {
+        if let Some(answer) = known.get(a).and_then(|of| of.get(b)) {
+            return *answer;
+        }
+        let answer =
+            prefixed_family(a, b) || prefixed_family(b, a) || !atoms(a).is_disjoint(&atoms(b));
+        known
+            .entry(a.to_owned())
+            .or_default()
+            .insert(b.to_owned(), answer);
+        answer
+    })
 }
 
 /// `b` is spelled `a-…`: in CSS that nearly always means `a` is a shorthand of (or resets) `b`
@@ -1012,6 +1151,8 @@ pub struct Placed {
     /// Lower bound of the width interval (`min-[Npx]:`); `None` = every width.
     pub min: Option<u32>,
     pub state: Option<State>,
+    /// The run-time condition of the control the element belongs to (`data-open:`).
+    pub gate: Option<Gate>,
     pub prop: String,
     /// `None` = the author declaration is absent here (rendered as `revert`).
     pub value: Option<String>,
@@ -1025,7 +1166,6 @@ pub struct ElementLayers {
     pub placed: Vec<Placed>,
     /// Elements whose placed declarations cannot be ordered unambiguously by utilities.
     pub overlapping: Vec<(String, String)>,
-    pub uncertain: BTreeSet<String>,
     pub important: usize,
 }
 
@@ -1041,7 +1181,6 @@ pub fn place(
     let mut out = ElementLayers::default();
     let min_of = |i: usize| (i > 0).then(|| bounds[i]);
     for layer in rest {
-        out.uncertain.extend(layer.uncertain.iter().cloned());
         out.important = out.important.max(layer.important);
         out.overlapping.extend(layer.conflicts.iter().cloned());
     }
@@ -1069,7 +1208,6 @@ pub fn place(
             // `motion-reduce:` utilities wherever it differs from the layer.
             let mut applied: BTreeMap<String, String> = BTreeMap::new();
             for (i, layer) in layers.iter().enumerate() {
-                out.uncertain.extend(layer.uncertain.iter().cloned());
                 out.overlapping.extend(layer.conflicts.iter().cloned());
                 if i == 0 {
                     applied = rest[0].decls.clone();
@@ -1095,7 +1233,6 @@ pub fn place(
             continue;
         }
         for (i, layer) in layers.iter().enumerate() {
-            out.uncertain.extend(layer.uncertain.iter().cloned());
             out.overlapping.extend(layer.conflicts.iter().cloned());
             // What is in force when this state applies: the state it builds on (its full layer at
             // this interval) or the plain layer, plus what earlier intervals of this state carried.
@@ -1140,6 +1277,147 @@ pub fn place(
     out
 }
 
+/// Place of one variant in Tailwind's output (a later one wins at equal specificity), as
+/// observed on 4.3.5: `not-*`, `group-not-*`, `group-open`, `group-has-*`, `group-data-*`, `open`,
+/// the pointer and focus states, `has-*`, `data-*`, `motion-reduce`, then the widths ascending.
+pub fn variant_ranks(min: Option<u32>, state: Option<State>, gate: Option<&Gate>) -> Vec<u32> {
+    let mut out = Vec::new();
+    if let Some(w) = min {
+        out.push(100 + w);
+    }
+    if let Some(s) = state {
+        out.push(match s {
+            State::FocusWithin => 14,
+            State::Hover => 15,
+            State::Focus => 16,
+            State::FocusVisible => 17,
+            State::Active => 18,
+            State::ReducedMotion => 30,
+        });
+    }
+    if let Some(g) = gate {
+        // Both `has-open` and `group-has-open` stand before those that ask for a `data-*`, and
+        // `has-[…]` after them.
+        out.push(match (&g.group, g.has, g.attr.as_str()) {
+            (Some(_), true, _) if g.of.is_some() => 5,
+            (None, true, _) if g.of.is_some() => 22,
+            (Some(_), false, "open") => 2,
+            (Some(_), true, "open") => 3,
+            (Some(_), true, _) => 4,
+            (Some(_), false, _) => 6,
+            (None, false, "open") => 7,
+            (None, true, "open") => 20,
+            (None, true, _) => 21,
+            (None, false, _) => 25,
+        });
+        out.extend(g.unless.iter().map(|own| u32::from(own.group.is_some())));
+    }
+    // Utilities are compared by their last variant first, then the one before it.
+    out.sort_unstable_by(|a, b| b.cmp(a));
+    out
+}
+
+/// How many conditions raise the specificity of a rule above the class alone: a pointer or focus
+/// state adds one and so does what a gate asks for; widths and reduced motion add nothing.
+fn conditions(state: Option<State>, gate: Option<&Gate>) -> u32 {
+    let state = u32::from(state.is_some_and(|s| s != State::ReducedMotion));
+    state + gate.map_or(0, Gate::conditions)
+}
+
+/// The states that hold while `state` is forced: `:focus-visible` implies `:focus`.
+pub fn implied(state: Option<State>) -> Vec<State> {
+    std::iter::successors(state, |s| s.parent()).collect()
+}
+
+/// What the placements give an element at one width, in one state, while `gate` holds: the
+/// winner of each property by specificity, then by Tailwind's order. `None` = reverted.
+fn in_force<'p>(
+    placed: &'p [Placed],
+    width: u32,
+    states: &[State],
+    gate: &Gate,
+) -> BTreeMap<&'p str, &'p Option<String>> {
+    type Precedence = (u32, Vec<u32>);
+    let mut best: BTreeMap<&str, (Precedence, &Option<String>)> = BTreeMap::new();
+    for p in placed {
+        if p.min.is_some_and(|m| m > width)
+            || p.state.is_some_and(|s| !states.contains(&s))
+            || p.gate.as_ref().is_some_and(|g| g != gate)
+        {
+            continue;
+        }
+        let key = (
+            conditions(p.state, p.gate.as_ref()),
+            variant_ranks(p.min, p.state, p.gate.as_ref()),
+        );
+        match best.get(p.prop.as_str()) {
+            Some((current, _)) if *current > key => {}
+            _ => {
+                best.insert(&p.prop, (key, &p.value));
+            }
+        }
+    }
+    best.into_iter().map(|(p, (_, v))| (p, v)).collect()
+}
+
+/// Add what an element needs while `gate` holds to its placements: wherever the utilities already
+/// there do not give the gated layer, one that does under the gate. Placements of other gates are
+/// left out: a combination of two is not resolved, their looks add up.
+pub fn place_gate(
+    bounds: &[u32],
+    out: &mut ElementLayers,
+    gate: &Gate,
+    rest: &[Layer],
+    states: &BTreeMap<State, Vec<Layer>>,
+) {
+    let environments = std::iter::once((None, rest)).chain(
+        State::ALL
+            .iter()
+            .filter_map(|s| states.get(s).map(|l| (Some(*s), l.as_slice()))),
+    );
+    for (state, layers) in environments {
+        let holding = implied(state);
+        for (i, layer) in layers.iter().enumerate() {
+            out.overlapping.extend(layer.conflicts.iter().cloned());
+            let min = (i > 0).then(|| bounds[i]);
+            let applied = in_force(&out.placed, bounds[i], &holding, gate);
+            let mut added: Vec<Placed> = Vec::new();
+            let mut add = |prop: &str, value: Option<String>| {
+                added.push(Placed {
+                    min,
+                    state,
+                    gate: Some(gate.clone()),
+                    prop: prop.to_string(),
+                    value,
+                });
+            };
+            for (prop, value) in &layer.decls {
+                if applied
+                    .get(prop.as_str())
+                    .is_none_or(|v| v.as_ref() != Some(value))
+                {
+                    add(prop, Some(value.clone()));
+                }
+            }
+            for (prop, value) in &applied {
+                if value.is_some() && !layer.decls.contains_key(*prop) {
+                    add(prop, None);
+                }
+            }
+            // A gated declaration that writes to the same longhand as another one still in force
+            // cannot be told apart by property name: the element needs a plain-CSS recipe.
+            for a in &added {
+                for q in layer.decls.keys().filter(|q| **q != a.prop) {
+                    if overlaps(&a.prop, q) {
+                        out.overlapping.push((a.prop.clone(), q.clone()));
+                    }
+                }
+            }
+            out.placed.extend(added);
+        }
+    }
+}
+
 fn delta(
     before: &BTreeMap<String, String>,
     after: &BTreeMap<String, String>,
@@ -1152,6 +1430,7 @@ fn delta(
             out.push(Placed {
                 min,
                 state,
+                gate: None,
                 prop: prop.clone(),
                 value: Some(value.clone()),
             });
@@ -1162,6 +1441,7 @@ fn delta(
             out.push(Placed {
                 min,
                 state,
+                gate: None,
                 prop: prop.clone(),
                 value: None,
             });
@@ -1293,6 +1573,94 @@ mod tests {
             1,
             "shorthand and longhand in one variant are unordered"
         );
+    }
+
+    fn gate(variant: &str) -> Gate {
+        Gate::parse(variant).expect("a gate")
+    }
+
+    #[test]
+    fn a_gate_only_writes_what_the_resting_utilities_do_not_give() {
+        let rest = vec![
+            layer(&[("opacity", "0"), ("color", "red"), ("display", "grid")]),
+            layer(&[("opacity", "0"), ("color", "blue"), ("display", "grid")]),
+        ];
+        let mut out = place(&[0, 600], &rest, &BTreeMap::new());
+        let on = vec![
+            layer(&[("opacity", "1"), ("color", "red"), ("display", "grid")]),
+            layer(&[("opacity", "1"), ("color", "blue")]),
+        ];
+        place_gate(
+            &[0, 600],
+            &mut out,
+            &gate("data-open"),
+            &on,
+            &BTreeMap::new(),
+        );
+        let gated: Vec<(Option<u32>, &str, Option<&str>)> = out
+            .placed
+            .iter()
+            .filter(|p| p.gate.is_some())
+            .map(|p| (p.min, p.prop.as_str(), p.value.as_deref()))
+            .collect();
+        assert_eq!(
+            gated,
+            vec![(None, "opacity", Some("1")), (Some(600), "display", None)],
+            "the wider color comes from the resting utility"
+        );
+    }
+
+    /// `hover:` and `data-open:` have the same specificity and `data-*` comes later in Tailwind's
+    /// output; `group-data-open/x:` comes before `hover:`.
+    #[test]
+    fn a_gate_and_a_state_are_ordered_the_way_tailwind_orders_them() {
+        let rest = vec![layer(&[("color", "red")])];
+        let states = BTreeMap::from([(State::Hover, vec![layer(&[("color", "green")])])]);
+        let on = vec![layer(&[("color", "blue")])];
+        let on_states = BTreeMap::from([(State::Hover, vec![layer(&[("color", "green")])])]);
+        let gated = |variant: &str, on_states: &BTreeMap<State, Vec<Layer>>| {
+            let mut out = place(&[0], &rest, &states);
+            place_gate(&[0], &mut out, &gate(variant), &on, on_states);
+            out.placed
+                .into_iter()
+                .filter(|p| p.gate.is_some())
+                .map(|p| (p.state, p.value.unwrap_or_default()))
+                .collect::<Vec<_>>()
+        };
+        // `data-open:` would win over `hover:`, so the hovered look is written again.
+        assert_eq!(
+            gated("data-open", &on_states),
+            vec![
+                (None, "blue".to_string()),
+                (Some(State::Hover), "green".to_string())
+            ]
+        );
+        // `hover:` wins over `group-data-open/x:` by itself.
+        assert_eq!(
+            gated("group-data-open/x", &on_states),
+            vec![(None, "blue".to_string())]
+        );
+        // And where hovering an open item changes nothing, the group needs to say so.
+        let same = BTreeMap::from([(State::Hover, on.clone())]);
+        assert_eq!(
+            gated("group-data-open/x", &same),
+            vec![
+                (None, "blue".to_string()),
+                (Some(State::Hover), "blue".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_gated_longhand_beside_its_shorthand_is_not_left_to_utilities() {
+        let rest = vec![layer(&[("background", "red")])];
+        let mut out = place(&[0], &rest, &BTreeMap::new());
+        let on = vec![layer(&[
+            ("background", "red"),
+            ("background-color", "blue"),
+        ])];
+        place_gate(&[0], &mut out, &gate("data-open"), &on, &BTreeMap::new());
+        assert!(!out.overlapping.is_empty());
     }
 
     #[test]

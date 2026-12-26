@@ -8,8 +8,10 @@ use super::super::cascade::{Cascade, SheetInput};
 use super::super::css::{self, Sheet};
 use super::super::eval::Metrics;
 use super::super::verify::{environment, signature};
+use super::closing::Closed;
 use super::layers::{ForcedDom, Layer, Overlay, Settle, State, layer_for, layer_of};
 use super::par;
+use super::switches::{EditedDom, Look, Overrides, Pages, SwitchPlan};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -45,6 +47,36 @@ pub struct StyleCheck {
     pub samples: Vec<StyleDifference>,
 }
 
+impl StyleCheck {
+    fn add(
+        &mut self,
+        snapshot: &Snapshot,
+        node: usize,
+        width: u32,
+        state: Option<String>,
+        (equal, different, skipped, recovered): Comparison,
+    ) {
+        self.recovered_unverified += recovered;
+        self.equal += equal;
+        self.skipped_uncertain += skipped;
+        self.compared += equal + different.len();
+        self.different += different.len();
+        for (property, before, after) in different {
+            if self.samples.len() < SAMPLES {
+                self.samples.push(StyleDifference {
+                    width,
+                    state: state.clone(),
+                    node,
+                    element: describe(snapshot, node),
+                    property,
+                    before,
+                    after,
+                });
+            }
+        }
+    }
+}
+
 /// Per node: `(from, to, plan)`, the reveal of the width intervals `from..to` (0 = unbounded).
 pub type RevealRanges = Vec<(u32, u32, Vec<Settle>)>;
 
@@ -67,12 +99,11 @@ fn describe(snapshot: &Snapshot, node: usize) -> String {
     }
 }
 
-/// Compare two layers; `revert` on the after side means "no author declaration".
-fn compare(
-    before: &Layer,
-    after: &Layer,
-    metrics: &Metrics,
-) -> (usize, Vec<(String, String, String)>, usize, usize) {
+/// Equal declarations, different ones `(property, before, after)`, undecidable and unverified.
+type Comparison = (usize, Vec<(String, String, String)>, usize, usize);
+
+/// Compare two layers; `revert` means "no author declaration" on either side.
+fn compare(before: &Layer, after: &Layer, metrics: &Metrics) -> Comparison {
     let mut equal = 0;
     let mut different = Vec::new();
     let mut skipped = 0;
@@ -87,8 +118,8 @@ fn compare(
             skipped += 1;
             continue;
         }
-        let b = before.decls.get(prop);
-        let a = after.decls.get(prop).filter(|v| v.as_str() != "revert");
+        let [b, a] =
+            [before, after].map(|layer| layer.decls.get(prop).filter(|v| v.as_str() != "revert"));
         match (b, a) {
             (None, None) => {}
             (Some(b), Some(a)) if b == a => equal += 1,
@@ -110,6 +141,26 @@ fn compare(
     (equal, different, skipped, recovered)
 }
 
+/// What the output says on purpose where it departs from the primary capture's stylesheets, and
+/// the looks each element is compared in.
+pub struct Expected<'a> {
+    /// The looks that ended up the way the capture shows them, with what a script did there.
+    pub settle: &'a HashMap<usize, (Vec<Look>, Vec<Settle>)>,
+    pub reveals: &'a HashMap<usize, RevealRanges>,
+    /// Parts shown by assumption: the look, and the declarations dropped in it.
+    pub shown: &'a HashMap<usize, (Look, Vec<Settle>)>,
+    /// What takes closed panels out of sight, per width interval that starts at `bounds`.
+    pub closed: &'a Closed,
+    pub bounds: &'a [u32],
+    pub overlays: &'a [Overlay],
+    pub switches: &'a SwitchPlan,
+    /// The original's page for every look.
+    pub pages: &'a Pages,
+}
+
+/// One look of an element: the switches that are on, the original's page and the rebuilt one.
+type OnBoth<'a> = (Look, &'a [usize], &'a Overrides, &'a Overrides);
+
 #[allow(clippy::too_many_arguments)]
 pub fn check(
     snapshot: &Snapshot,
@@ -121,10 +172,37 @@ pub fn check(
     states: &BTreeSet<State>,
     state_nodes: &(dyn Fn(usize) -> bool + Sync),
     pseudo_nodes: &[(usize, Vec<String>)],
-    settle: &HashMap<usize, Vec<Settle>>,
-    reveals: &HashMap<usize, RevealRanges>,
-    overlays: &[Overlay],
+    expected: &Expected<'_>,
 ) -> StyleCheck {
+    let overlays = expected.overlays;
+    // Every element's looks with both pages: the original with what its script changes, the rebuilt
+    // one with the attributes its parts carry.
+    let looks_of: HashMap<usize, Vec<(Look, Vec<usize>)>> = (nodes.iter())
+        .map(|&n| (n, expected.switches.looks(n)))
+        .collect();
+    let sets: BTreeSet<&[usize]> = (looks_of.values().flatten())
+        .map(|(_, on)| on.as_slice())
+        .collect();
+    let rebuilt = expected.switches.rebuilt(sets);
+    let looks: HashMap<usize, Vec<OnBoth<'_>>> = (looks_of.iter())
+        .map(|(&n, looks)| {
+            let on_both = looks.iter().map(|(look, on)| {
+                let original = expected.pages.at(expected.switches, n, on);
+                (*look, on.as_slice(), original, &rebuilt[on.as_slice()])
+            });
+            (n, on_both.collect())
+        })
+        .collect();
+    let label = |node: usize, look: Look, state: Option<&str>| -> Option<String> {
+        let gate = match look {
+            Look::Resting => None,
+            Look::Gated(at) => Some(expected.switches.gates(node)[at].gate.variant()),
+        };
+        match (gate, state) {
+            (Some(g), Some(s)) => Some(format!("{g}:{s}")),
+            (g, s) => g.or(s.map(str::to_string)),
+        }
+    };
     let mut result = StyleCheck {
         widths: widths.to_vec(),
         states: states.iter().map(|s| s.variant().to_string()).collect(),
@@ -196,109 +274,96 @@ pub fn check(
                     } else {
                         (&cascade_before, &cascade_after)
                     };
-                    let dom_before = ForcedDom {
-                        inner: snapshot,
-                        forced,
-                        classes: None,
-                    };
-                    let dom_after = ForcedDom {
-                        inner: snapshot,
-                        forced,
-                        classes: Some(classes),
-                    };
-                    let recover = snapshot.computed(node);
-                    let mut lb = layer_of(cb, &dom_before, node, recover);
-                    if let Some(plan) = settle.get(&node) {
-                        lb.apply_settle(plan);
-                    }
-                    // Reveals are decided per group of widths: only the one active at this width.
-                    for (from, to, plan) in reveals.get(&node).into_iter().flatten() {
-                        if width >= *from && (*to == 0 || width < *to) {
+                    for &(look, on, original, rebuilt) in &looks[&node] {
+                        let dom_before = EditedDom {
+                            inner: snapshot,
+                            overrides: original,
+                        };
+                        let dom_after = EditedDom {
+                            inner: snapshot,
+                            overrides: rebuilt,
+                        };
+                        let recover = snapshot.computed(node);
+                        let before = ForcedDom {
+                            inner: &dom_before,
+                            forced,
+                            classes: None,
+                        };
+                        let mut lb = layer_of(cb, &before, node, recover);
+                        if let Some((looks, plan)) = expected.settle.get(&node)
+                            && looks.contains(&look)
+                        {
                             lb.apply_settle(plan);
                         }
-                    }
-                    // Widths that follow another captured viewport compare with that capture's own
-                    // layer of the paired element.
-                    for o in overlays {
-                        if width < o.lo || (o.hi != 0 && width >= o.hi) {
-                            continue;
+                        // Reveals are decided per group of widths: only the one active at this
+                        // width.
+                        for (from, to, plan) in expected.reveals.get(&node).into_iter().flatten() {
+                            if width >= *from && (*to == 0 || width < *to) {
+                                lb.apply_settle(plan);
+                            }
                         }
-                        let Some(target) = o.layers.get(&node) else {
-                            continue;
-                        };
-                        lb = match state {
-                            None => target.clone(),
-                            Some(st) => o
-                                .states
-                                .get(&node)
-                                .and_then(|m| m.get(&st))
-                                .unwrap_or(target)
-                                .clone(),
-                        };
-                        result.overlay_compared += 1;
-                    }
-                    let la = layer_of(ca, &dom_after, node, None);
-                    result.element_states += 1;
-                    let (equal, different, skipped, recovered) = compare(&lb, &la, &metrics);
-                    result.recovered_unverified += recovered;
-                    result.equal += equal;
-                    result.skipped_uncertain += skipped;
-                    result.compared += equal + different.len();
-                    result.different += different.len();
-                    for (property, before, after) in different {
-                        if result.samples.len() < SAMPLES {
-                            result.samples.push(StyleDifference {
-                                width,
-                                state: state.map(|s| s.variant().to_string()),
-                                node,
-                                element: describe(snapshot, node),
-                                property,
-                                before,
-                                after,
-                            });
+                        // Widths that follow another captured viewport compare with that capture's
+                        // own layer of the paired element.
+                        for o in overlays {
+                            if width < o.lo || (o.hi != 0 && width >= o.hi) {
+                                continue;
+                            }
+                            let Some(target) = o.layer(node, look, state) else {
+                                continue;
+                            };
+                            lb = target.clone();
+                            result.overlay_compared += 1;
                         }
+                        if let Some((shown, plan)) = expected.shown.get(&node)
+                            && *shown == look
+                        {
+                            lb.apply_settle(plan);
+                        }
+                        if let Some((switch, decls)) = expected.closed.get(&node)
+                            && !on.contains(switch)
+                        {
+                            let at = expected.bounds.iter().rposition(|&b| b <= width);
+                            lb.declare(&decls[at.unwrap_or(0)]);
+                        }
+                        let after = ForcedDom {
+                            inner: &dom_after,
+                            forced,
+                            classes: Some(classes),
+                        };
+                        let la = layer_of(ca, &after, node, None);
+                        result.element_states += 1;
+                        let state = label(node, look, state.map(State::variant));
+                        result.add(snapshot, node, width, state, compare(&lb, &la, &metrics));
                     }
                 }
             }
             // ::before / ::after at rest.
             for (node, keys) in pseudo_nodes {
-                let dom_before = ForcedDom {
-                    inner: snapshot,
-                    forced: None,
-                    classes: None,
-                };
-                let dom_after = ForcedDom {
-                    inner: snapshot,
-                    forced: None,
-                    classes: Some(classes),
-                };
-                for key in keys {
-                    let recover = snapshot
-                        .element(*node)
-                        .and_then(|e| e.pseudo.get(key))
-                        .map(|s| &snapshot.styles[*s]);
-                    let lb = layer_for(&cascade_before, &dom_before, *node, Some(key), recover);
-                    let la = layer_for(&cascade_after, &dom_after, *node, Some(key), None);
-                    result.element_states += 1;
-                    result.pseudo_elements += 1;
-                    let (equal, different, skipped, recovered) = compare(&lb, &la, &metrics);
-                    result.recovered_unverified += recovered;
-                    result.equal += equal;
-                    result.skipped_uncertain += skipped;
-                    result.compared += equal + different.len();
-                    result.different += different.len();
-                    for (property, before, after) in different {
-                        if result.samples.len() < SAMPLES {
-                            result.samples.push(StyleDifference {
-                                width,
-                                state: Some(format!("::{key}")),
-                                node: *node,
-                                element: describe(snapshot, *node),
-                                property,
-                                before,
-                                after,
-                            });
-                        }
+                for &(look, _, original, rebuilt) in &looks[node] {
+                    let dom_before = EditedDom {
+                        inner: snapshot,
+                        overrides: original,
+                    };
+                    let dom_after = EditedDom {
+                        inner: snapshot,
+                        overrides: rebuilt,
+                    };
+                    let after = ForcedDom {
+                        inner: &dom_after,
+                        forced: None,
+                        classes: Some(classes),
+                    };
+                    for key in keys {
+                        let recover = snapshot
+                            .element(*node)
+                            .and_then(|e| e.pseudo.get(key))
+                            .map(|s| &snapshot.styles[*s]);
+                        let lb = layer_for(&cascade_before, &dom_before, *node, Some(key), recover);
+                        let la = layer_for(&cascade_after, &after, *node, Some(key), None);
+                        result.element_states += 1;
+                        result.pseudo_elements += 1;
+                        let state = label(*node, look, Some(&format!("::{key}")));
+                        result.add(snapshot, *node, width, state, compare(&lb, &la, &metrics));
                     }
                 }
             }

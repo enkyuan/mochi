@@ -1,10 +1,12 @@
 //! Build an IR [`Doc`] from a saved capture, or from an HTML string (fixtures,
 //! static sources). Both go through the same role/name resolution.
 use super::{Doc, NameSource, Node, NodeId, Rect, RoleSource, aria};
+use crate::evidence::operated::Recorded;
 use crate::evidence::{Capture, Content};
 use anyhow::{Result, ensure};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 /// Computed properties kept on IR nodes: visibility, layering, and the cues that
 /// distinguish modal surfaces and clickable non-semantic elements.
@@ -38,6 +40,9 @@ pub const STYLE_KEYS: &[&str] = &[
     "font-weight",
     "line-height",
     "letter-spacing",
+    // The browser lists the longhand; a capture from an older one has only the shorthand.
+    "white-space-collapse",
+    "white-space",
     "border-radius",
     "box-shadow",
     "padding",
@@ -135,7 +140,7 @@ impl Doc {
     /// name with their sources. A projection: nothing here is judged or inferred.
     pub fn page_model(&self) -> PageModel {
         let nodes = self
-            .nodes
+            .resting()
             .iter()
             .map(|n| match &n.text {
                 Some(text) => PageNode::Text {
@@ -195,9 +200,15 @@ impl Doc {
 impl Doc {
     /// Build from one captured page. Node ids are the capture's node indices.
     pub fn from_capture(capture: &Capture) -> Result<Doc> {
-        let count = capture.nodes.len();
-        let mut nodes: Vec<Node> = Vec::with_capacity(count);
-        for (id, raw) in capture.nodes.iter().enumerate() {
+        Doc::with_states(capture, Arc::default())
+    }
+
+    /// Build from one captured page and what operating its controls showed. The nodes that only
+    /// a state shows follow those of the page, and are no children of what they were added to.
+    pub fn with_states(capture: &Capture, recorded: Arc<Recorded>) -> Result<Doc> {
+        let at_rest = capture.nodes.len();
+        let mut nodes: Vec<Node> = Vec::with_capacity(at_rest + recorded.nodes.len());
+        for (id, raw) in capture.nodes.iter().chain(&recorded.nodes).enumerate() {
             ensure!(
                 raw.parent.map(|p| p < id).unwrap_or(true),
                 "capture node {id} does not follow its parent"
@@ -230,7 +241,11 @@ impl Doc {
                         .map(|a| (a.name.clone(), a.value.clone()))
                         .collect();
                     let classes = classes_of(&attrs);
-                    let computed = capture.styles.get(*style);
+                    let own = style.checked_sub(capture.styles.len());
+                    let computed = match own {
+                        None => capture.styles.get(*style),
+                        Some(own) => recorded.styles.get(own),
+                    };
                     let style = STYLE_KEYS
                         .iter()
                         .filter_map(|k| {
@@ -268,6 +283,9 @@ impl Doc {
             viewport: Some((capture.viewport.width, capture.viewport.height)),
             nodes,
             by_id: BTreeMap::new(),
+            at_rest,
+            state_of: recorded.state_of(),
+            recorded,
         };
         doc.finish();
         Ok(doc)
@@ -314,8 +332,11 @@ impl Doc {
             url: String::new(),
             title: String::new(),
             viewport: None,
+            at_rest: nodes.len(),
             nodes,
             by_id: BTreeMap::new(),
+            recorded: Arc::default(),
+            state_of: Vec::new(),
         };
         doc.finish();
         if let Some(t) = doc.nodes.iter().find(|n| n.tag == "title").map(|n| n.id) {
@@ -325,7 +346,8 @@ impl Doc {
     }
 
     fn finish(&mut self) {
-        for i in 0..self.nodes.len() {
+        let added: BTreeSet<NodeId> = self.recorded.roots().collect();
+        for i in (0..self.nodes.len()).filter(|i| !added.contains(i)) {
             if let Some(p) = self.nodes[i].parent {
                 self.nodes[p].children.push(i);
             }

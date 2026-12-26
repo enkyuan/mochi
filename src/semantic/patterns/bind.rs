@@ -2,7 +2,7 @@
 //! state model, and record what the original did by hand (primitive-provided)
 //! versus what stays application code.
 use super::rules::{Candidate, Ctx, Rule, popup_of};
-use super::{Evidence, EvidenceSource, JsBinding, Match, Part, Primitive, StateModel};
+use super::{Evidence, EvidenceSource, JsBinding, Match, Part, Primitive, StateModel, recorded};
 use crate::semantic::ir::{Doc, NodeId};
 use crate::semantic::js::{EffectFact, Ex, JsFacts, KeyRef, Lit, Site, StateEffect, StateId};
 use std::collections::BTreeMap;
@@ -19,7 +19,7 @@ pub fn slug(s: &str) -> String {
     out.trim_end_matches('-').to_owned()
 }
 
-fn part(part: &str, node: NodeId) -> Part {
+pub(super) fn part(part: &str, node: NodeId) -> Part {
     Part {
         part: part.to_owned(),
         node,
@@ -296,7 +296,7 @@ fn provided_by(primitive: Primitive) -> Vec<String> {
 
 /// A short label for key derivation: the accessible name when the node renders one
 /// text run, else its first text run (a card-like button's title), cut at six words.
-fn short_label(doc: &Doc, node: NodeId) -> Option<String> {
+pub(super) fn short_label(doc: &Doc, node: NodeId) -> Option<String> {
     let name = doc.node(node).name.clone();
     let runs: Vec<&str> = doc
         .descendants(node)
@@ -323,7 +323,7 @@ fn short_label(doc: &Doc, node: NodeId) -> Option<String> {
     }
 }
 
-fn unique_keys(names: Vec<String>) -> Vec<String> {
+pub(super) fn unique_keys(names: Vec<String>) -> Vec<String> {
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     names
         .into_iter()
@@ -403,6 +403,8 @@ fn bound(
         evidence,
         gaps: Vec::new(),
         js: None,
+        linked: None,
+        shown: Vec::new(),
     }
 }
 
@@ -461,6 +463,9 @@ pub fn bind(
     m
 }
 
+/// Marks the gap of tabs whose content is not known, which finding it by position closes.
+pub const UNLINKED: &str = "panel content per value is not linked";
+
 fn tabs(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
     let doc = cx.doc;
     let (keys, source) = member_keys(cx, &cand.members);
@@ -491,6 +496,14 @@ fn tabs(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
     let mut root_nodes = vec![cand.root];
     root_nodes.extend(panels.iter().map(|(_, p)| *p));
     let root = doc.lowest_common_ancestor(&root_nodes).unwrap_or(cand.root);
+    // One panel that several tabs name holds whatever the script last put there: it is no
+    // tab's own panel.
+    let shared: Vec<NodeId> = panels
+        .iter()
+        .map(|(_, p)| *p)
+        .filter(|p| panels.iter().filter(|(_, q)| q == p).count() > 1)
+        .collect();
+    panels.retain(|(_, p)| !shared.contains(p));
     m.parts.push(part("Root", root));
     m.parts.push(part("List", cand.root));
     for (i, t) in cand.members.iter().enumerate() {
@@ -510,9 +523,19 @@ fn tabs(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
     }
     if panels.len() != cand.members.len() {
         m.gaps.push(format!(
-            "{} of {} tabs have no tabpanel in the DOM/ARIA; panel content per value is not linked (the original swaps content by script). Tabs.Root wraps the list only",
+            "{} of {} tabs have no tabpanel {}; {UNLINKED} (the original swaps content by script). {}",
             cand.members.len() - panels.len(),
-            cand.members.len()
+            cand.members.len(),
+            if shared.is_empty() {
+                "in the DOM/ARIA"
+            } else {
+                "of their own (they share one)"
+            },
+            if root == cand.root {
+                "Tabs.Root wraps the list only"
+            } else {
+                "Tabs.Root wraps the list and what stands beside it"
+            }
         ));
     }
     if let Some(o) = doc.node(cand.root).attr("aria-orientation") {
@@ -827,18 +850,32 @@ fn other_movers(
     out
 }
 
+pub(super) const NO_BACKDROP: &str = "no backdrop element in the captured DOM";
+/// The start of the gap of a navigation whose menus nobody opened.
+pub(super) const NO_MENUS: &str =
+    "dropdown content is rendered by script while hovered and is absent from the captured DOM";
+
 fn dialog(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
     let doc = cx.doc;
     let root = doc.node(cand.root);
     m.parts.push(part("Root", cand.root));
     m.parts.push(part("Popup", cand.root));
-    m.props.insert(
-        "modal".into(),
-        (root.aria_bool("aria-modal") == Some(true)).to_string(),
-    );
-    // Triggers by ARIA first.
+    // Triggers by ARIA and by what operating them showed first.
     let mut triggers: Vec<NodeId> = doc.controllers_of(cand.root);
     triggers.retain(|t| !doc.is_ancestor(cand.root, *t));
+    let openers = recorded::openers(doc, cand.root);
+    // A `<dialog>` over the page is what `showModal()` makes of it.
+    let shown = doc.states().iter().filter(|s| openers.contains(&s.control));
+    let of_popup = |a: &str| {
+        let mut all = shown.clone().flat_map(|s| &s.changed);
+        all.any(|c| c.node == cand.root && c.attribute == a)
+    };
+    let modal = match root.tag == "dialog" {
+        true => of_popup(":modal") || !of_popup("open"),
+        false => root.aria_bool("aria-modal") == Some(true),
+    };
+    m.props.insert("modal".into(), modal.to_string());
+    triggers.extend(openers);
     // The open state of the original: the state its inert/open modifier reads.
     let mut state: Option<(&JsFacts, StateId)> = None;
     if let Some((_, f, site)) = site_of(cx, cand.root)
@@ -888,8 +925,10 @@ fn dialog(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
     {
         m.gaps.push("no heading inside the dialog: Dialog.Title is not bound; the accessible name comes from aria-label".into());
     }
-    m.gaps
-        .push("no backdrop element in the captured DOM; Dialog.Backdrop is not emitted".into());
+    if root.tag != "dialog" {
+        m.gaps
+            .push(format!("{NO_BACKDROP}; Dialog.Backdrop is not emitted"));
+    }
     m.state = StateModel::Uncontrolled {
         default: Some("closed".into()),
         observed_from: "inert/hidden in the capture".into(),
@@ -929,12 +968,25 @@ fn checkable(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
     let doc = cx.doc;
     let n = doc.node(cand.root);
     m.parts.push(part("Root", cand.root));
-    if m.primitive == Primitive::Switch {
-        m.parts.push(part("Thumb", cand.root));
-        if let Some(p) = m.parts.last_mut() {
-            p.render_as = Some("(not in DOM)".into());
+    if m.primitive == Primitive::Switch && n.tag != "input" {
+        let blank = |id: &NodeId| {
+            let text = doc.node(*id).text.as_deref();
+            text.is_some_and(|t| t.trim().is_empty())
+        };
+        let content: Vec<NodeId> = n.children.iter().copied().filter(|c| !blank(c)).collect();
+        // A picture is not a knob: it says which of the two states is on.
+        let generic = |id: NodeId| {
+            matches!(
+                doc.node(id).tag.as_str(),
+                "span" | "div" | "i" | "b" | "em" | "strong" | "small"
+            )
+        };
+        match content[..] {
+            [knob] if generic(knob) => m.parts.push(part("Thumb", knob)),
+            _ => m
+                .gaps
+                .push("no single element is the knob: Switch.Thumb is not bound".into()),
         }
-        m.gaps.push("Switch.Thumb is a styling element absent from the captured DOM; emitted as part of the composition".into());
     }
     let checked = n.aria_bool("aria-checked").or(Some(n.has_attr("checked")));
     if let Some(c) = checked {
@@ -945,7 +997,8 @@ fn checkable(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
         };
     }
     if n.tag == "input" {
-        m.gaps.push("native <input> is replaced by the primitive's own hidden input; name/value/form attributes carry over".into());
+        m.gaps
+            .push("a native <input> stays as it is: the browser draws and operates it".into());
     }
     if n.name.is_none() {
         m.gaps
@@ -956,22 +1009,25 @@ fn checkable(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
 fn radio_group(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
     let doc = cx.doc;
     m.parts.push(part("", cand.root));
-    for r in &cand.members {
-        m.parts.push(part("Radio", *r));
+    let own = |r: &NodeId| doc.node(*r).attr("value").map(str::to_owned);
+    let (keys, source) = match cand.members.iter().map(own).collect::<Option<Vec<_>>>() {
+        Some(values) => (values, "the `value` of the radio button".to_owned()),
+        None => member_keys(cx, &cand.members),
+    };
+    for (r, key) in cand.members.iter().zip(&keys) {
+        let mut p = part("Radio", *r);
+        p.key = Some(key.clone());
+        p.key_source = Some(source.clone());
+        m.parts.push(p);
     }
     let checked = cand.members.iter().position(|r| {
         doc.node(*r).aria_bool("aria-checked") == Some(true) || doc.node(*r).has_attr("checked")
     });
     if let Some(i) = checked {
-        let v = doc
-            .node(cand.members[i])
-            .attr("value")
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("item-{}", i + 1));
-        m.props.insert("defaultValue".into(), v);
+        m.props.insert("defaultValue".into(), keys[i].clone());
     }
     m.state = StateModel::Uncontrolled {
-        default: None,
+        default: checked.map(|i| keys[i].clone()),
         observed_from: "checked radio in the capture".into(),
     };
 }
@@ -986,13 +1042,7 @@ fn combobox(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
         .find(|n| doc.node(*n).role() == Some("listbox"))
     {
         m.parts.push(part("List", list));
-        for opt in doc
-            .descendants(list)
-            .into_iter()
-            .filter(|d| doc.node(*d).role() == Some("option"))
-        {
-            m.parts.push(part("Item", opt));
-        }
+        recorded::choice(doc, cand.root, list, m);
         if doc.node(list).tag.contains('-') {
             m.gaps.push(format!("listbox is a custom element <{}>: its options are rendered by script and are absent from the capture", doc.node(list).tag));
         }
@@ -1023,6 +1073,7 @@ fn select(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
         }
     } else if let Some(list) = doc.controlled(cand.root).into_iter().next() {
         m.parts.push(part("List", list));
+        recorded::choice(doc, cand.root, list, m);
     } else {
         m.gaps.push("select popup list not found in the DOM".into());
     }
@@ -1061,7 +1112,9 @@ fn hover_navigation(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
             )),
         }
     }
-    m.gaps.push("dropdown content is rendered by script while hovered and is absent from the captured DOM; NavigationMenu.Content bodies cannot be bound".into());
+    m.gaps.push(format!(
+        "{NO_MENUS}; NavigationMenu.Content bodies cannot be bound"
+    ));
     m.gaps.push("pointer-intent timing (enter/leave delays) of the original is not recovered; Base UI uses its own delay props".into());
     m.state = StateModel::Uncontrolled {
         default: Some("closed".into()),
@@ -1161,8 +1214,11 @@ fn navigation(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
 fn menu(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
     m.parts.push(part("Root", cand.root));
     m.parts.push(part("Popup", cand.root));
+    recorded::menu_items(cx.doc, cand.root, m);
     for item in &cand.members {
-        m.parts.push(part("Item", *item));
+        if m.parts.iter().all(|p| p.node != *item) {
+            m.parts.push(part("Item", *item));
+        }
     }
     // Triggers: elements that name the menu through aria-controls/aria-owns.
     let triggers = cx.doc.controllers_of(cand.root);

@@ -2,8 +2,8 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use mochi::semantic::project::Framework;
 use mochi::{
-    analysis, authored, clean, crawl, edit, evidence, export, interpret, lift, parity, project,
-    serve, trackers, util,
+    analysis, authored, clean, crawl, edit, evidence, export, interpret, lift, operate, parity,
+    project, serve, trackers, util,
 };
 use std::path::PathBuf;
 #[derive(Parser)]
@@ -46,6 +46,18 @@ enum Command {
         /// Explicit source capture sizes; defaults to 375x812,768x1024,1440x900.
         #[arg(long, value_delimiter = ',', requires = "source_evidence")]
         source_viewports: Vec<evidence::Viewport>,
+        /// The most menus, tabs, dialogs and other controls to open on each page and size, to see
+        /// what they show; 0 opens none.
+        #[arg(long, default_value_t = operate::Options::default().controls, requires = "source_evidence")]
+        controls: usize,
+    },
+    /// Open the menus, tabs, dialogs and other controls of a captured site and record what each
+    /// does, on the local copy of the site.
+    Operate {
+        capture: PathBuf,
+        /// The most controls on each page and size.
+        #[arg(long, default_value_t = operate::Options::default().controls)]
+        controls: usize,
     },
     /// Recompute structural analysis from a clone captured with --analyze, without network access.
     Analyze { site: PathBuf },
@@ -224,6 +236,7 @@ fn main() -> Result<()> {
             cache_dir,
             source_evidence,
             source_viewports,
+            controls,
         } => {
             let out = out.unwrap_or_else(|| {
                 url::Url::parse(&if url.contains("://") {
@@ -257,16 +270,35 @@ fn main() -> Result<()> {
                         viewports: source_viewports,
                     }
                 };
-                crawl::clone_with_evidence(&url, &out, &options, &pipeline, &source)?
+                let controls = operate::Options {
+                    controls,
+                    ..Default::default()
+                };
+                crawl::clone_with_controls(&url, &out, &options, &pipeline, &source, &controls)?
             } else {
                 crawl::clone_with_options(&url, &out, &options, &pipeline)?
             };
             println!(
-                "Saved {} pages and {} assets to {} ({} failures; see manifest.json)",
+                "Saved {} pages and {} assets{} to {} ({} failures; see manifest.json)",
                 report.saved_pages,
                 report.assets_fetched,
+                match report.external_fetched {
+                    0 => String::new(),
+                    n => format!(", {n} from other hosts,"),
+                },
                 out.display(),
                 report.failures.len()
+            );
+        }
+        Command::Operate { capture, controls } => {
+            let options = operate::Options {
+                controls,
+                ..Default::default()
+            };
+            let totals = operate::replay(&capture, &options)?;
+            println!(
+                "Operated the controls of {} snapshots: {} states, {} controls left alone, {} snapshots with an issue (reconstruction/states)",
+                totals.snapshots, totals.states, totals.skipped, totals.incomplete
             );
         }
         Command::Semantic(args) => mochi::semantic::cli::run(args)?,

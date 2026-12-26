@@ -1,8 +1,9 @@
 {
+  "src/semantic/emit/draft.rs": 4,
   "src/semantic/emit/jsx.rs": 8,
-  "src/semantic/emit/mod.rs": 1,
-  "src/semantic/emit/patterns.rs": 29,
-  "src/semantic/emit/ui.rs": 1,
+  "src/semantic/emit/patterns.rs": 43,
+  "src/semantic/emit/popup.rs": 18,
+  "src/semantic/emit/ui.rs": 2,
   "src/semantic/patterns/bind.rs": 1,
   "src/semantic/patterns/mod.rs": 21,
   "src/semantic/project/mod.rs": 1,

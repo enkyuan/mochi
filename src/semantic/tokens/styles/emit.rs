@@ -3,16 +3,26 @@
 
 use super::super::css;
 use super::classes::{self, Theme};
-use super::layers::{Layer, Placed, REVERT, State, overlaps};
+use super::layers::{Layer, Placed, REVERT, State, implied, overlaps};
+use super::switches::Gate;
 use std::collections::BTreeMap;
 
-pub fn variant_prefix(min: Option<u32>, state: Option<State>) -> String {
+/// `min-[600px]:data-open:hover:`; reduced motion is a condition of the page and comes before the
+/// element's own.
+pub fn variant_prefix(min: Option<u32>, state: Option<State>, gate: Option<&Gate>) -> String {
     let mut out = String::new();
     if let Some(w) = min {
         out.push_str(&format!("min-[{w}px]:"));
     }
-    if let Some(s) = state {
-        out.push_str(s.variant());
+    let mut variants = vec![
+        gate.map(Gate::variant),
+        state.map(|s| s.variant().to_string()),
+    ];
+    if state == Some(State::ReducedMotion) {
+        variants.reverse();
+    }
+    for v in variants.into_iter().flatten() {
+        out.push_str(&v);
         out.push(':');
     }
     out
@@ -83,17 +93,17 @@ fn render_one(prop: &str, value: &Option<String>, theme: &Theme) -> Option<Strin
 /// Utilities for a set of placements, sorted deterministically. `None` when some value has no
 /// safe class spelling (the element then goes to a plain-CSS recipe).
 pub fn render_classes(placed: &[Placed], theme: &Theme) -> Option<Vec<String>> {
-    type Variant = (Option<u32>, Option<State>);
-    let mut groups: BTreeMap<Variant, BTreeMap<&str, &Option<String>>> = BTreeMap::new();
+    type Variant<'a> = (Option<&'a Gate>, Option<u32>, Option<State>);
+    let mut groups: BTreeMap<Variant<'_>, BTreeMap<&str, &Option<String>>> = BTreeMap::new();
     for p in placed {
         groups
-            .entry((p.min, p.state))
+            .entry((p.gate.as_ref(), p.min, p.state))
             .or_default()
             .insert(p.prop.as_str(), &p.value);
     }
     let mut out = Vec::new();
-    for ((min, state), mut props) in groups {
-        let prefix = variant_prefix(min, state);
+    for ((gate, min, state), mut props) in groups {
+        let prefix = variant_prefix(min, state, gate);
         for (short, sides) in SIDES {
             let first: Option<&Option<String>> = props.get(sides[0]).copied();
             let all_equal = first.is_some_and(|f| {
@@ -196,25 +206,152 @@ fn wrap(min: Option<u32>, inner: String) -> String {
     }
 }
 
-/// Plain CSS for an element whose declarations cannot be ordered as utilities: every width
-/// interval as a full layer, then each forced state as the declarations that differ.
+/// The layers of an element behind one gate, per width interval and per forced state.
+#[derive(Debug, Clone)]
+pub struct GateLayers {
+    pub gate: Gate,
+    pub rest: Vec<Layer>,
+    pub states: BTreeMap<State, Vec<Layer>>,
+}
+
+/// One rule of a recipe: where it applies, how strong it is and what it declares.
+struct Block {
+    min: Option<u32>,
+    state: Option<State>,
+    gate: Option<Gate>,
+    decls: Vec<(String, String)>,
+}
+
+impl Block {
+    /// `pseudo` is written after every condition on the element: `.icon[data-open]::after`.
+    fn css(&self, class: &str, pseudo: &str) -> String {
+        let mut own = match &self.gate {
+            Some(g) => g.selector(class),
+            None => class.to_string(),
+        };
+        if let Some(s) = self.state.filter(|s| *s != State::ReducedMotion) {
+            own.push_str(&format!(":{}", s.variant()));
+        }
+        own.push_str(pseudo);
+        let mut css = block(&own, &self.decls, "");
+        let condition = match self.state {
+            Some(State::ReducedMotion) => Some("(prefers-reduced-motion: reduce)"),
+            Some(State::Hover) => Some("(hover: hover)"),
+            _ => None,
+        };
+        if let Some(condition) = condition {
+            let indented: String = css.lines().map(|l| format!("  {l}\n")).collect();
+            css = format!("@media {condition} {{\n{indented}}}\n");
+        }
+        wrap(self.min, css)
+    }
+
+    fn strength(&self) -> u32 {
+        u32::from(self.state.is_some_and(|s| s != State::ReducedMotion))
+            + self.gate.as_ref().map_or(0, Gate::conditions)
+    }
+}
+
+/// The blocks a gate needs after the ones already written: at every width, at rest and in every
+/// state, what those do not give while the gate holds.
+fn gate_blocks(bounds: &[u32], written: &mut Vec<Block>, gated: &GateLayers) {
+    let environments = std::iter::once((None, &gated.rest)).chain(
+        State::ALL
+            .iter()
+            .filter_map(|s| gated.states.get(s).map(|l| (Some(*s), l))),
+    );
+    for (state, layers) in environments {
+        let holding = implied(state);
+        for (i, layer) in layers.iter().enumerate() {
+            // The winners in force, weakest first: specificity, then source order.
+            let mut applied: Vec<(u32, usize, usize, &String, &String)> = Vec::new();
+            for (at, b) in written.iter().enumerate() {
+                if b.min.is_some_and(|m| m > bounds[i])
+                    || b.state.is_some_and(|s| !holding.contains(&s))
+                    || b.gate.as_ref().is_some_and(|g| *g != gated.gate)
+                {
+                    continue;
+                }
+                for (n, (p, v)) in b.decls.iter().enumerate() {
+                    applied.push((b.strength(), at, n, p, v));
+                }
+            }
+            applied.sort_unstable_by_key(|(strength, at, n, ..)| (*strength, *at, *n));
+            let mut prev: BTreeMap<String, String> = BTreeMap::new();
+            let mut order: Vec<String> = Vec::new();
+            for (.., p, v) in applied {
+                order.retain(|q| q != p);
+                if v == REVERT {
+                    prev.remove(p);
+                } else {
+                    prev.insert(p.clone(), v.clone());
+                    order.push(p.clone());
+                }
+            }
+            let decls = delta(&layer.order, &layer.decls, &prev, &order);
+            if !decls.is_empty() {
+                written.push(Block {
+                    min: (i > 0).then(|| bounds[i]),
+                    state,
+                    gate: Some(gated.gate.clone()),
+                    decls,
+                });
+            }
+        }
+    }
+}
+
+/// Plain CSS for an element whose declarations cannot be ordered as utilities.
 pub fn recipe_css(
     name: &str,
     bounds: &[u32],
     rest: &[Layer],
     states: &BTreeMap<State, Vec<Layer>>,
+    gates: &[GateLayers],
 ) -> String {
-    let selector = format!(".{name}");
-    let mut out = String::new();
+    let class = format!(".{name}");
+    blocks(bounds, rest, states, gates)
+        .iter()
+        .map(|b| b.css(&class, ""))
+        .collect()
+}
+
+/// Plain CSS for a pseudo-element of an element (`::before`, `::after`), at rest and behind each
+/// gate.
+pub fn pseudo_css(
+    name: &str,
+    pseudo: &str,
+    bounds: &[u32],
+    layers: &[Layer],
+    gates: &[GateLayers],
+) -> String {
+    let (class, pseudo) = (format!(".{name}"), format!("::{pseudo}"));
+    blocks(bounds, layers, &BTreeMap::new(), gates)
+        .iter()
+        .map(|b| b.css(&class, &pseudo))
+        .collect()
+}
+
+/// Every width interval as a full layer, then each forced state as the declarations that differ,
+/// then the same for the look behind each gate.
+fn blocks(
+    bounds: &[u32],
+    rest: &[Layer],
+    states: &BTreeMap<State, Vec<Layer>>,
+    gates: &[GateLayers],
+) -> Vec<Block> {
+    let mut blocks: Vec<Block> = Vec::new();
+    let min_of = |i: usize| (i > 0).then(|| bounds[i]);
     for (i, layer) in rest.iter().enumerate() {
         let decls = ordered(layer, if i == 0 { None } else { Some(&rest[i - 1]) });
-        if decls.is_empty() {
-            continue;
+        if !decls.is_empty() {
+            blocks.push(Block {
+                min: min_of(i),
+                state: None,
+                gate: None,
+                decls,
+            });
         }
-        out.push_str(&wrap(
-            (i > 0).then(|| bounds[i]),
-            block(&selector, &decls, ""),
-        ));
     }
     let mut carried: BTreeMap<State, BTreeMap<String, Option<String>>> = BTreeMap::new();
     for state in State::ALL {
@@ -243,54 +380,28 @@ pub fn recipe_css(
             for (p, v) in &decls {
                 entry.insert(p.clone(), (v != REVERT).then(|| v.clone()));
             }
-            if decls.is_empty() {
-                continue;
+            if !decls.is_empty() {
+                blocks.push(Block {
+                    min: min_of(i),
+                    state: Some(state),
+                    gate: None,
+                    decls,
+                });
             }
-            let rule = if state == State::ReducedMotion {
-                let inner = block(&selector, &decls, "");
-                let indented: String = inner.lines().map(|l| format!("  {l}\n")).collect();
-                format!("@media (prefers-reduced-motion: reduce) {{\n{indented}}}\n")
-            } else {
-                let rule = block(&format!("{selector}:{}", state.variant()), &decls, "");
-                if state == State::Hover {
-                    let indented: String = rule.lines().map(|l| format!("  {l}\n")).collect();
-                    format!("@media (hover: hover) {{\n{indented}}}\n")
-                } else {
-                    rule
-                }
-            };
-            out.push_str(&wrap((i > 0).then(|| bounds[i]), rule));
         }
     }
-    out
-}
-
-/// Plain CSS for a pseudo-element of an element (`::before`, `::after`).
-pub fn pseudo_css(name: &str, pseudo: &str, bounds: &[u32], layers: &[Layer]) -> String {
-    let selector = format!(".{name}::{pseudo}");
-    let mut out = String::new();
-    for (i, layer) in layers.iter().enumerate() {
-        let decls = ordered(layer, if i == 0 { None } else { Some(&layers[i - 1]) });
-        if decls.is_empty() {
-            continue;
-        }
-        out.push_str(&wrap(
-            (i > 0).then(|| bounds[i]),
-            block(&selector, &decls, ""),
-        ));
+    for gated in gates {
+        gate_blocks(bounds, &mut blocks, gated);
     }
-    out
+    blocks
 }
 
-/// A recipe made of utilities: `.name { @apply a b c; }`, one `@apply` per variant group so
-/// long lists stay readable.
+/// A recipe made of utilities: `.name { @apply a b c; }`, over several lines when there are many.
+/// Tailwind puts the utilities of one `@apply` in the order of their variants, as it does for the
+/// classes of an element; several rules would apply one after the other.
 pub fn apply_css(name: &str, classes: &[String]) -> String {
-    let mut out = format!(".{name} {{\n");
-    for chunk in classes.chunks(6) {
-        out.push_str(&format!("  @apply {};\n", chunk.join(" ")));
-    }
-    out.push_str("}\n");
-    out
+    let lines: Vec<String> = classes.chunks(6).map(|line| line.join(" ")).collect();
+    format!(".{name} {{\n  @apply {};\n}}\n", lines.join("\n    "))
 }
 
 #[cfg(test)]
@@ -378,6 +489,7 @@ mod tests {
         let placed = vec![Placed {
             min: None,
             state: None,
+            gate: None,
             prop: "background".into(),
             value: Some("url(a]b.png)".into()),
         }];
@@ -386,12 +498,87 @@ mod tests {
             layer(&[("background", "red"), ("background-color", "blue")]),
             layer(&[("background", "green")]),
         ];
-        let css = recipe_css("hero", &[0, 600], &rest, &BTreeMap::new());
+        let css = recipe_css("hero", &[0, 600], &rest, &BTreeMap::new(), &[]);
         assert!(
             css.starts_with(".hero {\n  background: red;\n  background-color: blue;\n}"),
             "{css}"
         );
         assert!(css.contains("@media (width >= 600px) {\n  .hero {\n    background-color: revert;\n    background: green;\n  }\n}"), "{css}");
+    }
+
+    #[test]
+    fn a_gate_is_written_on_the_part_or_through_its_group() {
+        let gate = |variant: &str| Gate::parse(variant);
+        let prefix = |min, state, g: &str| variant_prefix(min, state, gate(g).as_ref());
+        assert_eq!(prefix(None, None, "data-open"), "data-open:");
+        assert_eq!(
+            prefix(Some(600), Some(State::Hover), "group-data-open/item"),
+            "min-[600px]:group-data-open/item:hover:"
+        );
+        assert_eq!(
+            prefix(Some(600), Some(State::ReducedMotion), "data-open"),
+            "min-[600px]:motion-reduce:data-open:"
+        );
+    }
+
+    /// The look behind a gate comes after the states in the file and is one attribute stronger
+    /// than the class, so a state has to be written again where the gate would override it.
+    #[test]
+    fn a_recipe_writes_the_look_behind_a_gate_after_the_states() {
+        let rest = vec![
+            layer(&[("background", "red"), ("background-color", "blue")]),
+            layer(&[("background", "green")]),
+        ];
+        let states = BTreeMap::from([(
+            State::Hover,
+            vec![
+                layer(&[("background", "red"), ("background-color", "pink")]),
+                layer(&[("background", "green")]),
+            ],
+        )]);
+        let open = GateLayers {
+            gate: Gate::parse("group-data-open/item").unwrap(),
+            rest: vec![
+                layer(&[("background", "red"), ("background-color", "white")]),
+                layer(&[("background", "green"), ("opacity", "1")]),
+            ],
+            states: BTreeMap::from([(
+                State::Hover,
+                vec![
+                    layer(&[("background", "red"), ("background-color", "pink")]),
+                    layer(&[("background", "green"), ("opacity", "1")]),
+                ],
+            )]),
+        };
+        let css = recipe_css("hero", &[0, 600], &rest, &states, &[open]);
+        let inside = ":where(.group\\/item)[data-open] .hero";
+        assert!(
+            css.contains(&format!("{inside} {{\n  background-color: white;\n}}")),
+            "{css}"
+        );
+        assert!(
+            css.contains(&format!("  {inside}:hover {{\n    background-color: pink;")),
+            "{css}"
+        );
+        assert!(
+            css.contains(&format!("  {inside} {{\n    background-color: revert;\n    background: green;\n    opacity: 1;")),
+            "{css}"
+        );
+        let own = GateLayers {
+            gate: Gate::parse("data-open").unwrap(),
+            rest: vec![layer(&[("content", "'-'")])],
+            states: BTreeMap::new(),
+        };
+        assert_eq!(
+            pseudo_css(
+                "icon",
+                "after",
+                &[0],
+                &[layer(&[("content", "'+'")])],
+                &[own]
+            ),
+            ".icon::after {\n  content: '+';\n}\n.icon[data-open]::after {\n  content: '-';\n}\n"
+        );
     }
 
     #[test]
@@ -401,5 +588,9 @@ mod tests {
             &["flex".into(), "p-4".into(), "min-[600px]:p-8".into()],
         );
         assert_eq!(css, ".nav-link {\n  @apply flex p-4 min-[600px]:p-8;\n}\n");
+        // One rule, however many there are: Tailwind orders variants within a rule only.
+        let many: Vec<String> = (0..8).map(|n| format!("m-{n}")).collect();
+        let lines = "  @apply m-0 m-1 m-2 m-3 m-4 m-5\n    m-6 m-7;\n";
+        assert_eq!(apply_css("card", &many), format!(".card {{\n{lines}}}\n"));
     }
 }

@@ -5,8 +5,10 @@
 mod aria;
 mod build;
 
+use crate::evidence::operated::{Recorded, State};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub use aria::{implicit_role, is_interactive_role};
 pub use build::STYLE_KEYS;
@@ -29,6 +31,66 @@ pub enum NameSource {
     Content,
     Title,
     Placeholder,
+}
+
+/// What the page does with the spaces and line breaks of a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whitespace {
+    /// A run of them is one space.
+    Collapse,
+    /// Spaces collapse, line breaks stay (`pre-line`).
+    KeepBreaks,
+    /// All of them stay (`pre`, `pre-wrap`, `break-spaces`).
+    Keep,
+}
+
+impl Whitespace {
+    /// The characters of `raw` the page shows. Only `Collapse` drops the spaces at the ends:
+    /// whether they show depends on what is next to the text.
+    pub fn shown(self, raw: &str) -> String {
+        match self {
+            Whitespace::Collapse => collapse_ws(raw),
+            Whitespace::KeepBreaks => {
+                let lines: Vec<&str> = raw.split('\n').collect();
+                let last = lines.len() - 1;
+                let line = |(i, line): (usize, &&str)| {
+                    let mut s = collapse_ws(line);
+                    if !s.is_empty() && i == 0 && line.starts_with(ascii_ws) {
+                        s.insert(0, ' ');
+                    }
+                    if !s.is_empty() && i == last && line.ends_with(ascii_ws) {
+                        s.push(' ');
+                    }
+                    s
+                };
+                lines
+                    .iter()
+                    .enumerate()
+                    .map(line)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+            Whitespace::Keep => raw.to_owned(),
+        }
+    }
+}
+
+/// The characters HTML collapses.
+pub fn ascii_ws(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
+}
+
+/// Does a text show nothing where whitespace collapses? A no-break space does show.
+pub fn is_blank(s: &str) -> bool {
+    s.chars().all(ascii_ws)
+}
+
+/// HTML whitespace collapsing: only ASCII whitespace separates words (a no-break space is text).
+pub fn collapse_ws(s: &str) -> String {
+    s.split(ascii_ws)
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -99,14 +161,35 @@ pub struct Doc {
     pub url: String,
     pub title: String,
     pub viewport: Option<(u32, u32)>,
+    /// The nodes of the page, then those that exist only while a control is operated.
     pub nodes: Vec<Node>,
     /// First element carrying each `id` attribute.
     pub by_id: BTreeMap<String, NodeId>,
+    /// How many nodes the page has at rest.
+    pub at_rest: usize,
+    /// What operating the controls showed.
+    #[serde(skip)]
+    pub recorded: Arc<Recorded>,
+    /// By node after those at rest: the state that adds it.
+    #[serde(skip)]
+    pub state_of: Vec<usize>,
 }
 
 impl Doc {
     pub fn node(&self, id: NodeId) -> &Node {
         &self.nodes[id]
+    }
+    /// The page as nobody has touched it.
+    pub fn resting(&self) -> &[Node] {
+        &self.nodes[..self.at_rest]
+    }
+    /// What each control did that was operated.
+    pub fn states(&self) -> &[State] {
+        &self.recorded.states
+    }
+    /// The state that adds a node; `None` for one that is there at rest.
+    pub fn added_by(&self, id: NodeId) -> Option<usize> {
+        Some(self.state_of[id.checked_sub(self.at_rest)?])
     }
     pub fn element_children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         self.nodes[id]
@@ -127,6 +210,47 @@ impl Doc {
             stack.extend(self.nodes[n].children.iter().rev().copied());
         }
         out
+    }
+    /// How the text node `id` is shown: the captured `white-space` of the element around it, or
+    /// what the browser does with that element when the source has no computed styles.
+    pub fn whitespace(&self, id: NodeId) -> Whitespace {
+        for a in self.ancestors(id) {
+            let n = &self.nodes[a];
+            // The value of a field, however the field shows it.
+            if n.tag == "textarea" {
+                return Whitespace::Keep;
+            }
+            let kept = n
+                .style("white-space-collapse")
+                .or_else(|| n.style("white-space"));
+            match kept {
+                Some("collapse" | "normal" | "nowrap") => return Whitespace::Collapse,
+                Some("preserve-breaks" | "pre-line") => return Whitespace::KeepBreaks,
+                Some(_) => return Whitespace::Keep,
+                None if n.tag == "pre" => return Whitespace::Keep,
+                None => {}
+            }
+        }
+        Whitespace::Collapse
+    }
+    /// The text node `id` and the text nodes right after it: one run of text on the page.
+    pub fn text_run(&self, id: NodeId) -> Vec<NodeId> {
+        let siblings = match self.nodes[id].parent {
+            Some(p) => self.nodes[p].children.as_slice(),
+            None => &[],
+        };
+        siblings
+            .iter()
+            .copied()
+            .skip_while(|s| *s != id)
+            .take_while(|s| self.nodes[*s].text.is_some())
+            .collect()
+    }
+    /// The captured characters of a [`Doc::text_run`].
+    pub fn run_text(&self, run: &[NodeId]) -> String {
+        run.iter()
+            .filter_map(|n| self.nodes[*n].text.as_deref())
+            .collect()
     }
     pub fn is_ancestor(&self, ancestor: NodeId, node: NodeId) -> bool {
         self.ancestors(node).any(|a| a == ancestor)

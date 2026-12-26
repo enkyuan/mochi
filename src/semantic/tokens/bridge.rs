@@ -28,6 +28,11 @@ impl StyleBridge for TailwindBridge<'_> {
         true
     }
 
+    /// Every control the project rebuilds is resolved in both of its states (`styles::switches`).
+    fn translates_states(&self) -> bool {
+        true
+    }
+
     fn class_name(&self, _doc: &Doc, node: NodeId, original: &[String]) -> String {
         match self.plan.classes.get(&node) {
             Some(classes) => classes.clone(),

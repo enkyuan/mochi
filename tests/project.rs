@@ -335,3 +335,31 @@ fn local_asset_and_output_symlinks_are_refused() {
     assert!(project::build(root.path()).is_err());
     assert_eq!(std::fs::read(target).unwrap(), b"untouched");
 }
+
+#[test]
+fn an_answer_the_mirror_recorded_is_certain_with_its_query_too() {
+    let root = tempfile::tempdir().unwrap();
+    fixture(root.path(), 1, 1);
+    let site = root.path().join("site");
+    std::fs::write(site.join("image-02.png"), b"large").unwrap();
+    let mut responses = mochi::responses::Responses::default();
+    let page = url::Url::parse("https://example.test/").unwrap();
+    for (url, file) in [
+        ("/image.png?size=small", "image.png"),
+        ("/image.png?size=large", "image-02.png"),
+    ] {
+        let stored = mochi::responses::Stored {
+            file: file.into(),
+            content_type: "image/png".into(),
+            sha256: String::new(),
+        };
+        responses.record(&page.join(url).unwrap(), &page, stored);
+    }
+    responses.save(&site).unwrap();
+    let model = project::build(root.path()).unwrap();
+    for (size, file) in [("small", "site/image.png"), ("large", "site/image-02.png")] {
+        let asset = &model.assets[&format!("https://example.test/image.png?size={size}")];
+        assert_eq!(asset.status, "local_candidate", "{size}");
+        assert_eq!(asset.local_path.as_deref(), Some(file));
+    }
+}

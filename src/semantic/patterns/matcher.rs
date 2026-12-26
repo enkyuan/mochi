@@ -1,7 +1,7 @@
 //! Candidate generation, scoring against the rule table, claiming, and the
 //! inventory of controls no rule accepted.
 use super::rules::{Candidate, Check, CheckKind, Ctx, RootSel, Rule, eval};
-use super::{Evidence, Primitive, Recognition, Unrecognized, bind};
+use super::{Evidence, Primitive, Recognition, Unrecognized, bind, linked, recorded};
 use crate::semantic::ir::{Doc, NodeId, is_interactive_role};
 use crate::semantic::js::JsFacts;
 use crate::semantic::patterns::{Links, RULES};
@@ -37,10 +37,13 @@ fn owned(doc: &Doc, root: NodeId, owner_role: &str, roles: &[&str]) -> Vec<NodeI
         .collect()
 }
 
-/// The panel of a disclosure trigger: `aria-controls` (not an ancestor), a region
-/// that names the trigger via `aria-labelledby`, else the adjacent sibling of the
-/// trigger (or of its heading wrapper).
+/// The panel of a disclosure trigger: what operating it was seen to show, `aria-controls` (not
+/// an ancestor), a region that names the trigger via `aria-labelledby`, else the adjacent
+/// sibling of the trigger (or of its heading wrapper).
 fn disclosure_panel(doc: &Doc, trigger: NodeId) -> Option<(NodeId, &'static str)> {
+    if let Some(p) = recorded::opens(doc, trigger) {
+        return Some((p, "recorded"));
+    }
     if let Some(p) = doc
         .controlled(trigger)
         .into_iter()
@@ -74,9 +77,8 @@ fn disclosure_panel(doc: &Doc, trigger: NodeId) -> Option<(NodeId, &'static str)
 }
 
 fn is_popup_trigger(doc: &Doc, n: NodeId) -> bool {
-    doc.node(n)
-        .attr("aria-haspopup")
-        .is_some_and(|v| v != "false")
+    let haspopup = doc.node(n).attr("aria-haspopup");
+    haspopup.is_some_and(|v| v != "false") && !recorded::by_the_browser(doc, n)
 }
 
 /// Item wrapper of a disclosure: lowest ancestor holding both trigger and panel.
@@ -96,7 +98,9 @@ fn disclosure_candidates(doc: &Doc, claimed: &BTreeSet<NodeId>) -> Vec<Candidate
         if !n.is_element() || claimed.contains(&n.id) {
             continue;
         }
-        if n.aria_bool("aria-expanded").is_none() || is_popup_trigger(doc, n.id) {
+        // One that was seen to show something needs no ARIA to say so.
+        let told = n.aria_bool("aria-expanded").is_some() || recorded::opens(doc, n.id).is_some();
+        if !told || is_popup_trigger(doc, n.id) || recorded::by_the_browser(doc, n.id) {
             continue;
         }
         if matches!(n.role(), Some("combobox" | "tab" | "treeitem" | "row")) {
@@ -105,9 +109,13 @@ fn disclosure_candidates(doc: &Doc, claimed: &BTreeSet<NodeId>) -> Vec<Candidate
         let Some((panel, via)) = disclosure_panel(doc, n.id) else {
             continue;
         };
-        let Some(item) = item_of(doc, n.id, panel) else {
+        let Some(mut item) = item_of(doc, n.id, panel) else {
             continue;
         };
+        // The whole page belongs to no control.
+        if matches!(doc.node(item).tag.as_str(), "html" | "body") {
+            item = n.id;
+        }
         items.push(Item {
             trigger: n.id,
             panel,
@@ -181,6 +189,7 @@ fn candidates(rule: &Rule, cx: &Ctx<'_>, claimed: &BTreeSet<NodeId>) -> Vec<Cand
             .filter(|n| {
                 n.is_element() && n.role().is_some_and(|r| roles.contains(&r)) && free(n.id)
             })
+            .filter(|n| !recorded::is_opened_by_the_browser(doc, n.id))
             .map(|n| Candidate {
                 root: n.id,
                 members: owned(
@@ -443,6 +452,18 @@ pub fn recognize(doc: &Doc, js: &[JsFacts]) -> Recognition {
         ambiguous_links: links.ambiguous,
         ..Default::default()
     };
+    // The keys and the state of hover menus come from the bundle where it has them.
+    let told: BTreeSet<NodeId> = (RULES.iter())
+        .filter(|rule| matches!(rule.root, RootSel::HoverMenu))
+        .flat_map(|rule| candidates(rule, &cx, &claimed))
+        .filter(|cand| cand.members.len() > 1)
+        .flat_map(|cand| cand.members)
+        .flat_map(|item| doc.descendants(item).into_iter().chain([item]))
+        .collect();
+    out.matches = recorded::bind(&cx, &told, &mut claimed);
+    for (id, m) in out.matches.iter_mut().enumerate() {
+        m.id = id;
+    }
     let mut near: BTreeMap<NodeId, Vec<(String, String)>> = BTreeMap::new();
     for rule in RULES {
         for cand in candidates(rule, &cx, &claimed) {
@@ -474,6 +495,8 @@ pub fn recognize(doc: &Doc, js: &[JsFacts]) -> Recognition {
             }
         }
     }
+    recorded::attach(doc, &mut out.matches);
+    linked::link(doc, &mut out.matches);
     inventory(doc, &claimed, &near, &mut out);
     out
 }

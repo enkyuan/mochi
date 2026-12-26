@@ -18,10 +18,10 @@ export function ViewToggleGroup({ defaultValue = ["grid"], ...props }: Props) {
       defaultValue={defaultValue}
       {...props}
     >
-      <Toggle value='grid'>
+      <Toggle value="grid">
         Grid
       </Toggle>
-      <Toggle value='list'>
+      <Toggle value="list">
         List
       </Toggle>
     </ToggleGroup>

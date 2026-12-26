@@ -292,7 +292,7 @@ async fn generated_project_installs_builds_and_matches_owned_reference_states() 
 /// capture schema or from a browser version.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Chrome; cargo test --test export_browser -- --ignored"]
-async fn fixture_site_is_captured_and_every_supported_primitive_gets_a_component() {
+async fn fixture_site_is_captured_and_every_control_gets_a_component_or_a_reason() {
     use std::collections::{BTreeMap, BTreeSet};
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let site = fixtures.join("site").canonicalize().unwrap();
@@ -399,11 +399,10 @@ async fn fixture_site_is_captured_and_every_supported_primitive_gets_a_component
         let routes = assembled["routes"].as_array().unwrap();
         let paths: Vec<&Value> = routes.iter().map(|route| &route["plan"]["path"]).collect();
         assert_eq!(paths, ["/", "/pricing", "/pricing/faq"]);
-        // `emit::patterns::supported` is private. Its verdict is in the reports: a recognized
-        // pattern is either built or skipped with the emitter's own "no composition emitter".
+        // Every control is recognized; one that gets no component says why.
         let name = |value: &Value| value["primitive"].as_str().unwrap().to_owned();
-        let (mut recognized, mut built, mut no_emitter) =
-            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        let (mut recognized, mut built) = (BTreeSet::new(), BTreeSet::new());
+        let mut left: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for route in routes {
             let ns = route["plan"]["ns"].as_str().unwrap();
             let page = read(&reports.join(format!("{ns}.report.json")));
@@ -419,15 +418,10 @@ async fn fixture_site_is_captured_and_every_supported_primitive_gets_a_component
                 assert!(project.join(file).is_file(), "{file} is not written");
                 built.insert(primitive_of[file].clone());
             }
-            let skipped = page["emitted"]["skipped"].as_array().unwrap().iter();
-            no_emitter.extend(
-                skipped
-                    .filter(|skip| {
-                        let reason = skip["reason"].as_str().unwrap();
-                        reason.starts_with("no composition emitter")
-                    })
-                    .map(name),
-            );
+            for skip in page["emitted"]["skipped"].as_array().unwrap() {
+                let reason = skip["reason"].as_str().unwrap().to_owned();
+                left.entry(name(skip)).or_default().insert(reason);
+            }
         }
         let known: BTreeSet<String> = mochi::semantic::patterns::RULES
             .iter()
@@ -437,20 +431,28 @@ async fn fixture_site_is_captured_and_every_supported_primitive_gets_a_component
             recognized, known,
             "every primitive the rule table knows needs an instance on the fixture site"
         );
-        let unbuilt: Vec<&String> = known
-            .iter()
-            .filter(|primitive| built.contains(*primitive) == no_emitter.contains(*primitive))
+        left.retain(|primitive, _| !built.contains(primitive));
+        let left: Vec<(&str, Vec<&str>)> = (left.iter())
+            .map(|(p, why)| (p.as_str(), why.iter().map(String::as_str).collect()))
             .collect();
-        assert_eq!(
-            unbuilt,
-            Vec::<&String>::new(),
-            "a supported primitive has no component (or an unsupported one has)"
-        );
-        writeln!(
-            std::io::stderr(),
-            "Fixture site components: {built:?}; no emitter yet: {no_emitter:?}"
-        )
-        .unwrap();
+        // Nobody operated these pages. `/menus/` and `/windows/` of the same site have what only
+        // that shows; the comparison with the original builds them.
+        let popup = "nobody operated it and nothing in the page says what it opens";
+        let native = "a native control works without a component and stays one";
+        let button = "a plain button: it needs no component of its own";
+        let tip = "nobody saw it open: the page shows it by its styles, if at all";
+        let expected = [
+            ("alert-dialog", vec![popup]),
+            ("button", vec![button]),
+            ("checkbox", vec![native]),
+            ("field", vec!["no label stands beside it"]),
+            ("menubar", vec![popup]),
+            ("select", vec![native]),
+            ("tooltip", vec![tip]),
+        ];
+        assert_eq!(left, expected);
+        assert_eq!(built.len() + left.len(), known.len());
+        writeln!(std::io::stderr(), "Fixture site components: {built:?}").unwrap();
     })
     .await
     .unwrap();

@@ -80,8 +80,8 @@
           200,
           200
         ],
-        "controls": 24,
-        "recognized_controls": 22,
+        "controls": 25,
+        "recognized_controls": 23,
         "native_links": 1,
         "unrecognized_controls": 1,
         "by_primitive": {
@@ -93,12 +93,12 @@
           "menu": 3,
           "radio-group": 2,
           "select": 3,
-          "switch": 1,
+          "switch": 2,
           "toggle-group": 2,
           "tooltip": 1
         },
-        "non_button_primitive_controls": 21,
-        "patterns": 12,
+        "non_button_primitive_controls": 22,
+        "patterns": 13,
         "js_files_loaded": 2,
         "js_files_with_parse_errors": [],
         "js_files_skipped": [
@@ -113,18 +113,24 @@
         "ambiguous_script_links": 0,
         "repeated_groups": 1,
         "extractable_groups": 0,
-        "emitted_components": 3,
-        "skipped_patterns": 9
+        "emitted_components": 6,
+        "skipped_patterns": 7
       },
       "components": [
-        "src/components/models/dark-mode-switch.tsx",
+        "src/components/models/search-combobox.tsx",
+        "src/components/models/actions-menu.tsx",
+        "src/components/models/notify-switch.tsx",
+        "src/components/models/plan-radio-group.tsx",
         "src/components/models/view-toggle-group.tsx",
         "src/components/models/faq-accordion.tsx"
       ],
       "repeated_components": [],
       "placed_in_page": [
-        "DarkModeSwitch",
+        "ActionsMenu",
         "FaqAccordion",
+        "NotifySwitch",
+        "PlanRadioGroup",
+        "SearchCombobox",
         "ViewToggleGroup"
       ],
       "head_skipped": [],
@@ -259,10 +265,10 @@
         200,
         200
       ],
-      "body_elements": 40,
-      "component_elements": 17,
-      "plain_elements": 23,
-      "controls": 24,
+      "body_elements": 42,
+      "component_elements": 28,
+      "plain_elements": 14,
+      "controls": 25,
       "controls_by_primitive": {
         "accordion": 3,
         "button": 1,
@@ -272,7 +278,7 @@
         "menu": 3,
         "radio-group": 2,
         "select": 3,
-        "switch": 1,
+        "switch": 2,
         "toggle-group": 2,
         "tooltip": 1
       },
@@ -290,7 +296,7 @@
       },
       "graphics": {},
       "forms": {
-        "button": 10,
+        "button": 11,
         "input": 4,
         "select": 1,
         "textarea": 1
@@ -312,11 +318,11 @@
         "menu": 1,
         "radio-group": 1,
         "select": 1,
-        "switch": 1,
+        "switch": 2,
         "toggle-group": 1,
         "tooltip": 1
       },
-      "patterns_without_composition": 8,
+      "patterns_without_composition": 6,
       "patterns_not_placed": [],
       "repeated_groups": 1,
       "repeated_groups_extracted": 0,
@@ -462,14 +468,17 @@
   "ui_primitives": [
     "Accordion",
     "Collapsible",
+    "Combobox",
     "Dialog",
+    "Menu",
     "NavigationMenu",
+    "RadioGroup",
     "Switch",
     "Tabs",
     "Toggle",
     "ToggleGroup"
   ],
-  "files": 45,
+  "files": 51,
   "verify": [
     "bun install --frozen-lockfile",
     "bun run check",
@@ -479,7 +488,7 @@
   "rendered_html": ".output/server/_ssr/ssr.mjs",
   "gaps": [
     "/: 4 link target(s) are same-origin paths that were not captured and answer 404 in this project: /a, /b, /c, /pricing",
-    "/models: 8 recognized pattern(s) have no composition emitter and render as plain markup (see the per-route report)",
+    "/models: 6 recognized pattern(s) render as plain markup (the per-route report says why)",
     "/models: 1 link target(s) are same-origin paths that were not captured and answer 404 in this project: /x",
     "/models/x: 1 <p> element(s) contain block-level elements in the capture (built by script, which allows it); HTML cannot hold that (the parser closes the <p>, hydration fails), so each one rendered as plain markup is emitted as a `div` with role=\"paragraph\" (author selectors on `p` no longer match it under --captured-css)",
     "/models/x: 2 element(s) carry an inline `style` attribute in the capture (set by script as the captured state of the page): 1 emit it as a typed style object (positions, sizes, custom properties); animation-state declarations are left out because nothing runs the script that moves them on: {\"opacity\": 2, \"transform\": 1}",
@@ -487,7 +496,7 @@
     "styles: --no-tokens given; the project has no stylesheet",
     "assets: 3 root-relative asset reference(s) in the emitted files have no file under public/ (they answer 404): /ana.png, /bo.png, /cy.png",
     "assets: 6 referenced asset(s) were not copied (other hosts, missing from the mirror); see .mochi/provenance/assets.json",
-    "behavior: no original script runs. Controls that were recognized are Base UI compositions with the state the captured bundle showed; every other interactive behavior (animation, scroll effects, forms, analytics) is absent",
+    "behavior: no original script runs. Controls that were recognized are Base UI compositions that start as the capture shows them; the capture operated none of them, so what a script adds on use is absent (`mochi operate` records it). Every other interactive behavior (animation, scroll effects, forms, analytics) is absent",
     "motion: entrance, scroll and state animations are not translated (milestone: src/semantic/motion)",
     "graphics: canvas, WebGL and video elements are markup only, with no drawing code or shaders (milestone: src/semantic/graphics, `mochi lift`)",
     "responsive: each route renders the DOM of one evidence viewport; DOM that differs between viewports is not merged",

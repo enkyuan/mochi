@@ -638,6 +638,7 @@ impl Module {
 
 struct Registry<'r> {
     root: &'r Path,
+    responses: Responses,
     budget: u64,
     modules: BTreeMap<String, Module>,
     sources: BTreeMap<String, String>,
@@ -658,7 +659,7 @@ impl Registry<'_> {
             parsed.query().is_none() && parsed.fragment().is_none(),
             "ambiguous source module URL"
         );
-        let file = mirror::output_path(&self.root.join("site"), &parsed, false)?;
+        let file = self.responses.file(&self.root.join("site"), &parsed)?;
         let source = read(self.root, &file, &mut self.budget)
             .with_context(|| format!("read source module {url}"))?;
         let module = Module::parse(&source).with_context(|| format!("parse {url}"))?;
@@ -833,6 +834,7 @@ export function useCapturedData(key,options){const values=useContext(LoaderConte
 pub(super) fn plan(root: &Path, model: &Project, paths: &BTreeSet<String>) -> Result<Recovery> {
     let mut registry = Registry {
         root,
+        responses: Responses::load(&root.join("site"))?,
         budget: 0,
         modules: BTreeMap::new(),
         sources: BTreeMap::new(),
@@ -1037,6 +1039,7 @@ mod tests {
     fn registry(root: &Path) -> Registry<'_> {
         Registry {
             root,
+            responses: Responses::default(),
             budget: 0,
             modules: BTreeMap::new(),
             sources: BTreeMap::new(),

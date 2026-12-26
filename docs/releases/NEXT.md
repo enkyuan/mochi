@@ -11,6 +11,50 @@ commit; follow [releasing.md](../releasing.md).
 
 Additional unpublished changes:
 
+- `mochi semantic --assemble` rebuilds both states of a control: accordion and disclosure panels,
+  tab panels, pressed toggles, dialogs and `<details>` show their content when operated, also where
+  only its position ties the content to its buttons. Translating a page is 4 to 10 times faster.
+- `mochi clone --source-evidence` also opens the menus, tabs, dialogs and other controls of every
+  page, up to 40 per page and size, and records what each one shows and changes. It takes longer
+  for that; `--controls 0` turns it off. `mochi operate <capture>` does it for a capture that
+  exists, on the local copy of the site. See [operate.md](../operate.md).
+- `mochi semantic --assemble` writes what was recorded: content that only appears on use, such as a
+  menu fetched on hovering, a "Copied!" or a list that turns into tiles. AlertDialog, Checkbox,
+  Combobox, Field, Menu, Menubar, Popover, RadioGroup, Select and Tooltip are Base UI components in
+  the project; before, they were recognized and left as plain markup. The browser's own `<dialog>`,
+  `popover` and `<details>` stay what they are, and open without a script.
+- `::placeholder`, `::marker` and `::backdrop` rules of a site reach the rebuilt page.
+- `mochi clone` slows down when a site answers HTTP 429 and stops asking one that keeps refusing.
+  An error or bot-check page can no longer be saved as one size of a page that was real before.
+- Pictures from an image service (`/_image?href=…&w=900`, `/_next/image?url=…`) keep one file per
+  picture and size; before, every address with the same path showed the first picture. A relative
+  `url(..)` in a stylesheet is resolved from that stylesheet.
+- `mochi clone --source-evidence` also copies the pictures, fonts and media that a page takes from
+  other hosts, and a rebuilt page serves them itself. Trackers, scripts and stylesheets of other
+  hosts are not requested; what could not be copied is under `failures` and stays a link.
+- Rebuilt pages keep the spaces and line breaks that `white-space` keeps, as in code samples, and
+  no-break spaces at the end of a text.
+- Gradients of a site made with a Tailwind before 4 show again: its `--tw-*` names no longer meet
+  the ones that Tailwind 4 registers in the project.
+- Two controls with the same class or label are both rebuilt, each with its own content; the second
+  is named after the heading above it or after what it says. Before, it stayed plain markup that did
+  nothing, or showed the content of the first.
+- The parts of a rebuilt control keep the element, the link and the name that the page gives them: a
+  pane that is a link keeps its address, a tab that is a list item stays one, and a tab list or
+  switch named by a heading keeps that name.
+- Repeated sections that share a component keep their own `id`, so a list of contents leads to each
+  of them. Before, all had the same one.
+- A text that a script split into pieces (`$`, `10`, `.50`) is one text again, without spaces between
+  the pieces, and a `<textarea>` starts with every character it held.
+- A fallback font that is not installed (`src: local("Arial")` only) no longer marks a capture
+  incomplete, and neither does a picture the site itself answers 404 for. Both are listed as notes.
+- A rebuilt switch keeps its knob, and a native checkbox with that role stays a checkbox.
+- Attribute values are written the way React's types accept them (`aria-valuenow={3}`), and values
+  outside those types are passed on as captured. Before, a project with one failed its type check.
+- One command reports how close a copy is: [duplication](../duplication.md). It rebuilds a site,
+  type-checks and builds the project, and holds matching pixels, text in place, what hovers and
+  clicks do, where links lead, and the legibility of the source against targets. CI runs it on the
+  test site.
 - Reconstruction benchmark suite with separate measurement categories, missing-case
   denominators, exact pixel differences, repeatability checks, and source/build hashes.
 - Calibrated regression fixtures, including one-pixel, typography, asset, SVG,

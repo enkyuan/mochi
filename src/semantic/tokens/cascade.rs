@@ -157,6 +157,8 @@ pub struct Resolved {
     pub winners: BTreeMap<String, Winner>,
     /// Properties declared by a rule that might match this element but could not be decided.
     pub uncertain: BTreeSet<String>,
+    /// What those rules declare, custom properties left out.
+    pub undecided: Vec<(String, Vec<Component>)>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -227,14 +229,55 @@ fn layer_names(prelude: &[Component]) -> Vec<Vec<String>> {
     out.into_iter().filter(|p| !p.is_empty()).collect()
 }
 
+/// `&` inside one simple selector replaced by the parent. The argument of `:is()`, `:not()`,
+/// `:has()` is not relative to the parent: a list without `&` in it stays as written.
 fn nest_simple(simple: &Simple, parent: &SelectorList) -> Simple {
     match simple {
         Simple::Nesting => Simple::Is(parent.clone()),
-        Simple::Is(l) => Simple::Is(nest_list(l, parent)),
-        Simple::Where(l) => Simple::Where(nest_list(l, parent)),
-        Simple::Not(l) => Simple::Not(nest_list(l, parent)),
+        Simple::Is(l) => Simple::Is(nest_argument(l, parent)),
+        Simple::Where(l) => Simple::Where(nest_argument(l, parent)),
+        Simple::Not(l) => Simple::Not(nest_argument(l, parent)),
+        Simple::Has(l) => Simple::Has(nest_argument(l, parent)),
+        Simple::Nth {
+            kind,
+            a,
+            b,
+            of: Some(l),
+        } => Simple::Nth {
+            kind: *kind,
+            a: *a,
+            b: *b,
+            of: Some(nest_argument(l, parent)),
+        },
         other => other.clone(),
     }
+}
+
+fn nest_compound(compound: &Compound, parent: &SelectorList) -> Compound {
+    Compound {
+        simples: compound
+            .simples
+            .iter()
+            .map(|s| nest_simple(s, parent))
+            .collect(),
+    }
+}
+
+fn nest_argument(list: &SelectorList, parent: &SelectorList) -> SelectorList {
+    SelectorList(
+        list.0
+            .iter()
+            .map(|c| Complex {
+                leading: c.leading,
+                compounds: c
+                    .compounds
+                    .iter()
+                    .map(|k| nest_compound(k, parent))
+                    .collect(),
+                combinators: c.combinators.clone(),
+            })
+            .collect(),
+    )
 }
 
 fn nest_list(list: &SelectorList, parent: &SelectorList) -> SelectorList {
@@ -245,7 +288,11 @@ fn has_nesting(complex: &Complex) -> bool {
     fn simple_has(s: &Simple) -> bool {
         match s {
             Simple::Nesting => true,
-            Simple::Is(l) | Simple::Where(l) | Simple::Not(l) => l.0.iter().any(has_nesting),
+            Simple::Is(l)
+            | Simple::Where(l)
+            | Simple::Not(l)
+            | Simple::Has(l)
+            | Simple::Nth { of: Some(l), .. } => l.0.iter().any(has_nesting),
             _ => false,
         }
     }
@@ -260,12 +307,10 @@ fn nest_complex(child: &Complex, parent: &SelectorList) -> Complex {
     let mut compounds: Vec<Compound> = child
         .compounds
         .iter()
-        .map(|c| Compound {
-            simples: c.simples.iter().map(|s| nest_simple(s, parent)).collect(),
-        })
+        .map(|c| nest_compound(c, parent))
         .collect();
     let mut combinators = child.combinators.clone();
-    if !has_nesting(child) {
+    if child.leading.is_some() || !has_nesting(child) {
         // Implicit `& ` (or `& >` etc. for a leading combinator).
         compounds.insert(
             0,
@@ -488,26 +533,47 @@ pub struct SheetInput<'a> {
     pub media: &'a str,
 }
 
-fn key_of(complex: &Complex) -> (Option<&'static str>, Option<String>) {
-    let Some(last) = complex.compounds.last() else {
-        return (None, None);
-    };
-    for simple in &last.simples {
-        if let Simple::Id(name) = simple {
-            return (Some("id"), Some(name.clone()));
-        }
+/// What an element must carry for a rule to match it.
+enum Key {
+    Id(String),
+    Class(String),
+    Tag(String),
+}
+
+/// Index keys of a compound: an element that carries none of them cannot match. `None` when
+/// any element could (`*`, `[hidden]`, `:not(.a)`).
+fn keys_of(compound: &Compound) -> Option<Vec<Key>> {
+    let own = |pick: fn(&Simple) -> Option<Key>| compound.simples.iter().find_map(pick);
+    let direct = own(|s| match s {
+        Simple::Id(name) => Some(Key::Id(name.clone())),
+        _ => None,
+    })
+    .or_else(|| {
+        own(|s| match s {
+            Simple::Class(name) => Some(Key::Class(name.clone())),
+            _ => None,
+        })
+    })
+    .or_else(|| {
+        own(|s| match s {
+            Simple::Type(name) => Some(Key::Tag(name.clone())),
+            _ => None,
+        })
+    });
+    if let Some(key) = direct {
+        return Some(vec![key]);
     }
-    for simple in &last.simples {
-        if let Simple::Class(name) = simple {
-            return (Some("class"), Some(name.clone()));
+    // `:is(.a, .b .c)`: the element is one of the alternatives' subjects.
+    compound.simples.iter().find_map(|s| match s {
+        Simple::Is(l) | Simple::Where(l) => {
+            let mut keys = Vec::new();
+            for complex in &l.0 {
+                keys.extend(keys_of(complex.compounds.last()?)?);
+            }
+            Some(keys)
         }
-    }
-    for simple in &last.simples {
-        if let Simple::Type(name) = simple {
-            return (Some("tag"), Some(name.clone()));
-        }
-    }
-    (None, None)
+        _ => None,
+    })
 }
 
 impl Cascade {
@@ -561,11 +627,17 @@ impl Cascade {
                 Tri::Unknown => cascade.stats.unknown_condition_rules += 1,
                 Tri::Yes => {}
             }
-            match key_of(&rule.complex) {
-                (Some("id"), Some(k)) => cascade.index_id.entry(k).or_default().push(i),
-                (Some("class"), Some(k)) => cascade.index_class.entry(k).or_default().push(i),
-                (Some("tag"), Some(k)) => cascade.index_tag.entry(k).or_default().push(i),
-                _ => cascade.universal.push(i),
+            match rule.complex.compounds.last().and_then(keys_of) {
+                Some(keys) => {
+                    for key in keys {
+                        match key {
+                            Key::Id(k) => cascade.index_id.entry(k).or_default().push(i),
+                            Key::Class(k) => cascade.index_class.entry(k).or_default().push(i),
+                            Key::Tag(k) => cascade.index_tag.entry(k).or_default().push(i),
+                        }
+                    }
+                }
+                None => cascade.universal.push(i),
             }
         }
         cascade
@@ -956,6 +1028,10 @@ impl Cascade {
                 Tri::Unknown => {
                     for d in rule.decls.iter() {
                         resolved.uncertain.insert(d.name.clone());
+                        if !d.is_custom() {
+                            let said = (d.name.clone(), d.value.clone());
+                            resolved.undecided.push(said);
+                        }
                         if expand.is_some() {
                             for covered in eval::opaque_of(&d.name) {
                                 resolved.uncertain.insert(covered.to_string());
@@ -1190,6 +1266,56 @@ mod tests {
         assert_eq!(val(&run(text, 1000.0, 2, &t), "color"), "green");
         let text = "p { @media (min-width: 100px) { color: teal } }";
         assert_eq!(val(&run(text, 1000.0, 2, &t), "color"), "teal");
+    }
+
+    /// What Tailwind writes for `group-data-open/x:` inside a recipe, and nested `:has()`.
+    #[test]
+    fn selector_arguments_are_not_relative_to_the_nesting_parent() {
+        let t = T::new(vec![
+            ("html", vec![], None),
+            (
+                "div",
+                vec![("class", "group/x"), ("data-open", "")],
+                Some(0),
+            ),
+            ("p", vec![("class", "a")], Some(1)),
+            ("i", vec![("class", "icon")], Some(2)),
+        ]);
+        let text = r".a { color: red; :is(:where(.group\/x)[data-open] &) { color: blue } &:not(:where(.group\/x) .b) { margin: 1px } &:has(> .icon) { padding: 2px } &:has(.b &) { top: 0 } }";
+        let r = run(text, 1000.0, 2, &t);
+        assert_eq!(val(&r, "color"), "blue");
+        assert_eq!(r.winners["color"].specificity, (0, 2, 0));
+        assert_eq!(val(&r, "margin"), "1px");
+        assert_eq!(val(&r, "padding"), "2px");
+        assert!(!r.winners.contains_key("top"));
+    }
+
+    #[test]
+    fn a_rule_whose_subject_is_an_is_list_is_found_through_every_alternative() {
+        let t = tree();
+        let text = ":is(.never, body .a) { color: red } :where(#x, .other) { margin: 1px } :is(*, .b) { top: 0 } :is(.never) { left: 0 }";
+        let sheet = css::parse_sheet(text);
+        let env = Environment {
+            width: 1000.0,
+            height: 900.0,
+            color_scheme: "dark".into(),
+            reduced_motion: false,
+        };
+        let cascade = Cascade::build(
+            &[SheetInput {
+                sheet: &sheet,
+                index: 0,
+                media: "",
+            }],
+            &env,
+        );
+        // Only `:is(*, .b)` has to be tried on every element.
+        assert_eq!(cascade.universal.len(), 1);
+        let r = cascade.resolve(&t, 2, None);
+        assert_eq!(val(&r, "color"), "red");
+        assert_eq!(val(&r, "margin"), "1px");
+        assert_eq!(val(&r, "top"), "0");
+        assert!(!r.winners.contains_key("left"));
     }
 
     #[test]

@@ -7,7 +7,7 @@
       "gaps": [
         "no heading inside the dialog: Dialog.Title is not bound; the accessible name comes from aria-label",
         "no backdrop element in the captured DOM; Dialog.Backdrop is not emitted",
-        "the popup is mounted while closed (keepMounted, `inert`, not `hidden`) in a portal: Base UI wraps it in one extra `div` under <body> that the capture does not have; its styles are the closed-state ones baked from the capture, so the open look is not generated",
+        "the popup is mounted while closed (keepMounted, `inert`, not `hidden`) in a portal: Base UI wraps it in one extra `div` under <body> that the capture does not have",
         "trigger children (the icon) are emitted as captured in the closed state; whether the bundle renders different children when open is not analyzed",
         "provided by Dialog and therefore not re-implemented: Escape closes (keydown listener removed); body scroll lock while open (document.body.style.overflow effect); focus trap and restore; outside content inert while modal; role/aria-modal and labelled-by wiring"
       ],

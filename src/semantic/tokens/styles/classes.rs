@@ -741,5 +741,10 @@ mod tests {
             .starts_with('[')
         );
         assert!(expand("pt-4", &no_scale).is_none());
+        // Zero is zero in any unit, and Tailwind's own theme has one.
+        assert_eq!(
+            render("height", &parse_components("0"), &no_scale).unwrap(),
+            "h-0"
+        );
     }
 }

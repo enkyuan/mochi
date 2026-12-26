@@ -150,6 +150,7 @@ const UTILITY_PREFIXES: &[&str] = &[
     "line-clamp",
     "mix-",
     "will-",
+    "no-",
 ];
 
 /// A utility class (Tailwind-style, or an obfuscated one with digits) says how an element
@@ -176,7 +177,7 @@ fn significant_children(doc: &Doc, id: NodeId) -> Vec<NodeId> {
         .filter(|c| {
             let n = doc.node(*c);
             match &n.text {
-                Some(t) => !t.trim().is_empty(),
+                Some(t) => !crate::semantic::ir::is_blank(t),
                 None => !matches!(n.tag.as_str(), "script" | "style" | "template"),
             }
         })
@@ -329,16 +330,10 @@ fn walk(doc: &Doc, nodes: &[NodeId], path: &mut Vec<usize>, out: &mut Vec<Slot>)
     }
     let first = doc.node(nodes[0]);
     if first.text.is_some() {
+        // The whole run: a framework writes `{count} items` as two text nodes.
         let values: Vec<String> = nodes
             .iter()
-            .map(|n| {
-                doc.node(*n)
-                    .text
-                    .clone()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned()
-            })
+            .map(|n| doc.whitespace(*n).shown(&doc.run_text(&doc.text_run(*n))))
             .collect();
         if values.iter().any(|v| v != &values[0]) {
             out.push(Slot {
@@ -407,10 +402,7 @@ fn walk(doc: &Doc, nodes: &[NodeId], path: &mut Vec<usize>, out: &mut Vec<Slot>)
             ts_type: "string".into(),
         });
     }
-    let kids: Vec<Vec<NodeId>> = nodes
-        .iter()
-        .map(|n| collapse_text(doc, significant_children(doc, *n)))
-        .collect();
+    let kids: Vec<Vec<NodeId>> = nodes.iter().map(|n| aligned_children(doc, *n)).collect();
     for i in 0..kids[0].len() {
         path.push(i);
         let column: Vec<NodeId> = kids.iter().filter_map(|k| k.get(i).copied()).collect();
@@ -419,6 +411,40 @@ fn walk(doc: &Doc, nodes: &[NodeId], path: &mut Vec<usize>, out: &mut Vec<Slot>)
         }
         path.pop();
     }
+}
+
+/// The values of an attribute that differ between instances, each with the path of its element.
+/// [`Slot`]s leave out what identifies an element instead of saying something.
+pub fn differing(
+    doc: &Doc,
+    instances: &[NodeId],
+    attr: &str,
+) -> Vec<(Vec<usize>, Vec<Option<String>>)> {
+    let mut out = Vec::new();
+    let mut open = vec![(Vec::new(), instances.to_vec())];
+    while let Some((path, nodes)) = open.pop() {
+        let values: Vec<Option<String>> = nodes
+            .iter()
+            .map(|n| doc.node(*n).attr(attr).map(str::to_owned))
+            .collect();
+        if values.iter().any(|v| v != &values[0]) {
+            out.push((path.clone(), values));
+        }
+        let kids: Vec<Vec<NodeId>> = nodes.iter().map(|n| aligned_children(doc, *n)).collect();
+        for i in (0..kids[0].len()).rev() {
+            let column: Vec<NodeId> = kids.iter().filter_map(|k| k.get(i).copied()).collect();
+            if column.len() == nodes.len() && path.len() < MAX_HASH_DEPTH {
+                open.push(([path.as_slice(), &[i]].concat(), column));
+            }
+        }
+    }
+    out
+}
+
+/// The children two subtrees of one shape have in common, in order: a run of text counts once,
+/// and blank text, scripts and styles not at all.
+pub fn aligned_children(doc: &Doc, id: NodeId) -> Vec<NodeId> {
+    collapse_text(doc, significant_children(doc, id))
 }
 
 fn collapse_text(doc: &Doc, kids: Vec<NodeId>) -> Vec<NodeId> {

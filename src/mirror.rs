@@ -1,5 +1,7 @@
 use crate::{
     cache::{AssetCache, AssetResponse},
+    pace,
+    responses::{self, Responses, Stored},
     util,
 };
 use anyhow::{Context, Result, ensure};
@@ -90,6 +92,7 @@ pub fn refs(text: &str, base: &Url) -> BTreeSet<Url> {
             if raw.contains([
                 '{', '}', '<', '>', '`', '$', '\\', '^', '|', '(', ')', '*', '#',
             ]) || raw.contains("node_modules/")
+                || raw.starts_with("%23")
             {
                 continue;
             }
@@ -140,12 +143,98 @@ pub fn output_path(root: &Path, u: &Url, page: bool) -> Result<PathBuf> {
     }
     Ok(p)
 }
-pub fn fetch(client: &Client, u: &Url, rsc: bool) -> Result<(Vec<u8>, String)> {
-    let mut request = client.get(u.clone());
-    if rsc {
-        request = request.header("RSC", "1")
+/// Where a response belongs: the file its path names or, where that would hide another response of
+/// the same path or not say what it is, one beside it that is named after its content.
+fn place(root: &Path, u: &Url, own: bool, content_type: &str, bytes: &[u8]) -> Result<PathBuf> {
+    let plain = output_path(root, u, false)?;
+    let extension = responses::extension(content_type, bytes);
+    let named = responses::names_its_type(u.path())
+        && (own || extension.is_none_or(|e| responses::name_fits(u.path(), e)));
+    let folder = u.path().ends_with('/');
+    let page = extension.is_none_or(|e| e == "html");
+    if (named || (own && u.query().is_none() && (page || !folder)))
+        && !plain.is_dir()
+        && (!plain.exists() || std::fs::read(&plain)? == bytes)
+    {
+        return Ok(plain);
     }
-    let response = request.send()?.error_for_status()?;
+    let text = |part: Option<&std::ffi::OsStr>| part.map(|s| s.to_string_lossy().into_owned());
+    // The name `output_path` gives to a folder is `index.html`.
+    let stem = text(if named || folder {
+        plain.file_stem()
+    } else {
+        plain.file_name()
+    });
+    let stem = stem.context("response without a file name")?;
+    let extension = if named {
+        text(plain.extension())
+    } else {
+        extension.map(str::to_owned)
+    };
+    Ok(plain.with_file_name(by_content(&format!("{stem}-"), extension.as_deref(), bytes)))
+}
+
+fn by_content(stem: &str, extension: Option<&str>, bytes: &[u8]) -> String {
+    let hash = &crate::cache::fingerprint(bytes)[..12];
+    let extension = extension.map_or(String::new(), |e| format!(".{e}"));
+    format!("{stem}{hash}{extension}")
+}
+
+/// Save a response and record which address it answers; `false` when the file was there already.
+pub(crate) fn keep(
+    site: &Path,
+    index: &mut Responses,
+    base: &Url,
+    u: &Url,
+    bytes: &[u8],
+    content_type: String,
+) -> Result<bool> {
+    let own = same_site(u, base);
+    let (root, unnamed) = if own {
+        (site.to_path_buf(), site.join(responses::UNNAMED))
+    } else {
+        let host = u.host_str().context("address without a host")?;
+        let root = site.join(responses::HOSTS).join(host);
+        (root.clone(), root)
+    };
+    let save = |path: PathBuf| -> Result<(PathBuf, bool)> {
+        let new = !path.exists();
+        if new {
+            util::write(site, &path, bytes)?;
+        }
+        Ok((path, new))
+    };
+    let (path, new) = place(&root, u, own, &content_type, bytes)
+        .and_then(save)
+        .or_else(|_| {
+            // Not every address is a file name: `resize:fit:1400`, a whole address in one segment,
+            // `/200` beside `/200/300`. The index finds the file whatever it is called.
+            let extension = responses::extension(&content_type, bytes);
+            save(unnamed.join(by_content("", extension, bytes)))
+        })?;
+    let stored = Stored {
+        file: path
+            .strip_prefix(site)?
+            .to_string_lossy()
+            .replace('\\', "/"),
+        content_type,
+        sha256: crate::cache::fingerprint(bytes),
+    };
+    index.record(u, base, stored);
+    Ok(new)
+}
+
+pub fn fetch(client: &Client, u: &Url, rsc: bool) -> Result<(Vec<u8>, String)> {
+    let response = pace::shared()
+        .send(u, || {
+            let request = client.get(u.clone());
+            if rsc {
+                request.header("RSC", "1")
+            } else {
+                request
+            }
+        })?
+        .error_for_status()?;
     ensure!(
         response.status().is_success(),
         "unexpected HTTP status {}",
@@ -166,10 +255,31 @@ pub fn fetch(client: &Client, u: &Url, rsc: bool) -> Result<(Vec<u8>, String)> {
     ensure!(bytes.len() as u64 <= MAX_BODY, "response exceeds 64 MiB");
     Ok((bytes, mime))
 }
+/// `f` of every URL at the same time; the results in order.
+pub(crate) fn parallel<T: Send>(
+    urls: &[Url],
+    f: impl Fn(&Url) -> Result<T> + Sync,
+) -> Vec<Result<T>> {
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = urls.iter().map(|u| scope.spawn(|| f(u))).collect();
+        workers
+            .into_iter()
+            .map(|worker| {
+                worker
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("asset worker panicked"))
+                    .and_then(|response| response)
+            })
+            .collect()
+    })
+}
+
 #[derive(Default, serde::Serialize)]
 pub struct MirrorReport {
     pub saved_pages: usize,
     pub assets_fetched: usize,
+    /// Pictures, fonts and media from other hosts.
+    pub external_fetched: usize,
     pub cache_revalidations: usize,
     pub failures: Vec<serde_json::Value>,
 }
@@ -245,6 +355,7 @@ fn mirror_inner(
         );
     }
     let mut report = MirrorReport::default();
+    let mut index = Responses::load(root)?;
     let mut queue = AssetQueue::new(MAX_ASSETS);
     queue.schedule(assets)?;
     let mut done = BTreeSet::new();
@@ -289,13 +400,11 @@ fn mirror_inner(
         if let Ok((bytes, mime)) = fetch(client, &u, false)
             && !mime.contains("text/html")
         {
-            let p = output_path(root, &u, false)?;
-            if !p.exists() {
-                util::write(root, &p, &bytes)?;
+            if keep(root, &mut index, base, &u, &bytes, mime)? {
                 queue.schedule(refs(&String::from_utf8_lossy(&bytes), &u))?;
-                done.insert(u);
                 report.assets_fetched += 1;
             }
+            done.insert(u);
         }
     }
     let mut source_bytes = 0usize;
@@ -316,32 +425,16 @@ fn mirror_inner(
             batch.push(u);
         }
         let cache_ref = cache.as_ref();
-        let responses: Vec<_> = std::thread::scope(|scope| {
-            let workers: Vec<_> = batch
-                .iter()
-                .map(|u| {
-                    scope.spawn(move || {
-                        if let Some(cache) = cache_ref {
-                            cache.fetch(client, u)
-                        } else {
-                            fetch(client, u, false).map(|(bytes, content_type)| AssetResponse {
-                                bytes,
-                                content_type,
-                                reused: false,
-                            })
-                        }
-                    })
+        let responses = parallel(&batch, |u| {
+            if let Some(cache) = cache_ref {
+                cache.fetch(client, u)
+            } else {
+                fetch(client, u, false).map(|(bytes, content_type)| AssetResponse {
+                    bytes,
+                    content_type,
+                    reused: false,
                 })
-                .collect();
-            workers
-                .into_iter()
-                .map(|worker| {
-                    worker
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("asset worker panicked"))
-                        .and_then(|response| response)
-                })
-                .collect()
+            }
         });
         // Apply in discovery order even when downloads finish in a different order.
         // This preserves collision handling and keeps all filesystem writes sequential.
@@ -375,18 +468,9 @@ fn mirror_inner(
                     source_bytes += bytes.len();
                     source_count += 1;
                 }
-                let p = output_path(root, &u, false)?;
-                ensure!(!p.is_dir(), "asset path collides with directory");
-                // Query variants cannot silently replace another response at the same path.
-                if p.exists() {
-                    ensure!(
-                        std::fs::read(&p)? == bytes,
-                        "query/path collision: {}",
-                        p.display()
-                    );
+                if !keep(root, &mut index, base, &u, &bytes, mime)? {
                     return Ok(());
                 }
-                util::write(root, &p, &bytes)?;
                 report.assets_fetched += 1;
                 if let Ok(text) = std::str::from_utf8(&bytes) {
                     queue.schedule(refs(text, &u))?;
@@ -400,6 +484,7 @@ fn mirror_inner(
             }
         }
     }
+    index.save(root)?;
     Ok(report)
 }
 

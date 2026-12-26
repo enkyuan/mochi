@@ -504,7 +504,7 @@ fn pseudo<'i>(p: &mut Parser<'i>) -> PResult<Simple> {
 
 // ----- matching ------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tri {
     Yes,
     No,

@@ -150,7 +150,11 @@ pub fn build(a: &PageAnalysis, emitted: Emitted) -> Report {
         variants,
         emitted,
         limits: vec![
-            "Evidence is the initial captured state of one page and viewport: states the capture never entered (open menus, other tabs) are known only from the recovered scripts, and only where they were recovered.".into(),
+            match a.doc.recorded.operated {
+                true => "Evidence is one page at one viewport as it was captured, and what its controls did when they were operated. States nobody entered are known only from the recovered scripts, and only where they were recovered.",
+                false => "Evidence is the initial captured state of one page and viewport: states the capture never entered (open menus, other tabs) are known only from the recovered scripts, and only where they were recovered.",
+            }
+            .into(),
             "Script facts come from original React/JSX bundles; sites built without JSX call sites (hand-written DOM scripts) yield DOM/ARIA evidence only.".into(),
             "Links from DOM elements to script sites use shared class tokens, literal props and rendered text; ties are reported as ambiguous and link nothing.".into(),
             "Confidence is a rule score, not a probability. No emitted output has been compared to the original in a browser; parity belongs to the parity pipeline.".into(),

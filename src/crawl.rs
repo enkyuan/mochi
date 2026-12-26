@@ -1,5 +1,9 @@
-use crate::{analysis, edit, evidence, mirror, trackers};
-use anyhow::{Context, Result, ensure};
+use crate::{
+    analysis, edit, evidence, external, mirror, operate,
+    pace::{self, Seen},
+    references, trackers,
+};
+use anyhow::{Context, Result, bail, ensure};
 use headless_chrome::{Browser, LaunchOptions};
 use regex::Regex;
 use reqwest::blocking::Client;
@@ -8,29 +12,61 @@ use std::{
     collections::{BTreeSet, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use url::Url;
 
+/// How long a browser may have nothing to do.
+const IDLE: Duration = Duration::from_secs(180);
+/// How many files are asked for because captured pages name them, besides those a browser loaded.
+/// The files themselves name more, up to the limit of the mirror.
+const MAX_NAMED: usize = 50_000;
+
 // Library wait_until_navigated waits for networkAlmostIdle; long-polling pages
 // need only their own document's DOMContentLoaded event before extraction.
-pub(crate) fn navigate_dom(tab: &headless_chrome::Tab, url: &Url) -> Result<()> {
-    use headless_chrome::protocol::cdp::{Page, types::Event};
+// Returns what the server answered for the document, if it was asked.
+pub(crate) fn navigate_dom(tab: &headless_chrome::Tab, url: &Url) -> Result<Option<Seen>> {
+    use headless_chrome::protocol::cdp::{Network, Page, types::Event};
+    tab.call_method(Network::Enable {
+        max_total_buffer_size: None,
+        max_resource_buffer_size: None,
+        max_post_data_size: None,
+        report_direct_socket_traffic: None,
+        enable_durable_messages: None,
+    })?;
     let frame = tab
         .call_method(Page::GetFrameTree(None))?
         .frame_tree
         .frame
         .id;
     let (sender, receiver) = std::sync::mpsc::sync_channel(32);
-    let listener = tab.add_event_listener(Arc::new(move |event: &Event| {
-        if let Event::PageLifecycleEvent(event) = event
-            && event.params.frame_id == frame
-            && event.params.name == "DOMContentLoaded"
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    let received = Arc::clone(&answers);
+    let listener = tab.add_event_listener(Arc::new(move |event: &Event| match event {
+        Event::PageLifecycleEvent(event)
+            if event.params.frame_id == frame && event.params.name == "DOMContentLoaded" =>
         {
             let _ = sender.try_send(event.params.loader_id.clone());
         }
+        Event::NetworkResponseReceived(event)
+            if event.params.Type == Network::ResourceType::Document
+                && event.params.frame_id.as_ref() == Some(&frame) =>
+        {
+            if let Ok(mut answers) = received.lock() {
+                let seen = Seen::visit(&event.params.response);
+                answers.push((event.params.loader_id.clone(), seen));
+            }
+        }
+        _ => {}
     }))?;
-    let result = (|| -> Result<()> {
+    let answer_to = |loader: &str| -> Result<Option<Seen>> {
+        let answers = answers
+            .lock()
+            .map_err(|_| anyhow::anyhow!("document response lock"))?;
+        let own = answers.iter().rev().find(|(id, _)| id == loader);
+        Ok(own.map(|(_, seen)| seen.clone()))
+    };
+    let result = (|| -> Result<Option<Seen>> {
         let navigation = tab.call_method(Page::Navigate {
             url: url.to_string(),
             referrer: None,
@@ -38,46 +74,106 @@ pub(crate) fn navigate_dom(tab: &headless_chrome::Tab, url: &Url) -> Result<()> 
             frame_id: None,
             referrer_policy: None,
         })?;
-        ensure!(
-            navigation.error_text.is_none(),
-            "navigation failed: {:?}",
-            navigation.error_text
-        );
+        if let Some(error) = navigation.error_text {
+            // An error status without a body is a failed navigation to Chrome. The event with what
+            // the server answered can come a moment after.
+            let end = Instant::now() + Duration::from_millis(500);
+            while let Some(loader) = &navigation.loader_id
+                && Instant::now() < end
+            {
+                match answer_to(loader)? {
+                    Some(seen) if seen.status >= 400 => return Ok(Some(seen)),
+                    _ => std::thread::sleep(Duration::from_millis(20)),
+                }
+            }
+            bail!("navigation failed: {error}");
+        }
         ensure!(
             navigation.is_download != Some(true),
             "navigation returned a download"
         );
-        if let Some(loader) = navigation.loader_id {
-            let deadline = std::time::Instant::now() + Duration::from_secs(45);
-            loop {
-                let loaded = receiver
-                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                    .context("document readiness deadline exceeded")?;
-                if loaded == loader {
-                    break;
-                }
+        let Some(loader) = navigation.loader_id else {
+            return Ok(None);
+        };
+        let deadline = Instant::now() + Duration::from_secs(45);
+        loop {
+            let loaded = receiver
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .context("document readiness deadline exceeded")?;
+            if loaded == loader {
+                break;
             }
         }
-        Ok(())
+        answer_to(&loader)
     })();
     tab.remove_event_listener(&listener)?;
     result
+}
+
+/// Load a page at the pace its site asks for and return the HTTP status, 0 when unknown. An answer
+/// that asks to come back later or checks for a bot is not the page; neither is ever captured.
+pub(crate) fn visit(tab: &headless_chrome::Tab, url: &Url) -> Result<u16> {
+    for _ in 0..pace::TRIES {
+        let sent = pace::shared().turn(url)?;
+        let seen = navigate_dom(tab, url)?.unwrap_or_default();
+        if !pace::shared().refused(url, sent, &seen)? {
+            return Ok(seen.status);
+        }
+    }
+    pace::shared().gave_up(url)
 }
 
 fn needs_webgl(url: &Url) -> Result<bool> {
     let mut launch = LaunchOptions::default_builder();
     launch
         .window_size(Some((1440, 900)))
-        .idle_browser_timeout(Duration::from_secs(60));
+        // Longer than a site can ask to wait.
+        .idle_browser_timeout(IDLE);
     if let Some(path) = std::env::var_os("MOCHI_CHROME") {
         launch.path(Some(path.into()));
     }
     let browser = Browser::new(launch.build().map_err(|e| anyhow::anyhow!(e))?)?;
     let tab = browser.new_tab()?;
     tab.call_method(headless_chrome::protocol::cdp::Page::AddScriptToEvaluateOnNewDocument{source:"(()=>{const get=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(kind,options){if(/^webgl2?$|^experimental-webgl$/.test(kind))window.__mochiUsesWebgl=true;return get.call(this,kind,options)}})()".into(),world_name:None,include_command_line_api:None,run_immediately:None})?;
-    navigate_dom(&tab, url)?;
+    visit(&tab, url)?;
     tab.evaluate("new Promise(resolve=>setTimeout(resolve,1500))", true)?;
     Ok(tab.evaluate("window.__mochiUsesWebgl===true", false)?.value == Some(json!(true)))
+}
+
+/// A browser that shows pages as the snapshots are taken.
+pub(crate) fn launch(software_gpu: bool, hide_scrollbars: bool) -> Result<Browser> {
+    let mut launch = LaunchOptions::default_builder();
+    launch
+        .window_size(Some((1440, 900)))
+        .idle_browser_timeout(IDLE)
+        .ignore_certificate_errors(false)
+        .enable_gpu(software_gpu)
+        .args(if software_gpu {
+            vec![
+                std::ffi::OsStr::new("--hide-scrollbars"),
+                std::ffi::OsStr::new("--use-gl=angle"),
+                std::ffi::OsStr::new("--use-angle=swiftshader"),
+                std::ffi::OsStr::new("--enable-unsafe-swiftshader"),
+            ]
+        } else if hide_scrollbars {
+            vec![std::ffi::OsStr::new("--hide-scrollbars")]
+        } else {
+            vec![]
+        });
+    if let Some(path) = std::env::var_os("MOCHI_CHROME") {
+        launch.path(Some(path.into()));
+    }
+    Browser::new(launch.build().map_err(|e| anyhow::anyhow!(e))?)
+        .context("launch Chromium; install Chrome or set MOCHI_CHROME")
+}
+
+/// Whether a page and the files it names were loaded within three seconds.
+pub(crate) fn wait_until_complete(tab: &headless_chrome::Tab) -> bool {
+    (0..10).any(|_| {
+        std::thread::sleep(Duration::from_millis(300));
+        let state = tab.evaluate("document.readyState==='complete'", false);
+        state.ok().and_then(|r| r.value) == Some(json!(true))
+    })
 }
 
 pub struct Options {
@@ -157,7 +253,7 @@ pub fn clone_with_options(
     options: &Options,
     pipeline: &PipelineOptions,
 ) -> Result<mirror::MirrorReport> {
-    clone_internal(start, out, options, pipeline, None)
+    clone_internal(start, out, options, pipeline, None, None)
 }
 
 /// Add richer source evidence without changing existing clone option structs.
@@ -168,7 +264,19 @@ pub fn clone_with_evidence(
     pipeline: &PipelineOptions,
     source: &evidence::CaptureOptions,
 ) -> Result<mirror::MirrorReport> {
-    clone_internal(start, out, options, pipeline, Some(source))
+    clone_internal(start, out, options, pipeline, Some(source), None)
+}
+
+/// Add what the controls of every captured page do when they are operated (`evidence::operated`).
+pub fn clone_with_controls(
+    start: &str,
+    out: &Path,
+    options: &Options,
+    pipeline: &PipelineOptions,
+    source: &evidence::CaptureOptions,
+    controls: &operate::Options,
+) -> Result<mirror::MirrorReport> {
+    clone_internal(start, out, options, pipeline, Some(source), Some(controls))
 }
 
 fn discovered_page(u: Url, base: &Url, source: bool) -> Option<Url> {
@@ -186,6 +294,7 @@ fn clone_internal(
     options: &Options,
     pipeline: &PipelineOptions,
     source: Option<&evidence::CaptureOptions>,
+    controls: Option<&operate::Options>,
 ) -> Result<mirror::MirrorReport> {
     ensure!(options.max_pages > 0, "max-pages must be positive");
     if let Some(source) = source {
@@ -240,18 +349,21 @@ fn clone_internal(
         }))
         .build()?;
     let robots_url = base.join("/robots.txt")?;
-    let robots = match client.get(robots_url).send() {
+    let robots = match pace::shared().send(&robots_url, || client.get(robots_url.clone())) {
         Ok(r) if r.status().is_success() => {
             let mut bytes = Vec::new();
             std::io::Read::read_to_end(&mut std::io::Read::take(r, mirror::MAX_BODY), &mut bytes)?;
             String::from_utf8_lossy(&bytes).into_owned()
         }
         Ok(r) if r.status().is_client_error() => String::new(),
-        result if options.ignore_robots => {
-            drop(result);
-            String::new()
+        _ if options.ignore_robots => String::new(),
+        result => {
+            let why = match result {
+                Ok(response) => format!("HTTP {}", response.status()),
+                Err(error) => format!("{error:#}"),
+            };
+            bail!("robots.txt unavailable ({why}); retry or use --ignore-robots")
         }
-        _ => anyhow::bail!("robots.txt unavailable; retry or use --ignore-robots"),
     };
     let first = discovered_page(base.clone(), &base, source.is_some())
         .context("start URL is not a page")?;
@@ -292,29 +404,7 @@ fn clone_internal(
         );
     let software_gpu =
         source.is_some() && may_probe && needs_webgl(&base).context("detect rendering backend")?;
-    let mut launch = LaunchOptions::default_builder();
-    launch
-        .window_size(Some((1440, 900)))
-        .idle_browser_timeout(Duration::from_secs(180))
-        .ignore_certificate_errors(false)
-        .enable_gpu(software_gpu)
-        .args(if software_gpu {
-            vec![
-                std::ffi::OsStr::new("--hide-scrollbars"),
-                std::ffi::OsStr::new("--use-gl=angle"),
-                std::ffi::OsStr::new("--use-angle=swiftshader"),
-                std::ffi::OsStr::new("--enable-unsafe-swiftshader"),
-            ]
-        } else if source.is_some() {
-            vec![std::ffi::OsStr::new("--hide-scrollbars")]
-        } else {
-            vec![]
-        });
-    if let Some(path) = std::env::var_os("MOCHI_CHROME") {
-        launch.path(Some(path.into()));
-    }
-    let browser = Browser::new(launch.build().map_err(|e| anyhow::anyhow!(e))?)
-        .context("launch Chromium; install Chrome or set MOCHI_CHROME")?;
+    let browser = launch(software_gpu, source.is_some())?;
     let tab = browser.new_tab()?;
     tab.set_default_timeout(Duration::from_secs(45));
     if source.is_some() {
@@ -324,27 +414,42 @@ fn clone_internal(
     }
     let assets = Arc::new(Mutex::new(BTreeSet::new()));
     let external = Arc::new(Mutex::new(BTreeSet::new()));
-    let (a, e, b) = (assets.clone(), external.clone(), base.clone());
-    tab.register_response_handling(
-        "capture",
-        Box::new(move |event, _| {
-            if let Ok(u) = Url::parse(&event.response.url) {
-                if mirror::same_site(&u, &b) {
-                    if let Ok(mut a) = a.lock()
-                        && a.len() < 100_000
-                    {
-                        a.insert(u);
+    // What a page loads, to be mirrored; of other hosts only the names.
+    let listen = |tab: &headless_chrome::Tab| -> Result<()> {
+        let (a, e, b) = (assets.clone(), external.clone(), base.clone());
+        tab.register_response_handling(
+            "capture",
+            Box::new(move |event, _| {
+                if let Ok(u) = Url::parse(&event.response.url) {
+                    if mirror::same_site(&u, &b) {
+                        if let Ok(mut a) = a.lock()
+                            && a.len() < 100_000
+                        {
+                            a.insert(u);
+                        }
+                    } else if let Ok(mut e) = e.lock() {
+                        e.insert(u.host_str().unwrap_or("").to_string());
                     }
-                } else if let Ok(mut e) = e.lock() {
-                    e.insert(u.host_str().unwrap_or("").to_string());
                 }
-            }
-        }),
-    )?;
+            }),
+        )?;
+        Ok(())
+    };
+    listen(&tab)?;
     let mut pages = Vec::new();
     let mut metadata = Vec::new();
     let mut skipped = Vec::new();
     let mut capture_number = 0;
+    let delay = if options.ignore_robots {
+        Duration::ZERO
+    } else {
+        pace::crawl_delay(&robots)
+    };
+    let mut last_page = None;
+    // Why the site is left alone, once it keeps refusing: the pages it was not asked for are listed.
+    let mut stopped: Option<String> = None;
+    let mut untried = 0;
+    let mut refused = BTreeSet::new();
     while let Some(u) = queue.pop_front() {
         if pages.len() >= options.max_pages {
             break;
@@ -359,25 +464,27 @@ fn clone_internal(
             skipped.push(json!({"url":u,"reason":"robots.txt"}));
             continue;
         }
+        if let Some(why) = &stopped {
+            skipped.push(json!({"url":u,"reason":format!("not tried: {why}")}));
+            untried += 1;
+            if pages.len() + untried >= options.max_pages {
+                break;
+            }
+            continue;
+        }
+        if let Some(last) = last_page {
+            std::thread::sleep(delay.saturating_sub(Instant::elapsed(&last)));
+        }
+        last_page = Some(Instant::now());
         println!("  [{}] {u}", pages.len() + 1);
         let evidence_number = capture_number;
         capture_number += 1;
         let result = (|| -> Result<()> {
             let mut stable = false;
             for _ in 0..2 {
-                navigate_dom(&tab, &u).context("navigate source document")?;
-                for _ in 0..10 {
-                    std::thread::sleep(Duration::from_millis(300));
-                    if tab
-                        .evaluate("document.readyState==='complete'", false)
-                        .ok()
-                        .and_then(|r| r.value)
-                        == Some(json!(true))
-                    {
-                        stable = true;
-                        break;
-                    }
-                }
+                let status = visit(&tab, &u).context("navigate source document")?;
+                ensure!(status < 400, "HTTP {status}");
+                stable = wait_until_complete(&tab);
                 if stable {
                     break;
                 }
@@ -462,6 +569,7 @@ fn clone_internal(
                     }
                 }
             }
+            let mut structure = None;
             if pipeline.analyze {
                 let captured = tab
                     .evaluate(analysis::CAPTURE_SCRIPT, false)?
@@ -478,10 +586,7 @@ fn clone_internal(
                     mirror::same_site(&Url::parse(&snapshot.url)?, &base),
                     "snapshot redirected outside site"
                 );
-                let path = out
-                    .join("analysis/pages")
-                    .join(format!("page-{:05}.json", pages.len()));
-                crate::util::write(out, &path, raw.as_bytes())?;
+                structure = Some(raw.to_owned());
             }
             let source_paths = if let Some(source) = source {
                 evidence::capture_page(&tab, out, evidence_number, source, &base)
@@ -489,14 +594,48 @@ fn clone_internal(
             } else {
                 Vec::new()
             };
+            // Not before: the page can still be given up at one of the captured sizes.
+            if let Some(structure) = structure {
+                let path = out
+                    .join("analysis/pages")
+                    .join(format!("page-{:05}.json", pages.len()));
+                crate::util::write(out, &path, structure.as_bytes())?;
+            }
             metadata
                 .push(json!({"url":u,"final_url":final_url,"status":status,"title":data["title"],"source_evidence":source_paths}));
             pages.push(u.clone());
             Ok(())
         })();
         if let Err(err) = result {
-            skipped.push(json!({"url":u,"reason":format!("{err:#}")}))
+            skipped.push(json!({"url":u,"reason":format!("{err:#}")}));
+            stopped = pace::shared().closed(&u);
+            if pace::shared().refuses(&u) {
+                refused.insert(u);
+            }
         }
+    }
+    let snapshots_of = |page: &Value| -> Vec<String> {
+        let paths = page["source_evidence"].as_array().into_iter().flatten();
+        paths.filter_map(Value::as_str).map(str::to_owned).collect()
+    };
+    if let Some(controls) = controls
+        && stopped.is_none()
+    {
+        println!("  Operating the controls of {} pages", pages.len());
+        let operator = operate::Operator {
+            browser: &browser,
+            root: out,
+            options: controls,
+            place: operate::Place::Live(operate::Pause::of(&base, delay)),
+            listen: &listen,
+        };
+        let captured: Vec<Vec<String>> = metadata.iter().map(snapshots_of).collect();
+        operator.run(&captured).context("operate the controls")?;
+    }
+    if let Some(why) = stopped {
+        println!("Stopped: {why}; {untried} pages were not tried (see manifest.json)");
+        // Refused as pages; the files of the pages that did load are asked for once more.
+        pace::shared().reopen();
     }
     tab.deregister_response_handling_all()?;
     drop(tab);
@@ -508,17 +647,48 @@ fn clone_internal(
         .map_or(0, |d| d.as_millis() as u64);
     drop(browser);
     ensure!(!pages.is_empty(), "no pages loaded: {skipped:?}");
-    let assets = assets
+    let mut assets = assets
         .lock()
         .map_err(|_| anyhow::anyhow!("capture lock poisoned"))?
         .clone();
+    // A page that was refused is not a file of another one.
+    assets.retain(|url| !refused.contains(url));
+    // What the captured pages show, or would at another width: scripts may have written it.
+    let mut elsewhere = BTreeSet::new();
+    let mut bases = BTreeSet::new();
+    let most = assets.len() + MAX_NAMED;
+    let mut left_out = BTreeSet::new();
+    for snapshot in metadata.iter().flat_map(snapshots_of) {
+        let snapshot = Path::new(&snapshot);
+        let capture = evidence::load(out, snapshot)?;
+        let operated = evidence::operated::load(out, snapshot)?;
+        if let (Ok(page), Ok(base)) = (
+            Url::parse(&capture.url),
+            Url::parse(&capture.metadata.base_url),
+        ) {
+            bases.insert((page, base));
+        }
+        let shown = operated.map(|o| references::in_states(&capture, &o));
+        for url in references::in_capture(&capture)
+            .into_iter()
+            .chain(shown.into_iter().flatten())
+        {
+            if !mirror::same_site(&url, &base) {
+                elsewhere.insert(url);
+            } else if assets.len() < most || assets.contains(&url) {
+                assets.insert(url);
+            } else {
+                left_out.insert(url);
+            }
+        }
+    }
     let site = out.join("site");
     let mirror = if source.is_some() {
         mirror::mirror_with_client_sources
     } else {
         mirror::mirror_with_options
     };
-    let report = mirror(
+    let mut report = mirror(
         &client,
         &pages,
         assets,
@@ -528,6 +698,17 @@ fn clone_internal(
             cache_dir: pipeline.cache_dir.clone(),
         },
     )?;
+    for url in left_out {
+        let error = "not asked for: the captured pages name too many files";
+        report.failures.push(json!({"url": url, "error": error}));
+    }
+    for (page, page_base) in &bases {
+        let icons = references::icons(out, page, page_base).into_iter();
+        elsewhere.extend(icons.filter(|url| !mirror::same_site(url, &base)));
+    }
+    if !elsewhere.is_empty() {
+        external::copy(&base, &site, elsewhere, pipeline.jobs, &mut report)?;
+    }
     edit::localize(&site, &base)?;
     if !options.keep_trackers {
         trackers::strip(&site)?;
@@ -535,7 +716,7 @@ fn clone_internal(
     std::fs::write(
         out.join("manifest.json"),
         serde_json::to_vec_pretty(
-            &json!({"source":base,"render_backend":if software_gpu{"swiftshader"}else{"default"},"hide_scrollbars":source.is_some(),"browser":browser_version,"capturedAt":captured_at,"pages":metadata,"assets_fetched":report.assets_fetched,"cache_revalidations":report.cache_revalidations,"failures":report.failures,"skipped":skipped,"external_hosts":*external.lock().map_err(|_|anyhow::anyhow!("capture lock poisoned"))?}),
+            &json!({"source":base,"render_backend":if software_gpu{"swiftshader"}else{"default"},"hide_scrollbars":source.is_some(),"browser":browser_version,"capturedAt":captured_at,"pages":metadata,"assets_fetched":report.assets_fetched,"external_fetched":report.external_fetched,"cache_revalidations":report.cache_revalidations,"failures":report.failures,"skipped":skipped,"external_hosts":*external.lock().map_err(|_|anyhow::anyhow!("capture lock poisoned"))?}),
         )?,
     )?;
     ensure!(

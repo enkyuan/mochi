@@ -3,7 +3,8 @@
 //! model of the utilities it emits.
 
 use super::classes::{self, Theme};
-use super::layers::State;
+use super::layers::{State, variant_ranks};
+use super::switches::{Gate, Own};
 use anyhow::{Context, Result, bail};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -151,6 +152,7 @@ fn escape_selector(class: &str) -> String {
 pub struct Parsed<'a> {
     pub min: Option<u32>,
     pub state: Option<State>,
+    pub gate: Option<Gate>,
     pub body: &'a str,
 }
 
@@ -158,6 +160,7 @@ pub fn parse_class(class: &str) -> Option<Parsed<'_>> {
     let mut rest = class;
     let mut min = None;
     let mut state = None;
+    let mut gate = None;
     loop {
         // Variant separators are the colons outside `[...]`.
         let mut depth = 0usize;
@@ -183,18 +186,28 @@ pub fn parse_class(class: &str) -> Option<Parsed<'_>> {
                 return None;
             }
             min = Some(w.parse().ok()?);
-        } else {
-            let s = State::ALL.into_iter().find(|s| s.variant() == variant)?;
+        } else if let Some(s) = State::ALL.into_iter().find(|s| s.variant() == variant) {
             if state.is_some() {
                 return None;
             }
             state = Some(s);
+        } else if let Some(own) = Own::parse(variant) {
+            // The second half of the gate before it.
+            let gate = gate.as_mut().filter(|g: &&mut Gate| g.unless.is_none())?;
+            gate.unless = Some(own);
+        } else {
+            let g = Gate::parse(variant)?;
+            if gate.is_some() {
+                return None;
+            }
+            gate = Some(g);
         }
         rest = &rest[i + 1..];
     }
     Some(Parsed {
         min,
         state,
+        gate,
         body: rest,
     })
 }
@@ -210,11 +223,42 @@ fn rule(selector: &str, decls: &[(String, String)]) -> String {
 
 /// The model of one utility's CSS: `selector` is the class selector (`.p-4`, `.recipe`).
 /// Variants nest the way Tailwind's output does: state inside `@media (hover: hover)` (hover
-/// only), width media outside.
+/// only), width media outside. A gate is `[data-open]` on the element, or on the group it sits in
+/// (`:where()` keeps the group's class out of the specificity).
 fn utility_rule(selector: &str, p: &Parsed<'_>, decls: &[(String, String)]) -> String {
+    let open = ":is([open], :popover-open, :open)";
+    let condition = |gate: &Gate| match (gate.attr.as_str(), gate.has) {
+        _ if gate.of.is_some() => gate.condition(),
+        ("open", false) => open.to_string(),
+        ("open", true) => format!(":has({open})"),
+        _ => gate.condition(),
+    };
+    let gated = match &p.gate {
+        None => selector.to_string(),
+        Some(gate) => match &gate.group {
+            None => format!("{selector}{}", condition(gate)),
+            Some(name) => format!(
+                ":is(:where({}){} {selector})",
+                class_selector(&format!("group/{name}")),
+                condition(gate)
+            ),
+        },
+    };
+    let gated = match p.gate.as_ref().and_then(|gate| gate.unless.as_ref()) {
+        None => gated,
+        Some(own) => {
+            let rule = own
+                .selector(&gated)
+                .replace(":not([open])", &format!(":not({open})"));
+            match own.group {
+                None => rule,
+                Some(_) => format!(":is({rule})"),
+            }
+        }
+    };
     let sel = match p.state {
-        Some(State::ReducedMotion) | None => selector.to_string(),
-        Some(s) => format!("{selector}:{}", s.variant()),
+        Some(State::ReducedMotion) | None => gated,
+        Some(s) => format!("{gated}:{}", s.variant()),
     };
     let mut css = rule(&sel, decls);
     if p.state == Some(State::Hover) {
@@ -236,34 +280,20 @@ fn indent(css: &str) -> String {
     css.lines().map(|l| format!("  {l}\n")).collect()
 }
 
-/// Order key of Tailwind's output: plain utilities, then states, then widths ascending, with
-/// a state inside a width after the width's plain utilities (observed on Tailwind 4.3.5).
-fn order_key(p: &Parsed<'_>) -> (u32, u8, u32) {
-    let state_rank = p.state.map_or(0u8, |s| match s {
-        State::FocusWithin => 1,
-        State::Hover => 2,
-        State::Focus => 3,
-        State::FocusVisible => 4,
-        State::Active => 5,
-        State::ReducedMotion => 6,
-    });
-    match p.min {
-        None => (0, state_rank, 0),
-        Some(w) => (1 + w, state_rank, w),
-    }
-}
-
 /// Utilities CSS written from [`classes::expand`]: `uses` are `(selector, class)` pairs
 /// (`(".p-4", "p-4")`, or a recipe's selector with each class it applies). `None` if a class
 /// is not one this model knows.
 pub fn modelled(uses: &[(String, String)], theme: &Theme, theme_css: &str) -> Option<String> {
-    let mut items: Vec<((u32, u8, u32), String)> = Vec::new();
+    let mut items: Vec<(Vec<u32>, String)> = Vec::new();
     for (selector, class) in uses {
         let parsed = parse_class(class)?;
         let decls = classes::expand(parsed.body, theme)?;
-        items.push((order_key(&parsed), utility_rule(selector, &parsed, &decls)));
+        items.push((
+            variant_ranks(parsed.min, parsed.state, parsed.gate.as_ref()),
+            utility_rule(selector, &parsed, &decls),
+        ));
     }
-    items.sort_by_key(|a| a.0);
+    items.sort_by(|a, b| a.0.cmp(&b.0));
     let mut out = String::from(theme_css);
     for (_, css) in items {
         out.push_str(&css);
@@ -408,6 +438,7 @@ mod tests {
             Some(Parsed {
                 min: Some(900),
                 state: Some(State::Hover),
+                gate: None,
                 body: "bg-ink"
             })
         );
@@ -416,11 +447,82 @@ mod tests {
             Some(Parsed {
                 min: None,
                 state: None,
+                gate: None,
                 body: "[background:url(a:b)]"
             })
         );
+        assert_eq!(
+            parse_class("min-[900px]:group-data-open/item:hover:opacity-100"),
+            Some(Parsed {
+                min: Some(900),
+                state: Some(State::Hover),
+                gate: Gate::parse("group-data-open/item"),
+                body: "opacity-100"
+            })
+        );
+        let two = "group-has-data-open/list:group-not-data-open/item:hover:p-4";
+        let parsed = parse_class(two).unwrap();
+        let gate = parsed.gate.unwrap();
+        assert_eq!((parsed.state, parsed.body), (Some(State::Hover), "p-4"));
+        assert_eq!(format!("{}:hover:p-4", gate.variant()), two);
+        assert_eq!(gate.unless, Own::parse("group-not-data-open/item"));
+        assert_eq!(parse_class("group-not-data-open/item:p-4"), None);
+        assert_eq!(parse_class("data-open:group-open/details:p-4"), None);
         assert_eq!(parse_class("md:p-4"), None);
         assert_eq!(parse_class("hover:focus:p-4"), None);
+    }
+
+    /// Which of two utilities wins is a matter of their order: ours has to be Tailwind's. Several
+    /// attributes and groups go by their names there. Two of these on one element belong to two
+    /// controls, whose looks add up.
+    #[test]
+    fn variants_stand_in_the_order_of_a_real_tailwind() {
+        let Some(dir) = locate() else {
+            eprintln!("skipped: no Tailwind package (set MOCHI_TAILWIND_DIR)");
+            return;
+        };
+        for (attr, value) in [("data-open", ""), ("data-[value=a]", "='a'")] {
+            let name = if value.is_empty() { attr } else { "data-value" };
+            let of_one = format!("[:where(.faq)[{name}{value}]]");
+            let pair = format!("group-has-{attr}/list:group-not-{attr}/item");
+            let mut classes = vec![
+                format!("group-has-{of_one}/list:not-{attr}"),
+                format!("group-has-{attr}/list:not-{attr}"),
+                format!("group-has-{attr}/list"),
+                format!("group-has-{of_one}/list"),
+                format!("group-{attr}/list"),
+                format!("has-{attr}"),
+                format!("has-{of_one}"),
+                attr.to_string(),
+                format!("{pair}:hover"),
+                format!("{attr}:hover"),
+                format!("min-[600px]:{pair}"),
+                format!("min-[600px]:{attr}:hover"),
+                pair,
+            ];
+            let others = [
+                "group-has-open/list:group-not-open/item",
+                "group-has-open/list",
+                "group-open/list",
+                "has-open",
+                "open",
+                "min-[600px]",
+                "min-[900px]",
+            ];
+            classes.extend(others.map(str::to_string));
+            classes.extend(State::ALL.map(|s| s.variant().to_string()));
+            let mut classes: Vec<String> = classes.iter().map(|v| format!("{v}:p-1")).collect();
+            let input = "@theme static { --spacing: 4px; }\n@tailwind utilities;\n";
+            let css = compile(&dir, input, &classes).unwrap();
+            classes.sort_by_key(|class| css.find(&class_selector(class)).expect("in the output"));
+            let rank = |class: &str| {
+                let p = parse_class(class).unwrap();
+                variant_ranks(p.min, p.state, p.gate.as_ref())
+            };
+            for pair in classes.windows(2) {
+                assert!(rank(&pair[0]) < rank(&pair[1]), "{pair:?}");
+            }
+        }
     }
 
     #[test]

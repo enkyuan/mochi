@@ -5,17 +5,21 @@
 //! accepts is reported as unrecognized with the reason.
 mod bind;
 mod link;
+mod linked;
 mod matcher;
+mod recorded;
 mod rules;
 
 use super::ir::NodeId;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-pub use bind::slug;
+pub use bind::{UNLINKED, slug};
 pub use link::{Link, Links};
+pub use linked::Linked;
 pub use matcher::recognize;
-pub use rules::{Candidate, Check, CheckKind, Pred, RULES, RootSel, Rule};
+pub use recorded::{Shown, floats, is_in_sight, is_shut, placed_by_script, shows_something, told};
+pub use rules::{Candidate, Check, CheckKind, NATIVE_DIALOG, Pred, RULES, RootSel, Rule};
 
 /// The Base UI primitive a pattern maps to (`@base-ui/react/<module>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -164,6 +168,7 @@ impl Primitive {
                 "GroupLabel",
                 "SubmenuRoot",
                 "SubmenuTrigger",
+                "Separator",
             ],
             Self::Menubar => &[],
             Self::NavigationMenu => &[
@@ -242,6 +247,8 @@ pub enum EvidenceSource {
     Style,
     Js,
     Structure,
+    /// Operating the control showed it.
+    Recorded,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -316,6 +323,12 @@ pub struct Match {
     pub evidence: Vec<Evidence>,
     pub gaps: Vec<String>,
     pub js: Option<JsBinding>,
+    /// What tabs or toggles show, where only its position ties it to them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked: Option<Linked>,
+    /// What operating its controls showed, one state per member at most.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shown: Vec<Shown>,
 }
 
 #[derive(Debug, Clone, Serialize)]

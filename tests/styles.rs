@@ -196,6 +196,24 @@ fn all_and_shorthand_aliases_go_to_plain_css_not_utilities() {
 }
 
 #[test]
+fn a_rule_that_takes_all_author_styles_back_is_no_difference() {
+    let p = run(
+        &[(Some(1), "p", "x"), (Some(1), "a", "y")],
+        FONT,
+        &[
+            "p { margin: 4px }",
+            ".x { all: revert; box-sizing: border-box }",
+            ".y { color: red }",
+            ".y:hover { color: revert }",
+        ],
+    );
+    verified(&p);
+    assert!(!p.files["src/styles/recipes.css"].contains("4px"));
+    let link = &p.classes[&3];
+    assert!(link.contains("hover:[color:revert]"), "{link}");
+}
+
+#[test]
 fn focus_within_and_focus_chains_are_translated_with_their_own_variants() {
     let p = run(
         &[(Some(1), "div", "box"), (Some(1), "a", "lnk")],
@@ -339,6 +357,28 @@ fn registered_properties_with_an_initial_value_are_defined() {
 }
 
 #[test]
+fn names_of_an_older_tailwind_make_way_for_the_registered_ones() {
+    let gradient = [
+        ".g { --tw-gradient-from-position: ; --tw-gradient-from: #211f2f var(--tw-gradient-from-position) }",
+        ".g { background-image: linear-gradient(to top, var(--tw-gradient-from), #074170) }",
+    ];
+    let page = [(Some(1), "div", "g")];
+    let recipes = |rules: &[&str]| {
+        let plan = run(&page, FONT, rules);
+        verified(&plan);
+        let css = &plan.files["src/styles/recipes.css"];
+        css.clone() + &plan.classes[&2].replace('_', " ")
+    };
+    let old = recipes(&gradient);
+    assert!(old.contains("var(--tw-site-gradient-from)"), "{old}");
+    assert!(!old.contains("--tw-gradient"), "{old}");
+    // A site made with Tailwind 4 registers the names itself, as the project does.
+    let registered = "@property --tw-gradient-via { syntax: \"<color>\"; inherits: false; initial-value: #0000; }";
+    let new = recipes(&[registered, gradient[0], gradient[1]]);
+    assert!(new.contains("var(--tw-gradient-from)"), "{new}");
+}
+
+#[test]
 fn variables_the_site_never_defines_do_not_make_the_check_incomplete() {
     let p = run(
         &[(Some(1), "div", "a")],
@@ -423,6 +463,45 @@ fn dropped_undecidable_properties_and_has_states_are_not_reported_as_verified() 
         "{:?}",
         p.report.untranslated
     );
+}
+
+/// A capture cannot tell when a container query holds. The value without it stays, and where the
+/// element has the value of the query in the capture, that one is written (`hidden @md:flex`). So
+/// is a size the query gave to a box that has none without it, captured as a length.
+#[test]
+fn an_undecidable_rule_does_not_take_the_decided_value_away() {
+    let rules = &[
+        ".x { display: none; padding: 4px; height: 80px; width: 0; grid-template-rows: 0fr }",
+        "@container (min-width: 400px) { .x { display: grid; height: auto; width: 25%; grid-template-rows: 1fr } }",
+    ];
+    let with = |display, width, rows| {
+        let computed = &[
+            ("font-size", "16px"),
+            ("display", display),
+            ("height", "80px"),
+            ("width", width),
+            ("grid-template-rows", rows),
+        ];
+        run(&[(Some(1), "div", "x")], computed, rules)
+    };
+    let sorted = |p: &StylePlan| {
+        let mut classes: Vec<&str> = p.classes[&2].split(' ').collect();
+        classes.sort_unstable();
+        classes.join(" ")
+    };
+    let closed = with("none", "0px", "0px");
+    assert_eq!(
+        sorted(&closed),
+        "[grid-template-rows:0fr] h-20 hidden p-1 w-0"
+    );
+    let p = with("grid", "250px", "200px");
+    assert_eq!(
+        sorted(&p),
+        "[grid-template-rows:1fr] [width:25%] grid h-20 p-1"
+    );
+    let undecidable = &p.report.untranslated.undecidable_properties;
+    assert_eq!(undecidable["display"], 1);
+    assert_eq!(p.report.status, "static_check_incomplete");
 }
 
 #[test]
@@ -908,6 +987,45 @@ fn try_translate_raw(
 
 fn emitted(p: &StylePlan, node: usize) -> String {
     format!("{} {}", p.classes[&node], p.files["src/styles/recipes.css"])
+}
+
+/// The browser makes these without `content`, and the capture has no styles of them. They are
+/// written for the elements that have them.
+#[test]
+fn what_the_browser_itself_draws_around_an_element_is_translated() {
+    let nodes: Vec<RawNode> = vec![
+        (None, "html", vec![]),
+        (Some(0), "body", vec![]),
+        (Some(1), "dialog", vec![("class", "box")]),
+        (
+            Some(1),
+            "input",
+            vec![("class", "box"), ("placeholder", "Email")],
+        ),
+        (Some(1), "summary", vec![("class", "box")]),
+        (Some(1), "div", vec![("class", "box")]),
+    ];
+    let p = translate_raw(
+        &nodes,
+        FONT,
+        &[
+            ".box::backdrop { background-color: gray }",
+            ".box::placeholder { color: silver }",
+            ".box::marker { content: \"\" }",
+            ".box::selection { color: red }",
+        ],
+        json!({}),
+    );
+    verified(&p);
+    let css = &p.files["src/styles/recipes.css"];
+    for (node, wanted) in [(2, "backdrop"), (3, "placeholder"), (4, "marker")] {
+        let hook = format!(".{}::{wanted} {{", p.classes[&node]);
+        assert!(css.contains(&hook), "no `{hook}` in {css}");
+    }
+    assert_eq!(p.classes[&5], "");
+    assert_eq!(css.matches("::").count(), 3, "{css}");
+    let left = &p.report.untranslated.other_pseudo_element_examples;
+    assert_eq!(left, &[".box::selection"]);
 }
 
 #[test]

@@ -23,6 +23,8 @@ axum = "0.8"
 clap = { version = "4", features = ["derive"] }
 headless_chrome = "1.0.22"
 html-escape = "0.2"
+# Reads the date form of `Retry-After`; already in the dependency tree through hyper.
+httpdate = "1"
 percent-encoding = "2"
 regex = "1"
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls", "json"] }
@@ -47,6 +49,8 @@ scraper = "0.29.0"
 # Already in the dependency tree through scraper (same version, MPL-2.0); used directly as the CSS tokenizer
 # for the token pipeline. lightningcss is not vendored and would add a large dependency tree.
 cssparser = "0.38"
+# Talks to the browser that headless_chrome starts (`src/operate/line.rs`); its version of the library.
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 rustix = { version = "1.1.6", features = ["fs"] }

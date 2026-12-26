@@ -4,11 +4,14 @@
 //! routes in one stylesheet. The translation is per captured page; this module is what makes
 //! several pages share one stylesheet without one page's recipe changing another's.
 use super::routes::RoutePlan;
+use crate::evidence::operated::Recorded;
 use crate::semantic::tokens::css;
 use crate::semantic::tokens::styles::run::{StyleOptions, StylePlan, translate};
+use crate::semantic::tokens::styles::switches::Switch;
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Everything the translation of all routes contributes to the project.
 pub struct Translation {
@@ -22,12 +25,18 @@ pub struct Translation {
     pub gaps: Vec<String>,
 }
 
-/// Translate every route (`plans[i].evidence` names the page snapshot). Recipe names are unique
-/// across routes; the first route's tokens are the project's, and a later route whose tokens differ
-/// is a gap, not a silent second set.
+/// The controls the project rebuilds on a page, and what operating them showed.
+pub struct Rebuilt {
+    pub switches: Vec<Switch>,
+    pub recorded: Arc<Recorded>,
+}
+
+/// Translate every route (`plans[i].evidence` names the page snapshot, `rebuilt[i]` its controls). Recipe names are unique across routes; the first route's tokens
+/// are the project's, and a later route whose tokens differ is a gap, not a silent second set.
 pub fn translate_routes(
     capture_dir: &Path,
     plans: &[RoutePlan],
+    rebuilt: Vec<Rebuilt>,
     tailwind_dir: Option<PathBuf>,
 ) -> Result<Translation> {
     let mut reserved: BTreeSet<String> = BTreeSet::new();
@@ -38,7 +47,7 @@ pub fn translate_routes(
     let mut at_rules: Vec<String> = Vec::new();
     let mut at_seen: BTreeSet<String> = BTreeSet::new();
     let mut recipes_css = String::new();
-    for plan in plans {
+    for (plan, rebuilt) in plans.iter().zip(rebuilt) {
         let page = Path::new(&plan.evidence);
         let styles = translate(
             capture_dir,
@@ -46,6 +55,8 @@ pub fn translate_routes(
             &StyleOptions {
                 tailwind_dir: tailwind_dir.clone(),
                 reserved_names: reserved.clone(),
+                switches: rebuilt.switches,
+                recorded: rebuilt.recorded,
                 ..StyleOptions::standard()
             },
         )

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fixture menus</title>
+<meta name="description" content="Controls whose content a script adds to the page when they are operated.">
+<link rel="icon" type="image/png" href="/_astro/reference.png">
+<link rel="stylesheet" href="/styles/site.css">
+<link rel="stylesheet" href="/menus/menus.css">
+<script defer src="/menus/menus.js"></script>
+</head>
+<body><header class="top"><a class="top__home" href="/">Fixture</a>
+<nav class="top__nav" aria-label="Main"><button type="button" class="top__link" data-panel="products">Products</button><button type="button" class="top__link" data-panel="company">Company</button><a class="top__link" href="/pricing">Prices</a><div class="top__panel"><div class="top__inner"></div></div></nav>
+<button type="button" class="top__open" aria-label="Open menu" aria-expanded="false" aria-controls="drawer"><span></span><span></span></button>
+<div class="drawer" id="drawer" style="display: none;"><a href="/pricing">Prices</a><a href="/pricing/faq/">Answers</a><a href="/controls/">Controls</a></div></header>
+<main>
+<h1>Fixture menus</h1>
+<section class="articles" aria-label="Articles">
+<div class="toolbar">
+<div class="sort"><button type="button" class="sort__button" aria-haspopup="listbox" aria-expanded="false" aria-label="Sort by"><span class="sort__value">Latest</span></button></div>
+<div class="view" role="radiogroup" aria-label="View"><button type="button" class="view__option" role="radio" aria-checked="true" tabindex="0">Rows</button><button type="button" class="view__option" role="radio" aria-checked="false" tabindex="-1">Tiles</button></div>
+</div>
+<ol class="list list--rows"><li>Soil that holds water</li><li>Seeds from the north</li><li>Weather in small places</li></ol>
+</section>
+
+<section class="code" aria-label="Code">
+<div class="code__tabs" role="tablist" aria-label="Framework"><button type="button" class="code__tab" role="tab" id="react" aria-selected="true" tabindex="0">React</button><button type="button" class="code__tab" role="tab" id="vue" aria-selected="false" tabindex="-1">Vue</button></div>
+<div class="code__panel" role="tabpanel" aria-labelledby="react"><pre><code><span>import</span> Button <span>from</span> <b class="code__file">'./Button.jsx'</b></code></pre><button type="button" class="copy" title="Copy to clipboard"><span class="copy__icon"></span></button><p class="copied" data-visible="false" aria-hidden="true">Copied!</p></div>
+</section>
+
+<section class="actions" aria-label="Actions">
+<div class="holder"><button type="button" class="plain" data-shows="menu" aria-haspopup="menu" aria-expanded="false">Actions</button></div>
+<div class="holder"><button type="button" class="plain" data-shows="popover" aria-expanded="false">What is this?</button></div>
+<button type="button" class="help" aria-label="Help">?</button>
+<button type="button" class="plain" data-shows="dialog" aria-haspopup="dialog">Edit profile</button>
+<button type="button" class="plain plain--danger" data-shows="alert">Delete account</button>
+<div class="menubar" role="menubar" aria-label="Document"><div class="holder"><button type="button" class="plain" role="menuitem" data-shows="file" aria-haspopup="menu" aria-expanded="false">File</button></div><div class="holder"><button type="button" class="plain" role="menuitem" data-shows="edit" aria-haspopup="menu" aria-expanded="false">Edit</button></div></div>
+</section>
+
+<form class="form" action="/pricing">
+<div class="field"><label class="field__label" for="email">Email</label><input class="field__input" id="email" name="email" type="email" placeholder="you@example.com" aria-describedby="email-hint"><p class="field__hint" id="email-hint">Only for the receipt.</p></div>
+<div class="field"><label class="field__label" for="country">Country</label><div class="holder"><input class="field__input" id="country" name="country" type="text" role="combobox" aria-expanded="false" aria-autocomplete="list" autocomplete="off" placeholder="Choose one"></div></div>
+<div class="terms"><button type="button" class="tick" role="checkbox" aria-checked="false" aria-labelledby="terms"></button><span id="terms">I accept the terms</span></div>
+<button type="submit" class="plain">Send</button>
+</form>
+</main>
+<footer><a href="/">Home</a> <a href="/controls/">Controls</a></footer>
+</body>
+</html>

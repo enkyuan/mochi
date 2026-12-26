@@ -1,0 +1,64 @@
+{
+  "components": [
+    {
+      "also_matches": [],
+      "data_file": "src/data/fx/install-tabs.ts",
+      "file": "src/components/fx/install-tabs.tsx",
+      "gaps": [
+        "what each button shows is linked by position (1 group(s) of 2 like elements under node 33, all but number 1 hidden by `aria-hidden`); no ARIA ties the two together",
+        "2 of 2 tabs have no tabpanel in the DOM/ARIA: panel content is supplied by the caller as `children`"
+      ],
+      "match_id": 0,
+      "name": "InstallTabs",
+      "name_source": "root class `install-tabs`",
+      "primitive": "tabs"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/product-flows-toggle-group.tsx",
+      "gaps": [
+        "ToggleGroup keeps the original aria-pressed semantics; when the buttons switch which content is visible, Tabs would be the more accurate role, but the DOM does not say so",
+        "what each button shows is linked by position (1 group(s) of 2 like elements under node 7, all but number 1 hidden by `aria-hidden`); no ARIA ties the two together",
+        "the state used by the original to switch the visible content is not part of this component; bind it through value/onValueChange"
+      ],
+      "match_id": 1,
+      "name": "ProductFlowsToggleGroup",
+      "name_source": "data-component `ProductFlows`",
+      "primitive": "toggle-group"
+    }
+  ],
+  "custom_attributes": 0,
+  "custom_elements": [],
+  "group_components": [],
+  "inline_style_attributes_dropped": 0,
+  "page": {
+    "covered_elements": 8,
+    "elements": 20,
+    "elements_dropped": {},
+    "hooks": [],
+    "imports": [
+      "import { InstallTabs } from '@/components/fx/install-tabs'",
+      "import { ProductFlowsToggleGroup } from '@/components/fx/product-flows-toggle-group'"
+    ],
+    "placed": [
+      "InstallTabs",
+      "ProductFlowsToggleGroup"
+    ],
+    "raw_elements": 12,
+    "scripts_omitted": 0,
+    "unplaced": []
+  },
+  "skipped": [],
+  "skipped_groups": [],
+  "state_classes_dropped": [
+    "flow--active",
+    "install-tab--selected"
+  ],
+  "svg_subtrees": 0,
+  "ui_primitives": [
+    "tabs",
+    "toggle",
+    "toggle-group"
+  ]
+}

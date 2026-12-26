@@ -55,7 +55,33 @@ jobs:
           # Cold hosted runners can render the document near the old 20s cutoff.
           timeout --kill-after=5s 60s "$MOCHI_CHROME" --headless --disable-gpu \
             --no-first-run --user-data-dir="$(mktemp -d)" --dump-dom about:blank
-      - run: cargo test --locked --test browser --test source_browser --test export_browser --test recover_browser --test authored_browser -- --ignored
+      - run: cargo test --locked --test browser --test source_browser --test export_browser --test recover_browser --test authored_browser --test operate_browser -- --ignored
+      - name: Rebuild the test site and compare it with the original
+        if: runner.os == 'Linux'
+        run: |
+          MOCHI_REQUIRE_BROWSER=1 bun test --cwd benchmarks duplication
+          bun benchmarks/src/duplication/cli.ts --site tests/fixtures/site --start /controls/ --pages 6 \
+            --mochi target/debug/mochi --known-gaps benchmarks/fixtures/duplication-gaps.json \
+            --out "$RUNNER_TEMP/duplication"
+      - name: Check translated styles with Tailwind itself
+        if: runner.os == 'Linux'
+        env:
+          MOCHI_TAILWIND_DIR: ${{ runner.temp }}/duplication/captured-css/project/node_modules/tailwindcss
+        run: cargo test --locked --test styles --test switches --test tokens
+      - name: Show how close the copy is
+        if: always() && runner.os == 'Linux'
+        run: |
+          report="$RUNNER_TEMP/duplication/report.md"
+          if [[ -f "$report" ]]; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Linux'
+        with:
+          name: duplication
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/duplication/report.*
+            ${{ runner.temp }}/duplication/pictures
+            ${{ runner.temp }}/duplication/logs
       - run: cargo run --locked --release --example heap_profile
   audit:
     runs-on: ubuntu-latest

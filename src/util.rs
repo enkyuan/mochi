@@ -16,6 +16,8 @@ pub fn text_files(p: &Path) -> Result<Vec<PathBuf>> {
     WalkDir::new(p)
         .follow_links(false)
         .into_iter()
+        // What Mochi records about the mirror is not part of the site.
+        .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with(".mochi-"))
         .filter_map(|e| match e {
             Ok(e)
                 if e.file_type().is_file()

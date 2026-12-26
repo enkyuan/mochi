@@ -157,3 +157,200 @@ async fn capture_budgets_and_cross_origin_stylesheets_preserve_evidence() {
     server.abort();
     remote_server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires installed Chrome; run cargo test --test source_browser -- --ignored"]
+async fn what_every_visitor_misses_is_noted_and_what_the_capture_missed_is_an_issue() {
+    use axum::{Router, http::StatusCode, response::Html, routing::get};
+    const FACES: &str = r#"<!doctype html><style>
+        @font-face {font-family: "Body fallback"; src: local("Mochi Font Nobody Installs"); size-adjust: 105%;}
+        @font-face {font-family: Broken; src: local("Mochi Font Nobody Installs"), url(/broken.woff2);}
+        p {font-family: "Body fallback", sans-serif} b {font-family: Broken, serif}</style>"#;
+    let app = Router::new()
+        .route(
+            "/absent",
+            get(|| async {
+                Html(format!(
+                    "{FACES}<p>text</p><img src=/gone.png><img src=/removed.png>\
+                     <div style=height:20000px></div><img loading=lazy src=/far.png>"
+                ))
+            }),
+        )
+        .route(
+            "/missed",
+            get(|| async { Html(format!("{FACES}<b>text</b><img src=/busy.png>")) }),
+        )
+        .route("/removed.png", get(|| async { StatusCode::GONE }))
+        .route(
+            "/busy.png",
+            get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+        )
+        .route("/broken.woff2", get(|| async { vec![0u8; 64] }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    tokio::task::spawn_blocking(move || {
+        let browser = launch();
+        let tab = browser.new_tab().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let options = evidence::CaptureOptions {
+            viewports: vec!["375x812".parse().unwrap()],
+        };
+        let capture = |page: usize, path: &str| {
+            tab.navigate_to(base.join(path).unwrap().as_str())
+                .unwrap()
+                .wait_until_navigated()
+                .unwrap();
+            let paths = evidence::capture_page(&tab, root.path(), page, &options, &base).unwrap();
+            evidence::load(root.path(), std::path::Path::new(&paths[0])).unwrap()
+        };
+        let codes = |list: &[evidence::Issue]| {
+            let mut codes: Vec<String> = list
+                .iter()
+                .map(|i| format!("{} {}", i.code, i.detail.rsplit('/').next().unwrap()))
+                .collect();
+            codes.sort();
+            codes.dedup();
+            codes
+        };
+        let absent = capture(0, "absent");
+        assert_eq!(codes(&absent.issues), Vec::<String>::new());
+        assert_eq!(
+            codes(&absent.notes),
+            [
+                "font_not_installed Body fallback",
+                "resource_absent far.png",
+                "resource_absent gone.png",
+                "resource_absent removed.png"
+            ]
+        );
+        absent.require_complete().unwrap();
+        let missed = capture(1, "missed");
+        assert_eq!(
+            codes(&missed.issues),
+            [
+                "font_unavailable Broken",
+                "image_unavailable busy.png",
+                "resource_unavailable busy.png"
+            ]
+        );
+        assert!(missed.require_complete().is_err());
+        let report = evidence::inspect(root.path()).unwrap();
+        assert_eq!(report.complete, 1);
+        assert_eq!(report.captures[0].notes.len(), 4, "the report names them");
+    })
+    .await
+    .unwrap();
+    server.abort();
+}
+
+/// From the browser to the project: pictures of an image service, of another host, written by a
+/// script, and named by a stylesheet in a folder of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires installed Chrome; run cargo test --test source_browser -- --ignored"]
+async fn every_picture_a_page_shows_is_in_the_project() {
+    use axum::{Router, extract::Query, response::Html, routing::get};
+    use mochi::semantic::project::{Framework, Options, StyleSource, assemble};
+    use std::collections::HashMap;
+    fn picture(name: &str) -> impl axum::response::IntoResponse + use<> {
+        let svg = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><title>{name}</title></svg>"
+        );
+        ([("content-type", "image/svg+xml")], svg)
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let page = format!(
+        r#"<!doctype html><title>Pictures</title><link rel=stylesheet href=/css/main.css>
+<link rel=icon href="http://localhost:{port}/avatar/8">
+<h1 class=hero>Pictures</h1><img src="/_image?href=/a.png&w=9"><img src="/_image?href=/b.png&w=9">
+<img src="http://localhost:{port}/avatar/7?s=9"><p id=late></p>
+<script>late.innerHTML='<img src="/_image?href=/c.png&w=9" srcset="/_image?href=/c.png&w=9 1x, /_image?href=/c.png&w=18 2x">'</script>"#
+    );
+    let app = Router::new()
+        .route("/", get(move || async { Html(page) }))
+        .route(
+            "/css/main.css",
+            get(|| async {
+                let css = ".hero{background-image:url(../img/hero.svg)}";
+                ([("content-type", "text/css")], css)
+            }),
+        )
+        .route("/img/hero.svg", get(|| async { picture("hero") }))
+        .route("/favicon.ico", get(|| async { picture("icon") }))
+        .route("/avatar/7", get(|| async { picture("seven") }))
+        .route("/avatar/8", get(|| async { picture("eight") }))
+        .route(
+            "/_image",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                picture(&format!("{} at {}", q["href"], q["w"]))
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    tokio::task::spawn_blocking(move || {
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("clone");
+        let options = crawl::Options {
+            max_pages: 1,
+            extract: false,
+            keep_trackers: false,
+            ignore_robots: false,
+        };
+        let source = evidence::CaptureOptions {
+            viewports: vec!["1440x900".parse().unwrap()],
+        };
+        let report = crawl::clone_with_evidence(
+            &format!("http://127.0.0.1:{port}/"),
+            &out,
+            &options,
+            &crawl::PipelineOptions::default(),
+            &source,
+        )
+        .unwrap();
+        assert_eq!(report.external_fetched, 2);
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        let options = Options {
+            framework: Framework::TanstackStart,
+            viewport: None,
+            routes: None,
+            tokens: true,
+            styles: StyleSource::Translated,
+        };
+        let project = assemble(&out, &options).unwrap();
+        let text = |path: &str| {
+            let bytes = project.files.get(path).unwrap_or_else(|| {
+                panic!(
+                    "{path} is not in {:?}",
+                    project.files.keys().collect::<Vec<_>>()
+                )
+            });
+            String::from_utf8(bytes.clone()).unwrap()
+        };
+        for (path, name) in [
+            ("a-9w.svg", "/a.png at 9"),
+            ("b-9w.svg", "/b.png at 9"),
+            ("c-9w.svg", "/c.png at 9"),
+            ("c-18w.svg", "/c.png at 18"),
+            ("img/hero.svg", "hero"),
+            ("external/localhost/avatar/7-9w.svg", "seven"),
+            ("external/localhost/avatar/8.svg", "eight"),
+        ] {
+            let svg = text(&format!("public/{path}"));
+            assert!(
+                svg.contains(&format!("<title>{name}</title>")),
+                "{path}: {svg}"
+            );
+        }
+        let page = text("src/pages/home.tsx");
+        assert!(
+            page.contains("srcSet=\"/c-9w.svg 1x, /c-18w.svg 2x\""),
+            "{page}"
+        );
+        assert!(!page.contains("_image") && !page.contains("http"), "{page}");
+        let gaps = project.report.gaps.join("\n");
+        assert!(!gaps.contains("assets:"), "{gaps}");
+    })
+    .await
+    .unwrap();
+    server.abort();
+}
