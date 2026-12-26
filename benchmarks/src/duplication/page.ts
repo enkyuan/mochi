@@ -223,7 +223,7 @@ export class OpenPage {
             const last = document.documentElement.scrollHeight - innerHeight;
             return Math.round(Math.max(0, Math.min(last, scrollY + top - (innerHeight - height) / 2)));
         });
-        return this.scrolledTo(y);
+        return y === (await this.scrolled()) ? this.atRest(0) : this.scrolledTo(y);
     }
     /** Scroll at once and leave the pointer where it is. */
     async movedTo(y: number): Promise<PNG> {
