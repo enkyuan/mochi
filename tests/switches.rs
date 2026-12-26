@@ -442,11 +442,8 @@ fn a_panel_nothing_explains_is_shown_by_dropping_what_hides_it() {
     );
 }
 
-/// A tab panel carries `data-hidden` while it is not shown: what is unconditional is the shown
-/// look.
-#[test]
-fn a_tab_panel_is_written_as_shown_and_hidden_by_its_attribute() {
-    let tab = |on: bool, node: usize, panel: usize, key: &str| Switch {
+fn tab(on: bool, node: usize, panel: usize, key: &str) -> Switch {
+    Switch {
         label: format!("Tabs `{key}`"),
         kind: SwitchKind::Select,
         control: 0,
@@ -459,7 +456,13 @@ fn a_tab_panel_is_written_as_shown_and_hidden_by_its_attribute() {
                 ..holder(panel, Role::Content, "data-hidden")
             },
         ],
-    };
+    }
+}
+
+/// A tab panel carries `data-hidden` while it is not shown: what is unconditional is the shown
+/// look.
+#[test]
+fn a_tab_panel_is_written_as_shown_and_hidden_by_its_attribute() {
     let page = Page {
         viewport: (1000, 800),
         nodes: &[
@@ -734,5 +737,56 @@ fn a_collapsed_trigger_reads_its_open_look_from_a_negated_class() {
             recipes.contains("[data-panel-open]::after {\n  transform: rotate(-180deg)"),
             "{recipes}"
         );
+    }
+}
+
+/// The first plan lacks a feature the second one has, and the first link of the first panel is
+/// the current page. That is what the panels hold, not what selecting a tab does.
+#[test]
+fn what_a_panel_holds_is_not_its_state() {
+    let nodes: &[El<'_>] = &[
+        (Some(1), "div", &[("class", "tabs")]),
+        (
+            Some(2),
+            "button",
+            &[("class", "tab"), ("aria-selected", "true")],
+        ),
+        (
+            Some(2),
+            "button",
+            &[("class", "tab"), ("aria-selected", "false")],
+        ),
+        (Some(1), "div", &[("class", "panel")]),
+        (Some(5), "ul", &[("class", "features")]),
+        (Some(6), "li", &[("class", "feature feature--off")]),
+        (
+            Some(6),
+            "li",
+            &[("class", "feature"), ("aria-current", "page")],
+        ),
+        (Some(1), "div", &[("class", "panel"), ("hidden", "")]),
+        (Some(9), "ul", &[("class", "features")]),
+        (Some(10), "li", &[("class", "feature feature--on")]),
+        (Some(10), "li", &[("class", "feature")]),
+    ];
+    let rules = &[
+        ".panel[hidden] { display: none }",
+        ".feature { color: black }",
+        ".feature--off { color: gray }",
+        ".feature--on { color: green }",
+        ".feature[aria-current=\"page\"] { color: red }",
+    ];
+    let p = plan(
+        &[page(nodes, rules)],
+        vec![tab(true, 3, 5, "a"), tab(false, 4, 9, "b")],
+    );
+    proven(&p);
+    for (node, class) in [
+        (7, "[color:gray]"),
+        (8, "[color:red]"),
+        (11, "[color:green]"),
+        (12, "[color:black]"),
+    ] {
+        assert_eq!(p.classes[&node], class, "node {node}");
     }
 }

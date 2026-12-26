@@ -602,6 +602,18 @@ enum Place {
     Inner,
 }
 
+/// What a difference between members captured on and off counts for, by where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// The part itself, its only child, or inside the trigger: everything.
+    Near,
+    /// Elsewhere in the item: what says a state.
+    Far,
+    /// The only element inside a panel: what hides or shows it. The rest of a panel is its
+    /// content, and two panels differ there whatever their state.
+    Inner,
+}
+
 /// A part of a switch an element sits in (or is).
 #[derive(Debug, Clone, Copy)]
 struct Seat {
@@ -1098,7 +1110,7 @@ impl<'a> Finder<'a> {
                 &ons,
                 &offs,
                 h.role,
-                true,
+                Reach::Near,
                 &keys,
                 &mut path,
                 &mut differences,
@@ -1131,8 +1143,7 @@ impl<'a> Finder<'a> {
         on: &[usize],
         off: &[usize],
         role: Role,
-        // The part itself or its only child: every difference counts, not only state words.
-        near: bool,
+        reach: Reach,
         keys: &[&str],
         path: &mut Vec<usize>,
         out: &mut Vec<(Vec<usize>, Slot, Option<String>, Option<String>)>,
@@ -1141,7 +1152,6 @@ impl<'a> Finder<'a> {
             let first = get(nodes[0]);
             nodes[1..].iter().all(|n| get(*n) == first).then_some(first)
         };
-        let near = near || role == Role::Control;
         let several = off.len() >= 2 || on.len() >= 2;
         let identity = |token: &str| {
             let lower = token.to_ascii_lowercase();
@@ -1161,7 +1171,15 @@ impl<'a> Finder<'a> {
                 .iter()
                 .any(|l| state_class(token, l).is_some());
             let utility = looks_like_utility(token);
-            if decided && (stateful || near && !identity(token) && (several || utility)) {
+            let counts = match reach {
+                Reach::Near => stateful || !identity(token) && (several || utility),
+                Reach::Far => stateful,
+                Reach::Inner => {
+                    self.shows_or_hides(token, in_on > 0)
+                        || in_off > 0 && HIDING_UTILITIES.contains(&token)
+                }
+            };
+            if decided && counts {
                 let present = |yes: bool| yes.then(String::new);
                 out.push((
                     path.clone(),
@@ -1178,6 +1196,9 @@ impl<'a> Finder<'a> {
             .filter_map(|n| self.snap.element(*n))
             .flat_map(|e| e.attributes.iter().map(|(k, _)| k.as_str()))
             .filter(|k| {
+                if reach == Reach::Inner {
+                    return matches!(*k, "hidden" | "inert");
+                }
                 names_state(k)
                     || matches!(*k, "aria-hidden" | "aria-current" | "hidden" | "inert")
                     || k.strip_prefix("data-").is_some_and(|d| {
@@ -1202,7 +1223,11 @@ impl<'a> Finder<'a> {
             .iter()
             .chain(off)
             .flat_map(|n| inline(self.snap, *n).into_keys())
-            .filter(|p| near || matches!(p.as_str(), "display" | "visibility" | "opacity"))
+            .filter(|p| match reach {
+                Reach::Near => true,
+                Reach::Far => matches!(p.as_str(), "display" | "visibility" | "opacity"),
+                Reach::Inner => shown_value(p).is_some(),
+            })
             .collect();
         for prop in props {
             let get = |n: usize| inline(self.snap, n).get(&prop).cloned();
@@ -1218,16 +1243,25 @@ impl<'a> Finder<'a> {
         if on.iter().chain(off).any(|n| kids(*n).len() != width) || path.len() > 12 {
             return;
         }
+        let reach = match role {
+            Role::Control => Reach::Near,
+            Role::Root if width == 1 => reach,
+            Role::Root => Reach::Far,
+            Role::Content if width == 1 => Reach::Inner,
+            Role::Content => return,
+        };
         for i in 0..width {
             let tag = self.snap.tag(kids(on[0])[i]);
             let below =
                 |nodes: &[usize]| -> Vec<usize> { nodes.iter().map(|n| kids(*n)[i]).collect() };
             let (on, off) = (below(on), below(off));
-            if on.iter().chain(&off).any(|n| self.snap.tag(*n) != tag) {
+            // The trigger and the panel of an item are compared on their own.
+            let own = |n: &usize| self.seats.get(n).is_some_and(|l| l.iter().any(|s| s.own));
+            if (on.iter().chain(&off)).any(|n| self.snap.tag(*n) != tag || own(n)) {
                 continue;
             }
             path.push(i);
-            self.compare(&on, &off, role, near && width == 1, keys, path, out);
+            self.compare(&on, &off, role, reach, keys, path, out);
             path.pop();
         }
     }
