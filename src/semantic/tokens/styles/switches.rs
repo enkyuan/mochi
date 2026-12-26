@@ -1152,6 +1152,50 @@ impl<'a> Finder<'a> {
     fn attribute_edits(&self, switch: usize, siblings: &[usize], out: &mut Vec<Edit>) {
         let s = &self.switches[switch];
         let text = |v: &str| Some(v.to_string());
+        for (node, place) in self.candidates(switch) {
+            let Some(element) = self.snap.element(node).filter(|_| place != Place::Inner) else {
+                continue;
+            };
+            // The thumb of a switch says the state too. What is not a part of the control may
+            // have a state of its own, so there it has to be the one the capture shows.
+            let part = s.holders.iter().any(|h| h.node == node);
+            for (name, value) in &element.attributes {
+                let states = |name: &str| {
+                    let last = name.strip_prefix("data-").and_then(|d| words(d).pop());
+                    names_state(name)
+                        || last.is_some_and(|(_, w)| {
+                            rank_of(w, OPEN).is_some() || rank_of(w, SELECTED).is_some()
+                        })
+                };
+                if let Some((on, off)) = pair_of(value)
+                    && states(name)
+                    && (part || value == if s.on { on } else { off })
+                {
+                    out.push(Edit {
+                        node,
+                        slot: Slot::Attr(name.clone()),
+                        on: text(on),
+                        off: text(off),
+                    });
+                }
+            }
+            // `data-closed` while off, `data-open` while on (Base UI, Headless UI).
+            for (on, off) in PAIRS.iter().filter(|(on, _)| *on != "true") {
+                let (on, off) = (format!("data-{on}"), format!("data-{off}"));
+                let shown = self.snap.attr(node, if s.on { &on } else { &off });
+                if shown != Some("") {
+                    continue;
+                }
+                for (name, on, off) in [(on, text(""), None), (off, None, text(""))] {
+                    out.push(Edit {
+                        node,
+                        slot: Slot::Attr(name),
+                        on,
+                        off,
+                    });
+                }
+            }
+        }
         for h in &s.holders {
             let get = |name: &str| self.snap.attr(h.node, name);
             for name in [
@@ -1176,43 +1220,6 @@ impl<'a> Finder<'a> {
                     on: text(""),
                     off: None,
                 });
-            }
-            let Some(element) = self.snap.element(h.node) else {
-                continue;
-            };
-            for (name, value) in &element.attributes {
-                if let Some((on, off)) = pair_of(value).filter(|_| {
-                    names_state(name)
-                        || name
-                            .strip_prefix("data-")
-                            .and_then(|d| words(d).last().map(|(_, w)| *w))
-                            .is_some_and(|w| {
-                                rank_of(w, OPEN).is_some() || rank_of(w, SELECTED).is_some()
-                            })
-                }) {
-                    out.push(Edit {
-                        node: h.node,
-                        slot: Slot::Attr(name.clone()),
-                        on: text(on),
-                        off: text(off),
-                    });
-                }
-            }
-            // `data-closed` while off, `data-open` while on (Base UI, Headless UI).
-            for (on, off) in PAIRS.iter().filter(|(on, _)| *on != "true") {
-                let (on, off) = (format!("data-{on}"), format!("data-{off}"));
-                let shown = get(if s.on { &on } else { &off });
-                if shown != Some("") {
-                    continue;
-                }
-                for (name, on, off) in [(on, text(""), None), (off, None, text(""))] {
-                    out.push(Edit {
-                        node: h.node,
-                        slot: Slot::Attr(name),
-                        on,
-                        off,
-                    });
-                }
             }
             if h.role != Role::Content {
                 continue;
@@ -1525,7 +1532,15 @@ impl<'a> Finder<'a> {
         let s = &self.switches[switch];
         let edit = |node: usize, t: &Token| {
             let there = Some(t.value.clone());
-            let (on, off) = if s.on { (None, there) } else { (there, None) };
+            // An attribute may be there with a value that says nothing or "off".
+            let captured = match &t.slot {
+                Slot::Attr(name) => self.snap.attr(node, name).map(str::to_string),
+                _ => None,
+            };
+            let (on, off) = match s.on {
+                true => (captured, there),
+                false => (there, captured),
+            };
             Edit {
                 node,
                 slot: t.slot.clone(),
@@ -1548,7 +1563,8 @@ impl<'a> Finder<'a> {
                 }
                 let present = |t: &Token| match &t.slot {
                     Slot::Class(c) => classes.contains(&c.as_str()),
-                    Slot::Attr(a) => self.snap.attr(node, a).is_some(),
+                    Slot::Attr(a) => (self.snap.attr(node, a))
+                        .is_some_and(|v| v == t.value || v.split(' ').any(|w| w == t.value)),
                     Slot::Style(_) => false,
                 };
                 if asks.tokens.iter().any(present) {

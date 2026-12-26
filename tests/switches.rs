@@ -907,3 +907,63 @@ fn two_swatches_keep_their_colors() {
     }
     assert!(look(&p, 3).contains("shadow"), "{}", look(&p, 3));
 }
+
+/// Radix writes `data-state` on a switch and on the thumb inside it. Headless UI keeps its
+/// attribute, empty, while the switch is off. Neither says "on" by being there.
+#[test]
+fn a_state_attribute_is_read_by_its_value() {
+    let radix = |state, checked| -> Vec<El<'static>> {
+        vec![(Some(1), "button", checked), (Some(2), "span", state)]
+    };
+    let off = radix(
+        &[("class", "thumb"), ("data-state", "unchecked")],
+        &[
+            ("class", "switch"),
+            ("aria-checked", "false"),
+            ("data-state", "unchecked"),
+        ],
+    );
+    let on = radix(
+        &[("class", "thumb"), ("data-state", "checked")],
+        &[
+            ("class", "switch"),
+            ("aria-checked", "true"),
+            ("data-state", "checked"),
+        ],
+    );
+    let rules = &[
+        ".switch { background-color: gray }",
+        ".switch[data-state=\"checked\"] { background-color: green }",
+        ".thumb[data-state=\"checked\"] { transform: translateX(20px) }",
+    ];
+    let switch = |on: bool| {
+        let mut s = toggle(on, 2, None, "notify");
+        s.holders[0].attr = "data-checked";
+        s
+    };
+    for (nodes, checked) in [(&off, false), (&on, true)] {
+        let p = plan(&[page(nodes, rules)], vec![switch(checked)]);
+        proven(&p);
+        has(&p, 2, &["data-checked:[background-color:green]"]);
+        let thumb = look(&p, 3);
+        assert!(thumb.contains("group-data-checked/switch:"), "{thumb}");
+        assert!(!thumb.starts_with("[transform"), "{thumb}");
+    }
+
+    let headless: Vec<El<'_>> = vec![(
+        Some(1),
+        "button",
+        &[
+            ("class", "switch"),
+            ("aria-checked", "false"),
+            ("data-headlessui-state", ""),
+        ],
+    )];
+    let rules = &[
+        ".switch { background-color: gray }",
+        ".switch[data-headlessui-state~=\"checked\"] { background-color: green }",
+    ];
+    let p = plan(&[page(&headless, rules)], vec![switch(false)]);
+    proven(&p);
+    has(&p, 2, &["data-checked:[background-color:green]"]);
+}
