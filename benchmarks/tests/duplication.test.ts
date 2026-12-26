@@ -345,6 +345,39 @@ describe("in a browser", async () => {
         expect([percent(top.textShown), percent(top.textInPlace)]).toEqual([100, 0]);
     }, 30_000);
 
+    t("both pages stand at the same height, down to the bottom of the longer one", async () => {
+        if (!browser) throw new Error(reason);
+        // 900 px high in a viewport of 700.
+        const words = `<!doctype html><style>* { margin: 0; font: 16px/24px sans-serif }</style>
+<p style="padding: 820px 0 56px">The end</p>`;
+        // A smooth scroller that stops a pixel short.
+        const short = `<script>addEventListener("wheel", (e) => {
+            e.preventDefault();
+            scrollBy({ top: e.deltaY - Math.sign(e.deltaY), behavior: "instant" });
+        }, { passive: false })</script>`;
+        const more = `<div style="height: 1000px; background: teal"></div>`;
+        const grows = `<script>addEventListener("scroll", () => {
+            document.body.insertAdjacentHTML("afterend", \`${more}\`);
+        }, { once: true })</script>`;
+        const look = (one: string, other: string) =>
+            comparePage(browser, site("http://one.test", one), site("http://other.test", other), "/", viewport, () => {});
+        const looks = await Promise.all([
+            look(words, words + short),
+            look(words, words + more),
+            look(words + grows, words),
+            look(words + more, words),
+        ]);
+        const shares = looks.map(({ views }) => views.map(({ y, pixels }) => [y, percent(pixels)]));
+        expect(shares).toEqual([
+            [[0, null], [200, 100]],
+            [[0, null], [200, 100], [1200, 0]],
+            [[0, null], [200, 100], [1200, 0]],
+            // The box fills 400 of these 700 lines on the original and none on the copy.
+            [[0, null], [600, 42.8], [1200, 0]],
+        ]);
+        expect(looks[2].heights).toEqual({ original: 1900, rebuilt: 900 });
+    }, 30_000);
+
     t("controls are operated, and one that opens nothing is seen", async () => {
         if (!browser) throw new Error(reason);
         const [same, broken] = await Promise.all(

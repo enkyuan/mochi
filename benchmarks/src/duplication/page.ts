@@ -126,16 +126,25 @@ export class OpenPage {
         return this.page.evaluate(() => scrollY);
     }
     height(): Promise<number> {
-        return this.page.evaluate(() => document.documentElement.scrollHeight);
+        return this.page.evaluate(() => {
+            for (const end of document.querySelectorAll("mochi-end")) end.remove();
+            return document.documentElement.scrollHeight;
+        });
     }
 
-    /** Scroll as a visitor would, as far as the page goes, and let the page come to rest. */
+    /** Scroll as a visitor would and let the page come to rest. Below its end a page is empty. */
     async scrolledTo(y: number): Promise<PNG> {
-        const last: number = await this.page.evaluate(() => document.documentElement.scrollHeight - innerHeight);
-        await scrollTo(this.page, Math.max(0, Math.min(y, last)));
+        await this.page.evaluate((top: number) => {
+            if (document.documentElement.scrollHeight - innerHeight >= top) return;
+            const end = document.documentElement.appendChild(document.createElement("mochi-end"));
+            end.style.cssText = `position: absolute; top: ${top + innerHeight - 1}px; width: 1px; height: 1px`;
+        }, y);
+        await scrollTo(this.page, y);
         // What happens to be under the pointer would look hovered, sooner on one site than on the other.
         await this.page.mouse.move(-1, -1);
-        return this.atRest(500);
+        const picture = await this.atRest(500);
+        // Wheels and smooth scrollers stop up to a pixel off, which moves the edge of every letter.
+        return (await this.scrolled()) === y ? picture : this.movedTo(y);
     }
     /** Scroll at once and leave the pointer where it is. */
     async movedTo(y: number): Promise<PNG> {

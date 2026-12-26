@@ -128,14 +128,12 @@ export async function comparePage(
     const pages = await Promise.all(
         [original, rebuilt, original].map((site) => OpenPage.open(browser, site, route, viewport)),
     );
-    const heights = await Promise.all(pages.map((page) => page.height()));
+    const heights = () => Promise.all(pages.map((page) => page.height()));
+    const [height] = await heights();
     const captured = original.captured?.(route, viewport);
     const texts = captured ? await pages[0].texts(true) : [];
-    const count = Math.min(MOST_VIEWS, Math.ceil(heights[0] / viewport.height));
-    const furthest = Math.max(0, heights[0] - viewport.height);
     const views: View[] = [];
-    for (let at = 0; at < count; at++) {
-        const y = count === 1 ? 0 : Math.round((furthest * at) / (count - 1));
+    const lookAt = async (y: number) => {
         const [a, b, again] = await Promise.all(pages.map((page) => page.scrolledTo(y)));
         const [seenA, seenB] = await Promise.all([pages[0].texts(), pages[1].texts()]);
         const { shown, inPlace } = matchingTexts(seenA, seenB);
@@ -151,13 +149,20 @@ export async function comparePage(
         });
         keep(`at-${y}-original`, a);
         keep(`at-${y}-rebuilt`, b);
-    }
+    };
+    const count = Math.min(MOST_VIEWS, Math.ceil(height / viewport.height));
+    const furthest = Math.max(0, height - viewport.height);
+    for (let at = 0; at < count; at++) await lookAt(Math.round((furthest * at) / Math.max(1, count - 1)));
+    // The copy can go on below that, and the original can have grown on the way.
+    const [end, other] = await heights();
+    const bottom = Math.max(end, other) - viewport.height;
+    if (bottom > furthest + PLACE) await lookAt(bottom);
     await Promise.all(pages.map((page) => page.close()));
     return {
         route,
         width: viewport.width,
         views,
-        heights: { original: heights[0], rebuilt: heights[1] },
+        heights: { original: end, rebuilt: other },
         errors: [...new Set(pages[1].errors)],
     };
 }

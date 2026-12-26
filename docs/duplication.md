@@ -43,8 +43,10 @@ The browser is the one that `playwright-core` installs, or the one that `MOCHI_C
 
 The two checks of the look take the worst place: every page is looked at in up to eight places,
 from top to bottom, at every size, and each place has to reach the target. An average would let
-a long easy page hide a broken section. Empty background, in the original's most common colour,
-earns nothing.
+a long easy page hide a broken section. Where one of the two pages turns out to go on below that,
+as a page that loads more while it is scrolled does, its bottom is one more place. Both stand at
+exactly the same height, and what a page does not have is empty. Empty background, in the
+original's most common colour, earns nothing.
 
 A text counts as shown when a visitor gets to it by scrolling down. What is transparent, cut off,
 in a closed `<details>` or waiting beside the page is not shown.
