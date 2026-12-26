@@ -12,9 +12,6 @@ async (limits) => {
   // visitor of the page: what the capture recorded is what the page shows.
   const issue = (code, detail, node = null) => add(issues, code, detail, node);
   const note = (code, detail) => { if (!notes.some(n => n.code === code && n.detail === detail)) add(notes, code, detail, null); };
-  const absent = new Set();
-  for (const {name, responseStatus} of performance.getEntriesByType('resource'))
-    if (responseStatus === 404 || responseStatus === 410) absent.add(name);
   const charge = value => {
     const size = encoder.encode(JSON.stringify(value)).length + 2;
     if (bytes + size > limits.bytes - 65536) { issue('byte_limit', 'Source evidence byte budget reached'); return false; }
@@ -40,6 +37,10 @@ async (limits) => {
     return done;
   });
   await Promise.race([Promise.all(imageLoads),new Promise(resolve=>setTimeout(resolve,5000))]);
+  // Asked for by now, pictures far down the page included.
+  const absent = new Set();
+  for (const {name, responseStatus} of performance.getEntriesByType('resource'))
+    if (responseStatus === 404 || responseStatus === 410) absent.add(name);
   const animationDeadline=performance.now()+8000;
   for(let pass=0;pass<6 && performance.now()<animationDeadline;pass++) {
     const finite=document.getAnimations().filter(animation=>{

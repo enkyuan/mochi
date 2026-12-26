@@ -171,7 +171,8 @@ async fn what_every_visitor_misses_is_noted_and_what_the_capture_missed_is_an_is
             "/absent",
             get(|| async {
                 Html(format!(
-                    "{FACES}<p>text</p><img src=/gone.png><img src=/removed.png>"
+                    "{FACES}<p>text</p><img src=/gone.png><img src=/removed.png>\
+                     <div style=height:20000px></div><img loading=lazy src=/far.png>"
                 ))
             }),
         )
@@ -218,6 +219,7 @@ async fn what_every_visitor_misses_is_noted_and_what_the_capture_missed_is_an_is
             codes(&absent.notes),
             [
                 "font_not_installed Body fallback",
+                "resource_absent far.png",
                 "resource_absent gone.png",
                 "resource_absent removed.png"
             ]
@@ -235,7 +237,7 @@ async fn what_every_visitor_misses_is_noted_and_what_the_capture_missed_is_an_is
         assert!(missed.require_complete().is_err());
         let report = evidence::inspect(root.path()).unwrap();
         assert_eq!(report.complete, 1);
-        assert_eq!(report.captures[0].notes.len(), 3, "the report names them");
+        assert_eq!(report.captures[0].notes.len(), 4, "the report names them");
     })
     .await
     .unwrap();
