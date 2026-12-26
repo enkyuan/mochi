@@ -3,7 +3,7 @@ use crate::{
     pace::{self, Seen},
     references, trackers,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use headless_chrome::{Browser, LaunchOptions};
 use regex::Regex;
 use reqwest::blocking::Client;
@@ -12,7 +12,7 @@ use std::{
     collections::{BTreeSet, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use url::Url;
 
@@ -59,6 +59,13 @@ pub(crate) fn navigate_dom(tab: &headless_chrome::Tab, url: &Url) -> Result<Opti
         }
         _ => {}
     }))?;
+    let answer_to = |loader: &str| -> Result<Option<Seen>> {
+        let answers = answers
+            .lock()
+            .map_err(|_| anyhow::anyhow!("document response lock"))?;
+        let own = answers.iter().rev().find(|(id, _)| id == loader);
+        Ok(own.map(|(_, seen)| seen.clone()))
+    };
     let result = (|| -> Result<Option<Seen>> {
         let navigation = tab.call_method(Page::Navigate {
             url: url.to_string(),
@@ -67,11 +74,20 @@ pub(crate) fn navigate_dom(tab: &headless_chrome::Tab, url: &Url) -> Result<Opti
             frame_id: None,
             referrer_policy: None,
         })?;
-        ensure!(
-            navigation.error_text.is_none(),
-            "navigation failed: {:?}",
-            navigation.error_text
-        );
+        if let Some(error) = navigation.error_text {
+            // An error status without a body is a failed navigation to Chrome. The event with what
+            // the server answered can come a moment after.
+            let end = Instant::now() + Duration::from_millis(500);
+            while let Some(loader) = &navigation.loader_id
+                && Instant::now() < end
+            {
+                match answer_to(loader)? {
+                    Some(seen) if seen.status >= 400 => return Ok(Some(seen)),
+                    _ => std::thread::sleep(Duration::from_millis(20)),
+                }
+            }
+            bail!("navigation failed: {error}");
+        }
         ensure!(
             navigation.is_download != Some(true),
             "navigation returned a download"
@@ -79,20 +95,16 @@ pub(crate) fn navigate_dom(tab: &headless_chrome::Tab, url: &Url) -> Result<Opti
         let Some(loader) = navigation.loader_id else {
             return Ok(None);
         };
-        let deadline = std::time::Instant::now() + Duration::from_secs(45);
+        let deadline = Instant::now() + Duration::from_secs(45);
         loop {
             let loaded = receiver
-                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .context("document readiness deadline exceeded")?;
             if loaded == loader {
                 break;
             }
         }
-        let answers = answers
-            .lock()
-            .map_err(|_| anyhow::anyhow!("document response lock"))?;
-        let own = answers.iter().rev().find(|(id, _)| *id == loader);
-        Ok(own.map(|(_, seen)| seen.clone()))
+        answer_to(&loader)
     })();
     tab.remove_event_listener(&listener)?;
     result
@@ -115,7 +127,8 @@ fn needs_webgl(url: &Url) -> Result<bool> {
     let mut launch = LaunchOptions::default_builder();
     launch
         .window_size(Some((1440, 900)))
-        .idle_browser_timeout(Duration::from_secs(60));
+        // Longer than a site can ask to wait.
+        .idle_browser_timeout(IDLE);
     if let Some(path) = std::env::var_os("MOCHI_CHROME") {
         launch.path(Some(path.into()));
     }
@@ -294,11 +307,14 @@ fn clone_internal(
             String::from_utf8_lossy(&bytes).into_owned()
         }
         Ok(r) if r.status().is_client_error() => String::new(),
-        result if options.ignore_robots => {
-            drop(result);
-            String::new()
+        _ if options.ignore_robots => String::new(),
+        result => {
+            let why = match result {
+                Ok(response) => format!("HTTP {}", response.status()),
+                Err(error) => format!("{error:#}"),
+            };
+            bail!("robots.txt unavailable ({why}); retry or use --ignore-robots")
         }
-        _ => anyhow::bail!("robots.txt unavailable; retry or use --ignore-robots"),
     };
     let first = discovered_page(base.clone(), &base, source.is_some())
         .context("start URL is not a page")?;
@@ -342,7 +358,7 @@ fn clone_internal(
     let mut launch = LaunchOptions::default_builder();
     launch
         .window_size(Some((1440, 900)))
-        .idle_browser_timeout(Duration::from_secs(180))
+        .idle_browser_timeout(IDLE)
         .ignore_certificate_errors(false)
         .enable_gpu(software_gpu)
         .args(if software_gpu {
@@ -401,6 +417,7 @@ fn clone_internal(
     // Why the site is left alone, once it keeps refusing: the pages it was not asked for are listed.
     let mut stopped: Option<String> = None;
     let mut untried = 0;
+    let mut refused = BTreeSet::new();
     while let Some(u) = queue.pop_front() {
         if pages.len() >= options.max_pages {
             break;
@@ -424,9 +441,9 @@ fn clone_internal(
             continue;
         }
         if let Some(last) = last_page {
-            std::thread::sleep(delay.saturating_sub(std::time::Instant::elapsed(&last)));
+            std::thread::sleep(delay.saturating_sub(Instant::elapsed(&last)));
         }
-        last_page = Some(std::time::Instant::now());
+        last_page = Some(Instant::now());
         println!("  [{}] {u}", pages.len() + 1);
         let evidence_number = capture_number;
         capture_number += 1;
@@ -571,12 +588,15 @@ fn clone_internal(
         if let Err(err) = result {
             skipped.push(json!({"url":u,"reason":format!("{err:#}")}));
             stopped = pace::shared().closed(&u);
+            if pace::shared().refuses(&u) {
+                refused.insert(u);
+            }
         }
     }
     if let Some(why) = stopped {
         println!("Stopped: {why}; {untried} pages were not tried (see manifest.json)");
         // Refused as pages; the files of the pages that did load are asked for once more.
-        pace::shared().reopen(&base);
+        pace::shared().reopen();
     }
     tab.deregister_response_handling_all()?;
     drop(tab);
@@ -592,6 +612,8 @@ fn clone_internal(
         .lock()
         .map_err(|_| anyhow::anyhow!("capture lock poisoned"))?
         .clone();
+    // A page that was refused is not a file of another one.
+    assets.retain(|url| !refused.contains(url));
     // What the captured pages show, or would at another width: scripts may have written it.
     let mut elsewhere = BTreeSet::new();
     let mut bases = BTreeSet::new();

@@ -213,14 +213,18 @@ async fn a_refusal_is_waited_out_or_reported_and_never_captured_as_the_page() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static SHOP: AtomicUsize = AtomicUsize::new(0);
     static CHECKED: AtomicUsize = AtomicUsize::new(0);
-    static LATER: AtomicUsize = AtomicUsize::new(0);
+    static NEVER: AtomicUsize = AtomicUsize::new(0);
     let html =
         |body: &str| axum::response::Html(format!("<!doctype html><title>Shop</title>{body}"));
     let app = Router::new()
         .route(
             "/",
             get(move || async move {
-                html("<h1>Home</h1><a href=/shop>1</a><a href=/checked>2</a><a href=/limited>3</a><a href=/later>4</a>")
+                let links = ["shop", "checked", "limited/0", "later"].map(String::from);
+                let limited = (1..9).map(|i| format!("limited/{i}"));
+                let links = links.into_iter().chain(limited).chain(["never".into()]);
+                let links: String = links.map(|l| format!("<a href=/{l}>{l}</a>")).collect();
+                html(&format!("<h1>Home</h1>{links}"))
             }),
         )
         .route(
@@ -247,14 +251,16 @@ async fn a_refusal_is_waited_out_or_reported_and_never_captured_as_the_page() {
             }),
         )
         .route(
-            "/limited",
-            get(|| async { (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "86400")], "no") }),
+            "/limited/{n}",
+            // Without a body, a navigation that failed is all Chrome reports.
+            get(|| async { (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "86400")]) }),
         )
+        .route("/later", get(move || async move { html("<h1>Later</h1>") }))
         .route(
-            "/later",
+            "/never",
             get(move || async move {
-                LATER.fetch_add(1, Ordering::SeqCst);
-                html("<h1>Later</h1>")
+                NEVER.fetch_add(1, Ordering::SeqCst);
+                html("<h1>Never</h1>")
             }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -267,18 +273,21 @@ async fn a_refusal_is_waited_out_or_reported_and_never_captured_as_the_page() {
             &format!("http://{addr}"),
             &path,
             &crawl::Options {
-                max_pages: 9,
+                max_pages: 5,
                 extract: false,
                 keep_trackers: false,
                 ignore_robots: false,
             },
-            &crawl::PipelineOptions::default(),
+            &crawl::PipelineOptions {
+                analyze: true,
+                ..Default::default()
+            },
             &mochi::evidence::CaptureOptions {
                 viewports: vec!["375x812".parse().unwrap(), "1440x900".parse().unwrap()],
             },
         )
         .unwrap();
-        assert_eq!(report.saved_pages, 2, "{:?}", report.failures);
+        assert_eq!(report.saved_pages, 3, "{:?}", report.failures);
         for snapshot in ["00001-375x812", "00001-1440x900"] {
             let file = path.join(format!("reconstruction/pages/page-{snapshot}.json"));
             let text = std::fs::read_to_string(file).unwrap();
@@ -288,7 +297,7 @@ async fn a_refusal_is_waited_out_or_reported_and_never_captured_as_the_page() {
             let files = std::fs::read_dir(path.join("reconstruction").join(kind)).unwrap();
             assert_eq!(
                 files.count(),
-                4,
+                6,
                 "{kind}: nothing of a page that was given up"
             );
         }
@@ -303,17 +312,19 @@ async fn a_refusal_is_waited_out_or_reported_and_never_captured_as_the_page() {
                 format!("{page}: {}", s["reason"].as_str().unwrap())
             })
             .collect();
-        assert_eq!(reasons.len(), 3, "{reasons:?}");
+        assert_eq!(reasons.len(), 11, "{reasons:?}");
         assert!(
             reasons[0].starts_with("checked: ") && reasons[0].contains("bot check (Cloudflare)")
         );
-        assert!(reasons[1].starts_with("limited: ") && reasons[1].contains("asks to wait 86400s"));
-        assert!(reasons[2].starts_with("later: not tried: "), "{reasons:?}");
-        assert_eq!(
-            LATER.load(Ordering::SeqCst),
-            0,
-            "a site that refuses is left alone"
-        );
+        // One page that is refused does not end the visit, eight in a row do.
+        for (i, reason) in reasons[1..10].iter().enumerate() {
+            assert!(reason.starts_with(&format!("{i}: ")), "{reasons:?}");
+            assert!(reason.contains("asks to wait 86400s"), "{reason}");
+        }
+        assert!(reasons[10].starts_with("never: not tried: "), "{reasons:?}");
+        assert_eq!(NEVER.load(Ordering::SeqCst), 0);
+        let analysis = std::fs::read_dir(path.join("analysis/pages")).unwrap();
+        assert_eq!(analysis.count(), 3, "of the pages that were captured");
     })
     .await
     .unwrap();

@@ -1,28 +1,33 @@
 //! The pace a site asks for, and the answers that are not what was asked for. Page visits and
 //! downloads share one [`Pace`]: when a host answers "too many requests", everything meant for it
-//! waits, and a host that keeps refusing is left alone instead of being asked again.
+//! waits. A host that refuses one address after the other is left alone; one address that is
+//! always refused is given up without the rest.
 use anyhow::{Result, bail, ensure};
 use headless_chrome::protocol::cdp::Network;
 use reqwest::blocking::{RequestBuilder, Response};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{LazyLock, Mutex, PoisonError},
     time::{Duration, Instant, SystemTime},
 };
 use url::Url;
 
-/// How often one address is asked for, and how many refusals in a row end a visit to a host.
+/// How often one address is asked for.
 pub(crate) const TRIES: u32 = 4;
+/// A host that refuses so many different addresses, and answers none in between, is left alone.
+const ADDRESSES: usize = 8;
 /// The wait after a refusal that names none; each further one in a row takes three times as long.
 const FIRST_WAIT: Duration = Duration::from_secs(5);
-/// A host that asks for a longer wait than this is left alone.
+/// An address that asks for a longer wait than this is given up.
 const MAX_WAIT: Duration = Duration::from_secs(120);
-/// All waits for one host together. A few addresses that always refuse must not hold up the rest.
+/// All waits for one host together. What is refused after that is given up at once: a few addresses
+/// that are always refused must not hold up the rest.
 const MAX_WAITED: Duration = Duration::from_secs(600);
 /// How long a host that kept refusing is left alone, and at most one that asks for longer.
 const REST: Duration = Duration::from_secs(600);
 const MAX_REST: Duration = Duration::from_secs(24 * 3600);
-/// Between two requests, once a host has refused one: at first, and at most.
+/// Between two requests, once a host has refused one: at least, and at most. Every refusal doubles
+/// it, every answer takes a fifth off.
 const GAP: (Duration, Duration) = (Duration::from_millis(100), Duration::from_secs(5));
 
 /// What an answer says about the request rather than about the page.
@@ -99,9 +104,11 @@ struct Host {
     /// Nothing is sent before this.
     next: Option<Instant>,
     gap: Duration,
-    /// When the last pause began: an answer to a request from before it is not another refusal.
-    paused: Option<Instant>,
-    refusals: u32,
+    /// When it last refused: the answer to a request sent before says nothing new.
+    refused: Option<Instant>,
+    /// The addresses it refused since it last answered one, and the waits for them.
+    in_a_row: HashSet<Url>,
+    waits: u32,
     waited: Duration,
     /// Left alone until then, and why.
     closed: Option<(Instant, String)>,
@@ -110,19 +117,21 @@ struct Host {
 pub(crate) struct Pace {
     hosts: Mutex<HashMap<String, Host>>,
     first_wait: Duration,
+    gap: (Duration, Duration),
 }
 
 /// The pace of this process: a limit counts every request that comes from here.
 pub(crate) fn shared() -> &'static Pace {
-    static SHARED: LazyLock<Pace> = LazyLock::new(|| Pace::new(FIRST_WAIT));
+    static SHARED: LazyLock<Pace> = LazyLock::new(|| Pace::new(FIRST_WAIT, GAP));
     &SHARED
 }
 
 impl Pace {
-    fn new(first_wait: Duration) -> Pace {
+    fn new(first_wait: Duration, gap: (Duration, Duration)) -> Pace {
         Pace {
             hosts: Mutex::default(),
             first_wait,
+            gap,
         }
     }
 
@@ -143,12 +152,22 @@ impl Pace {
         })
     }
 
-    /// Ask a host that was left alone once more, for something else than it refused.
-    pub fn reopen(&self, url: &Url) {
-        self.with(url, |_, host| {
-            host.closed = None;
-            host.refusals = 0;
-        });
+    /// Whether the host refused this address, and has answered none since.
+    pub fn refuses(&self, url: &Url) -> bool {
+        self.with(url, |_, host| host.in_a_row.contains(url))
+    }
+
+    /// Ask the hosts that were left alone once more, for something else than they refused. What
+    /// they last asked to wait still holds.
+    pub fn reopen(&self) {
+        let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
+        for host in hosts.values_mut() {
+            *host = Host {
+                next: host.next,
+                gap: host.gap,
+                ..Host::default()
+            };
+        }
     }
 
     /// Wait until the host may be asked again. An error when it is left alone.
@@ -175,49 +194,63 @@ impl Pace {
     }
 
     /// Take note of the answer to a request sent at `sent`. `true`: the host asks to come back
-    /// later, which the next [`Pace::turn`] does. An error when the answer is a bot check.
+    /// later, which the next [`Pace::turn`] does. An error when the answer is a bot check, or when
+    /// this address is not worth another wait.
     pub fn refused(&self, url: &Url, sent: Instant, seen: &Seen) -> Result<bool> {
-        let refused = seen.check.is_some() || seen.too_many();
         self.with(url, |name, host| {
             let now = Instant::now();
-            if host.paused.is_some_and(|at| sent < at) {
-                return;
+            let new = host.refused.is_none_or(|at| at <= sent);
+            if seen.check.is_none() && !seen.too_many() {
+                if new {
+                    host.in_a_row.clear();
+                    host.waits = 0;
+                    if !host.gap.is_zero() {
+                        host.gap = (host.gap * 4 / 5).max(self.gap.0);
+                    }
+                }
+                return Ok(false);
             }
-            if !refused {
-                host.refusals = 0;
-                return;
+            if new {
+                host.refused = Some(now);
+                host.in_a_row.insert(url.clone());
             }
-            host.refusals += 1;
-            let in_a_row = host.refusals >= TRIES;
+            let every = host.in_a_row.len() >= ADDRESSES;
             if let Some(vendor) = seen.check {
-                if in_a_row {
+                if every {
                     let why = format!("{name} keeps answering with a bot check ({vendor})");
                     host.closed = Some((now + REST, why));
                 }
-                return;
+                bail!("the site answered with a bot check ({vendor}), not with the page");
+            }
+            if !new {
+                return Ok(true);
             }
             let status = seen.status;
-            let backoff = self.first_wait * 3u32.pow(host.refusals.min(TRIES) - 1);
+            let backoff = self.first_wait * 3u32.pow(host.waits.min(TRIES));
             let wait = seen.retry_after.unwrap_or(backoff.min(MAX_WAIT));
-            host.gap = (host.gap * 2).clamp(GAP.0, GAP.1);
-            if wait > MAX_WAIT {
-                let why = format!("{name} answers HTTP {status} and asks to wait {wait:?}");
-                host.closed = Some((now + wait.min(MAX_REST), why));
-            } else if in_a_row || host.waited + wait > MAX_WAITED {
-                let why = format!("{name} keeps answering HTTP {status} (too many requests)");
-                host.closed = Some((now + REST, why));
-            } else {
+            host.gap = (host.gap * 2).clamp(self.gap.0, self.gap.1);
+            let worth = host.waits + 1 < TRIES && host.waited + wait <= MAX_WAITED;
+            if wait <= MAX_WAIT && worth && !every {
                 let wait = wait.max(host.gap);
                 println!("  {name} answers HTTP {status}; waiting {wait:.0?}");
-                host.paused = Some(now);
+                host.waits += 1;
                 host.waited += wait;
                 host.next = Some(now + wait);
+                return Ok(true);
             }
-        });
-        if let Some(vendor) = seen.check {
-            bail!("the site answered with a bot check ({vendor}), not with the page");
-        }
-        Ok(refused)
+            let why = if wait > MAX_WAIT {
+                format!("{name} answers HTTP {status} and asks to wait {wait:?}")
+            } else {
+                format!("{name} keeps answering HTTP {status} (too many requests)")
+            };
+            if every {
+                if wait <= MAX_WAIT {
+                    host.next = Some(now + wait);
+                }
+                host.closed = Some((now + wait.clamp(REST, MAX_REST), why.clone()));
+            }
+            bail!(why)
+        })
     }
 
     /// `request` at the pace of its host: the first answer that is not "too many requests".
@@ -281,6 +314,10 @@ mod tests {
 
     const SHORT: Duration = Duration::from_millis(20);
 
+    fn pace() -> Pace {
+        Pace::new(SHORT, (SHORT / 10, SHORT / 5))
+    }
+
     fn url(host: &str) -> Url {
         Url::parse(&format!("https://{host}/page")).unwrap()
     }
@@ -312,80 +349,159 @@ mod tests {
 
     #[test]
     fn one_refusal_pauses_every_worker_and_counts_once() {
-        let pace = Pace::new(SHORT);
+        let pace = pace();
         let site = url("a.test");
         // Four requests are on their way when the first is refused.
         let sent: Vec<_> = (0..4).map(|_| pace.turn(&site).unwrap()).collect();
         for at in &sent {
             assert!(pace.refused(&site, *at, &answer(429, &[])).unwrap());
         }
-        assert_eq!(pace.with(&site, |_, h| h.refusals), 1);
+        assert_eq!(pace.with(&site, |_, h| (h.waits, h.in_a_row.len())), (1, 1));
         let before = Instant::now();
         pace.turn(&url("b.test")).unwrap();
         assert!(before.elapsed() < SHORT, "another host does not wait");
         let at = pace.turn(&site).unwrap();
         assert!(at - before >= SHORT, "the refused host does");
         assert!(!pace.refused(&site, at, &answer(200, &[])).unwrap());
-        assert_eq!(pace.with(&site, |_, h| h.refusals), 0);
-        // From then on its requests go out one after the other.
+        assert_eq!(pace.with(&site, |_, h| (h.waits, h.in_a_row.len())), (0, 0));
+        // From then on its requests go out one after the other, faster as long as it answers.
         let first = pace.turn(&site).unwrap();
-        assert!(pace.turn(&site).unwrap() - first >= GAP.0);
+        assert!(pace.turn(&site).unwrap() - first >= pace.gap.0);
+        pace.with(&site, |_, h| h.gap = pace.gap.1);
+        ask(&pace, &site, &answer(200, &[])).unwrap();
+        let gap = pace.with(&site, |_, h| h.gap);
+        assert!(pace.gap.0 < gap && gap < pace.gap.1, "{gap:?}");
+    }
+
+    /// Ask for one address until it is answered or given up; the reason for the latter.
+    fn ask(pace: &Pace, url: &Url, seen: &Seen) -> Result<()> {
+        for _ in 0..TRIES {
+            let sent = pace.turn(url)?;
+            if !pace.refused(url, sent, seen)? {
+                return Ok(());
+            }
+        }
+        pace.gave_up(url)
     }
 
     #[test]
-    fn a_host_that_keeps_refusing_is_left_alone() {
-        let pace = Pace::new(Duration::from_millis(1));
+    fn an_address_that_is_always_refused_is_given_up_without_the_rest() {
+        let pace = pace();
         let site = url("a.test");
-        for _ in 0..TRIES {
-            assert_eq!(pace.closed(&site), None);
-            let at = pace.turn(&site).unwrap();
-            assert!(pace.refused(&site, at, &answer(429, &[])).unwrap());
+        let at = |path: &str| site.join(path).unwrap();
+        for i in 0..ADDRESSES * 2 {
+            let error = ask(&pace, &at(&format!("/api/{}", i % 3)), &answer(429, &[]));
+            assert_eq!(
+                error.unwrap_err().to_string(),
+                "a.test keeps answering HTTP 429 (too many requests)"
+            );
+            assert!(pace.refuses(&at(&format!("/api/{}", i % 3))) && !pace.refuses(&at("/ok")));
+            // Three pauses, which every request would sit through, then none for what follows.
+            assert_eq!(pace.with(&site, |_, h| h.waits), TRIES - 1);
+            if i % 3 == 2 {
+                ask(&pace, &at("/ok"), &answer(200, &[])).unwrap();
+            }
+        }
+        assert_eq!(pace.closed(&site), None);
+    }
+
+    #[test]
+    fn a_host_that_refuses_one_address_after_the_other_is_left_alone() {
+        let pace = pace();
+        let (site, other) = (url("a.test"), url("www.a.test"));
+        for host in [&site, &other] {
+            for i in 0..ADDRESSES {
+                assert_eq!(pace.closed(host), None, "{i}");
+                let page = host.join(&format!("/{i}")).unwrap();
+                ask(&pace, &page, &answer(429, &[])).unwrap_err();
+            }
         }
         let why = pace.turn(&site).unwrap_err().to_string();
         assert_eq!(why, "a.test keeps answering HTTP 429 (too many requests)");
         assert_eq!(pace.closed(&site), Some(why));
         assert_eq!(pace.closed(&url("b.test")), None);
-        pace.reopen(&site);
+        pace.reopen();
+        ask(&pace, &site, &answer(200, &[])).unwrap();
+        ask(&pace, &other, &answer(200, &[])).unwrap();
+    }
+
+    #[test]
+    fn a_host_is_asked_once_more_after_the_wait_it_named_last() {
+        let pace = pace();
+        let site = url("a.test");
+        pace.with(&site, |_, h| h.waits = TRIES);
+        let last = answer(429, &[("retry-after", "1")]);
+        for i in 0..ADDRESSES {
+            let page = site.join(&format!("/{i}")).unwrap();
+            ask(&pace, &page, &last).unwrap_err();
+        }
+        assert!(pace.closed(&site).is_some());
+        pace.reopen();
+        let before = Instant::now();
         pace.turn(&site).unwrap();
+        assert!(before.elapsed() > Duration::from_millis(900));
     }
 
     #[test]
     fn a_long_wait_is_not_waited_for() {
-        let pace = Pace::new(SHORT);
+        let pace = pace();
         let site = url("a.test");
-        let at = pace.turn(&site).unwrap();
-        pace.refused(&site, at, &answer(503, &[("retry-after", "3600")]))
-            .unwrap();
+        let later = answer(503, &[("retry-after", "3600")]);
+        let before = Instant::now();
         assert_eq!(
-            pace.turn(&site).unwrap_err().to_string(),
+            ask(&pace, &site, &later).unwrap_err().to_string(),
             "a.test answers HTTP 503 and asks to wait 3600s"
         );
+        ask(&pace, &site.join("/b").unwrap(), &answer(200, &[])).unwrap();
+        assert!(before.elapsed() < Duration::from_secs(5));
         // An error status alone is an answer, not a request to come back.
-        let site = url("b.test");
-        let at = pace.turn(&site).unwrap();
-        assert!(!pace.refused(&site, at, &answer(503, &[])).unwrap());
+        ask(&pace, &site, &answer(503, &[])).unwrap();
         // Nor is there a clock that counts this far.
         let forever = u64::MAX.to_string();
-        let at = pace.turn(&site).unwrap();
-        let _ = pace.refused(&site, at, &answer(429, &[("retry-after", &forever)]));
-        assert!(pace.closed(&site).is_some());
+        for i in 0..ADDRESSES {
+            let page = site.join(&format!("/{i}")).unwrap();
+            ask(&pace, &page, &answer(429, &[("retry-after", &forever)])).unwrap_err();
+        }
+        assert!(pace.closed(&site).unwrap().contains("asks to wait"));
+    }
+
+    #[test]
+    fn all_waits_together_have_an_end() {
+        let pace = pace();
+        let site = url("a.test");
+        pace.with(&site, |_, h| h.waited = MAX_WAITED);
+        let sent = pace.turn(&site).unwrap();
+        let error = pace.refused(&site, sent, &answer(429, &[("retry-after", "1")]));
+        assert!(error.unwrap_err().to_string().contains("keeps answering"));
+        assert_eq!(pace.closed(&site), None);
+        ask(&pace, &site, &answer(200, &[])).unwrap();
     }
 
     #[test]
     fn a_bot_check_is_an_error_whatever_its_status() {
-        let pace = Pace::new(SHORT);
+        let pace = pace();
         let site = url("a.test");
-        for (status, header, vendor) in [
+        let checks = [
             (403, ("cf-mitigated", "challenge"), "Cloudflare"),
             (202, ("x-amzn-waf-action", "challenge"), "AWS WAF"),
             (405, ("x-amzn-waf-action", "captcha"), "AWS WAF"),
             (429, ("x-vercel-mitigated", "challenge"), "Vercel"),
-        ] {
-            assert_eq!(pace.closed(&site), None);
-            let at = pace.turn(&site).unwrap();
-            let error = pace.refused(&site, at, &answer(status, &[header]));
+        ];
+        // Requests that were on their way together count once.
+        let sent = pace.turn(&site).unwrap();
+        for i in 0..ADDRESSES {
+            let page = site.join(&format!("/at-once/{i}")).unwrap();
+            let check = answer(403, &[("cf-mitigated", "challenge")]);
+            pace.refused(&page, sent, &check).unwrap_err();
+        }
+        for i in 1..ADDRESSES {
+            assert_eq!(pace.closed(&site), None, "{i}");
+            let (status, header, vendor) = checks[i % checks.len()];
+            let page = site.join(&format!("/{i}")).unwrap();
             assert_eq!(
-                error.unwrap_err().to_string(),
+                ask(&pace, &page, &answer(status, &[header]))
+                    .unwrap_err()
+                    .to_string(),
                 format!("the site answered with a bot check ({vendor}), not with the page")
             );
         }
