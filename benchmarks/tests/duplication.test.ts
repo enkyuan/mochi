@@ -13,6 +13,7 @@ import {
     matchingTexts,
     newItems,
     percent,
+    repaintedAround,
     sum,
     type Share,
 } from "../src/duplication/look";
@@ -92,22 +93,45 @@ describe("controls", () => {
         found: true,
         appeared: [],
         gone: [],
-        state: false,
+        states: {},
+        changed: [],
+        repainted: false,
         left: null,
         ...change,
     });
+    const becomes = (expanded: string) => effect({ states: { expanded }, changed: ["expanded"] });
     test("an action does the same when it shows the same texts or leads to the same page", () => {
-        const opened = effect({ appeared: ["a", "b", "c", "d", "e"], state: true });
-        expect(sameEffect(opened, opened)).toBe(true);
-        expect(sameEffect(opened, effect({ appeared: ["a", "b", "c", "d"] }))).toBe(true);
-        expect(sameEffect(opened, effect({ state: true }))).toBe(false);
+        const opened = effect({ appeared: ["a", "b", "c", "d", "e"] });
+        // Where there are words, how the page looks after it decides nothing.
+        const same = (original: Effect, rebuilt: Effect) => sameEffect(original, rebuilt, { same: 0, of: 100 });
+        expect(same(opened, opened)).toBe(true);
+        expect(same(opened, effect({ appeared: ["a", "b", "c", "d"] }))).toBe(true);
+        expect(same(opened, effect())).toBe(false);
         // Showing much more than the original is not the same either.
-        expect(sameEffect(effect({ appeared: ["a"] }), opened)).toBe(false);
-        expect(sameEffect(effect({ left: "/a" }), effect({ left: "/a" }))).toBe(true);
-        expect(sameEffect(effect({ left: "/a" }), effect({ left: "/b" }))).toBe(false);
-        expect(sameEffect(opened, effect({ left: "/a" }))).toBe(false);
-        expect(sameEffect(effect({ state: true }), effect({ found: false }))).toBe(false);
-        expect(sameEffect(effect({ state: true }), effect())).toBe(false);
+        expect(same(effect({ appeared: ["a"] }), opened)).toBe(false);
+        expect(same(becomes("true"), effect({ ...becomes("true"), appeared: ["a"] }))).toBe(false);
+        expect(same(effect({ left: "/a" }), effect({ left: "/a" }))).toBe(true);
+        expect(same(effect({ left: "/a" }), effect({ left: "/b" }))).toBe(false);
+        expect(same(opened, effect({ left: "/a" }))).toBe(false);
+        expect(same(opened, effect({ ...opened, found: false }))).toBe(false);
+    });
+    test("a state has to become the same, and an action without words has to look the same", () => {
+        const alike = { same: 90, of: 100 };
+        expect(sameEffect(becomes("true"), becomes("true"), alike)).toBe(true);
+        expect(sameEffect(becomes("true"), becomes("false"), alike)).toBe(false);
+        expect(sameEffect(becomes("true"), effect({ states: { expanded: "false" } }), alike)).toBe(false);
+        // The copy says so already, so nothing has to change.
+        expect(sameEffect(becomes("true"), effect({ states: { expanded: "true" } }), alike)).toBe(true);
+        // A tab that is selected while another one stays highlighted.
+        expect(sameEffect(becomes("true"), becomes("true"), { same: 4, of: 3303 })).toBe(false);
+        expect(sameEffect(becomes("true"), becomes("true"), { same: 0, of: 0 })).toBe(true);
+        // The look of a page that moves by itself says nothing.
+        expect(sameEffect(becomes("true"), becomes("true"), null)).toBe(true);
+    });
+    test("only what changes around a control is a repaint", () => {
+        const box = { x: 1, y: 0, width: 2, height: 1 };
+        expect(repaintedAround(picture("wwwww"), picture("wrrwr"), box)).toBe(0.2);
+        expect(repaintedAround(picture("wwwww"), picture("wrrww"), box)).toBe(0);
     });
 });
 
@@ -411,10 +435,12 @@ describe("in a browser", async () => {
         if (process.env.MOCHI_REQUIRE_BROWSER !== "1") console.warn(`duplication browser tests skipped: ${reason}`);
     }
     afterAll(() => browser?.close());
-    const t = browser || process.env.MOCHI_REQUIRE_BROWSER === "1" ? test : test.skip;
+    const wanted = browser || process.env.MOCHI_REQUIRE_BROWSER === "1";
+    /** The pages mostly wait, so these run at the same time. */
+    const t = (name: string, run: () => Promise<void>) =>
+        (wanted ? test.concurrent : test.skip)(name, () => (browser ? run() : Promise.reject(new Error(reason))), 120_000);
 
     t("what waits beside the page or in a closed box is not shown", async () => {
-        if (!browser) throw new Error(reason);
         const waiting = `<!doctype html><p>$<!-- -->29<!-- -->/month</p>
 <details>Loose words<summary>Small print</summary><p>Every word</p></details>
 <nav style="position: fixed; left: 100%; width: 300px">Slides in</nav>
@@ -426,10 +452,9 @@ describe("in a browser", async () => {
         const shown = (await page.texts(true)).map(({ text }) => text);
         await page.close();
         expect(shown).toEqual(["$29/month", "Small print", "Far down"]);
-    }, 30_000);
+    });
 
     t("a link is known by its name and by where it leads", async () => {
-        if (!browser) throw new Error(reason);
         const page = await OpenPage.open(
             browser,
             {
@@ -458,20 +483,18 @@ describe("in a browser", async () => {
             ["Shop", "/"],
             ["Cart", "/cart"],
         ]);
-    }, 30_000);
+    });
 
     t("a page that redirects is opened under the address that answered", async () => {
-        if (!browser) throw new Error(reason);
         const asked = { route: "/en", address: new URL("https://www.shop.test/en"), asked: new URL("https://shop.test/") };
         const stored = { ...site("http://stored.test", "<!doctype html><p>Hello</p>"), pages: [asked] };
         const page = await OpenPage.open(browser, stored, "/en", viewport);
         const shown = [page.address(), (await page.texts()).map(({ text }) => text)];
         await page.close();
         expect(shown).toEqual(["/en", ["Hello"]]);
-    }, 30_000);
+    });
 
     t("a perfect copy matches from top to bottom, and a moved box is seen", async () => {
-        if (!browser) throw new Error(reason);
         const kept: string[] = [];
         // When it was captured the page had other words above, and the same last ones.
         const shuffled = { ...original, captured: () => [{ text: "The end", x: 0, y: 1416 }] };
@@ -490,10 +513,9 @@ describe("in a browser", async () => {
         expect(percent(top.itself)).toBe(100);
         expect(percent(top.pixels)!).toBeLessThan(80);
         expect([percent(top.textShown), percent(top.textInPlace)]).toEqual([100, 0]);
-    }, 30_000);
+    });
 
     t("both pages stand at the same height, down to the bottom of the longer one", async () => {
-        if (!browser) throw new Error(reason);
         // 900 px high in a viewport of 700.
         const words = `<!doctype html><style>* { margin: 0; font: 16px/24px sans-serif }</style>
 <p style="padding: 820px 0 56px">The end</p>`;
@@ -523,10 +545,23 @@ describe("in a browser", async () => {
             [[0, null], [600, 42.8], [1200, 0]],
         ]);
         expect(looks[2].heights).toEqual({ original: 1900, rebuilt: 900 });
-    }, 30_000);
+    });
+
+    t("a switch says whether it is on, as a checkbox and as a button", async () => {
+        const switches = `<!doctype html><input type="checkbox" role="switch" aria-checked="false" aria-label="One">
+<button role="switch" aria-checked="false" aria-label="Two" onclick="this.ariaChecked = true"></button>`;
+        const page = await OpenPage.open(browser, site("http://switches.test", switches), "/", viewport);
+        const checked: string[] = [];
+        for (const control of await page.controls()) {
+            const element = await page.control(control);
+            await element.click();
+            checked.push((await page.states(element)).checked);
+        }
+        await page.close();
+        expect(checked).toEqual(["true", "true"]);
+    });
 
     t("controls are operated, and one that opens nothing is seen", async () => {
-        if (!browser) throw new Error(reason);
         const [same, broken] = await Promise.all(
             [copy, worse].map((other) => compareControls(browser, original, other, "/", viewport, 9, () => {})),
         );
@@ -544,10 +579,37 @@ describe("in a browser", async () => {
         ]);
         expect(same.results.map((result) => result.same)).toEqual([true, true, true]);
         expect(broken.results.map((result) => result.same)).toEqual([false, true, true]);
-    }, 60_000);
+    });
+
+    t("a control without words counts by what it repaints, and leaves nothing for the next one", async () => {
+        const page = (up: string) => `<!doctype html><title>Shop</title><style>
+  body { margin: 0; height: 2000px; } .dark { background: #222; } header { height: 100px; background: teal; }
+  #search { position: fixed; inset: 0; background: navy; } .up { position: absolute; top: 1900px; }</style>
+<header><button onclick="document.body.className = 'dark'">Dark</button>
+<button onclick="search.hidden = false">Search</button></header>
+<div id="search" hidden></div><button class="up" onclick="${up}">Up</button>`;
+        const { tried, results } = await compareControls(
+            ...[browser, site("http://shop.test", page("window.scrollTo(0, 0)")), site("http://other.test", page(""))],
+            ...(["/", viewport, 9, () => {}] as const),
+        );
+        expect(tried).toBe(3);
+        expect(results.map(({ control, action, original, same }) => [control, action, original.repainted, same])).toEqual([
+            ["Dark", "click", true, true],
+            ["Search", "click", true, true],
+            ["Up", "click", true, false],
+        ]);
+    });
+
+    t("a miss is still one when the original remembers the first try", async () => {
+        const page = (close: string) => `<!doctype html><div id="bar">We use cookies <button onclick="${close}">OK</button>
+</div><script>if (localStorage.closed) bar.remove()</script>`;
+        const original = site("http://shop.test", page("localStorage.closed = 1; bar.remove()"));
+        const dead = site("http://other.test", page(""));
+        const { results } = await compareControls(browser, original, dead, "/", viewport, 9, () => {});
+        expect(results.map(({ original, same }) => [original.gone, same])).toEqual([[["We use cookies", "OK"], false]]);
+    });
 
     t("a control that leads to another site or opens a tab is stopped there, and compared", async () => {
-        if (!browser) throw new Error(reason);
         const page = (login: string, pay: string) => `<!doctype html><title>Shop</title>
 <a role="button" href="${login}">Log in</a> <button onclick="window.open('${pay}')">Pay</button>
 <a role="button" href="https://docs.test/a?b=1" target="_blank" rel="noopener">Docs</a>`;
@@ -567,5 +629,5 @@ describe("in a browser", async () => {
             ["https://app.test/ in a new tab", false],
             ["https://docs.test/a?b=1 in a new tab", true],
         ]);
-    }, 60_000);
+    });
 });

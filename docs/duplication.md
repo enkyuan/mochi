@@ -36,7 +36,7 @@ The browser is the one that `playwright-core` installs, or the one that `MOCHI_C
 | Pages | 100% | Of the captured pages, those that the project has a route for; the report says why one was left out |
 | Look: pixels | 90% | Of the pixels painted on either side, those within 24 of 255 in every channel |
 | Look: text | 95% | Of the characters the original shows, those within 4 px of their place |
-| Behaviour: controls | 90% | Of the hovers and clicks that change the original, those that show, hide or lead to the same |
+| Behaviour: controls | 90% | Of the hovers and clicks that change the original, those that do the same on the copy |
 | Behaviour: links | 90% | Of the links the original shows, those that the copy shows under the same name and that lead to the same place |
 | Legible: components | 90% | Of the HTML elements, those written in a named component instead of a page |
 | Legible: classes | 90% | Of the classes, those that are Tailwind utilities with a named value |
@@ -52,6 +52,14 @@ original's most common colour, earns nothing.
 
 A text counts as shown when a visitor gets to it by scrolling down. What is transparent, cut off,
 in a closed `<details>` or waiting beside the page is not shown.
+
+Every control is hovered and then clicked, on pages that are opened for it alone. An action changes
+a page when words appear or go, when the control reports another state (expanded, selected, pressed
+or checked), when it leads to another address, or when at least 1% of the viewport outside the
+control's own box looks different. The copy does the same when 80% of those words are the same and
+every state has the same value as on the original. Where no words change, 80% of the pixels that
+the action changed on either side have to look the same after it. What is not the same is tried
+once more; the first try stands when the original does nothing in the second.
 
 While two pages are compared, no other host is asked for anything. A control that leads to another
 site or opens a tab is stopped there, and what counts is where it would have led.
@@ -76,8 +84,8 @@ headlines, gave the capture's files another page than that visit. A place where 
 the characters match is not judged. A place without text goes by those of the whole page. The
 report counts how many places were not judged for either reason.
 
-**Alike after it** is the look after a hover or a click, of the pixels that it changed. It is
-there to find what went wrong and decides nothing.
+**Alike after it** is the look after a hover or a click, of the pixels that it changed. Where words
+change too it is there to find what went wrong and decides nothing.
 
 `--known-gaps` names a JSON file with the misses that are already known:
 
@@ -92,7 +100,10 @@ change makes it better, record the new value.
 
 - Effects while scrolling, the keyboard, forms, and a second click on the same control. Only
   controls that are visible at first are tried, not those inside a menu that has to open.
-- A hover that changes a colour but no text.
+- A hover or a click without words, state or address that changes less than 1% of the viewport, or
+  only the control itself, such as its colour. On a page that never comes to rest, such as one with
+  a video, no change of the look alone.
+- What starts later than half a second after a hover or a click.
 - What a link leads to, and links inside a menu that has to open.
 - WebGL scenes after their first three seconds. A software renderer needs the whole processor for
   them, on both sides.

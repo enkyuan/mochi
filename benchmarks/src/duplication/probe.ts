@@ -23,12 +23,15 @@ export interface ShownLink {
     href: string;
 }
 
+/** What a control says about itself: whether it is expanded, selected, pressed or checked. */
+export type States = Record<string, string>;
+
 export interface Probe {
     texts(everywhere: boolean): ShownText[];
     links(): ShownLink[];
     controls(): Control[];
     find(key: string, nth: number): Element | null;
-    state(element: Element): string;
+    states(element: Element): States;
 }
 
 declare global {
@@ -39,7 +42,7 @@ export function installProbe() {
     const CONTROLS =
         "button, summary, [role=button], [role=tab], [role=switch], [role=radio], [role=menuitem]," +
         "[aria-expanded], [aria-haspopup], input[type=radio], input[type=checkbox]";
-    const STATES = ["aria-expanded", "aria-selected", "aria-pressed", "aria-checked"];
+    const STATES = ["expanded", "selected", "pressed", "checked"];
     const UNSEEN = new Set(["script", "style", "noscript", "template", "head", "title"]);
     const squeeze = (text: string) => text.replace(/\s+/g, " ").trim();
 
@@ -162,9 +165,12 @@ export function installProbe() {
             });
         },
         find: (key, nth) => visible(CONTROLS).filter((element) => keyOf(element) === key)[nth] ?? null,
-        state: (element) =>
-            STATES.map((name) => element.getAttribute(name))
-                .concat(String((element as HTMLInputElement).checked))
-                .join("|"),
+        states(element) {
+            const states: States = {};
+            for (const name of STATES) states[name] = element.getAttribute(`aria-${name}`) ?? "false";
+            // A switch can be a checkbox on one site and a button on the other. A checkbox knows best.
+            if (element instanceof HTMLInputElement) states.checked = String(element.checked);
+            return states;
+        },
     };
 }

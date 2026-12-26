@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PNG } from "pngjs";
 import { scrollTo } from "../parity/driver";
-import { installProbe, type Control, type ShownLink, type ShownText } from "./probe";
+import { installProbe, type Control, type ShownLink, type ShownText, type States } from "./probe";
 
 export interface Viewport {
     width: number;
@@ -66,22 +66,24 @@ function stopDrawing(after: number) {
 
 export class OpenPage {
     readonly errors: string[] = [];
+    /** Whether the page had come to rest when its last picture was taken. */
+    still = true;
     /** Files on their way. A picture that arrives late moves what is below it. */
     private readonly loading = new Set<unknown>();
     /** Where an action would have led that was stopped: to another site, or to a new tab. */
     private stopped: string | null = null;
     private constructor(
         readonly site: Site,
-        readonly route: string,
         private readonly context: any,
         readonly page: any,
     ) {}
 
+    /** Open a page as someone who was never there: nothing is remembered from an earlier visit. */
     static async open(browser: any, site: Site, route: string, viewport: Viewport) {
         const look = { viewport, deviceScaleFactor: 1, colorScheme: "light" };
         const context = await browser.newContext({ ...look, serviceWorkers: "block" });
         const page = await context.newPage();
-        const opened = new OpenPage(site, route, context, page);
+        const opened = new OpenPage(site, context, page);
         page.on("pageerror", (error: Error) => opened.errors.push(error.message.slice(0, 200)));
         page.on("request", (request: unknown) => opened.loading.add(request));
         for (const end of ["requestfinished", "requestfailed"])
@@ -95,20 +97,16 @@ export class OpenPage {
         await context.routeWebSocket("**/*", () => {});
         await page.addInitScript(stopDrawing, DRAWING_MS);
         await page.addInitScript(installProbe);
-        await opened.load();
+        const known = site.pages?.find((page) => page.route === route);
+        const address = site.origin + (known ? pathOf(known.address) : route);
+        await page
+            .goto(address, { waitUntil: "load", timeout: LOAD_MS })
+            .catch((error: Error) => opened.errors.push(error.message.split("\n")[0]));
+        // Asking a page that goes on to another one fails.
+        await page.evaluate(() => document.fonts.ready).catch(() => {});
+        await opened.atRest(1000);
+        opened.stopped = null;
         return opened;
-    }
-
-    /** Load the page (again) and let it come to rest. */
-    async load() {
-        const known = this.site.pages?.find(({ route }) => route === this.route);
-        const path = known ? pathOf(known.address) : this.route;
-        await this.page
-            .goto(this.site.origin + path, { waitUntil: "load", timeout: LOAD_MS })
-            .catch((error: Error) => this.errors.push(error.message.split("\n")[0]));
-        await this.page.evaluate(() => document.fonts.ready);
-        await this.atRest(1000);
-        this.stopped = null;
     }
 
     /** The server of the site answers, or what was recorded. No other host is asked for anything. */
@@ -136,10 +134,11 @@ export class OpenPage {
     async atRest(least: number, patience = 2000): Promise<PNG> {
         await this.page.waitForTimeout(least);
         let picture: Buffer = await this.page.screenshot();
-        for (const end = Date.now() + patience; Date.now() < end; ) {
+        this.still = false;
+        for (const end = Date.now() + patience; !this.still && Date.now() < end; ) {
             await this.page.waitForTimeout(150);
             const next: Buffer = await this.page.screenshot();
-            if (next.equals(picture) && !this.loading.size) break;
+            this.still = next.equals(picture) && !this.loading.size;
             picture = next;
         }
         return PNG.sync.read(picture);
@@ -162,9 +161,9 @@ export class OpenPage {
         );
         return handle.asElement();
     }
-    /** What a control says about itself; empty once it is no longer there. */
-    state(element: any): Promise<string> {
-        return element.evaluate((e: Element) => duplicationProbe.state(e)).catch(() => "");
+    /** Nothing once the control is no longer there. */
+    states(element: any): Promise<States> {
+        return element.evaluate((e: Element) => duplicationProbe.states(e)).catch(() => ({}));
     }
 
     /** Where an address leads: on the site itself without the host, which the two do not share. */
@@ -210,6 +209,15 @@ export class OpenPage {
         const picture = await this.atRest(500);
         // Wheels and smooth scrollers stop up to a pixel off, which moves the edge of every letter.
         return (await this.scrolled()) === y ? picture : this.movedTo(y);
+    }
+    /** Scroll until an element is in the middle: no header covers it there, and both sites show it alike. */
+    async scrolledToward(element: any): Promise<PNG> {
+        const y: number = await element.evaluate((e: Element) => {
+            const { top, height } = e.getBoundingClientRect();
+            const last = document.documentElement.scrollHeight - innerHeight;
+            return Math.round(Math.max(0, Math.min(last, scrollY + top - (innerHeight - height) / 2)));
+        });
+        return this.scrolledTo(y);
     }
     /** Scroll at once and leave the pointer where it is. */
     async movedTo(y: number): Promise<PNG> {

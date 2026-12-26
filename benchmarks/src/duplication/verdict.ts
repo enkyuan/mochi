@@ -159,13 +159,14 @@ const table = (head: string[], rows: (string | number)[][]) =>
         .join("\n");
 const shown = (value: number | null, unit = "%") => (value === null ? "nothing to measure" : `${value}${unit}`);
 
-function changeOf({ found, left, appeared, gone, state }: ControlResult["original"]) {
+function changeOf({ found, left, appeared, gone, changed, states, repainted }: ControlResult["original"]) {
     if (!found) return "no such control";
     if (left !== null) return `goes to ${left}`;
     const parts = [
         appeared.length && `shows ${appeared.length}`,
         gone.length && `hides ${gone.length}`,
-        state && "changes state",
+        ...changed.map((name) => `${name}: ${states[name]}`),
+        repainted && "repaints the page",
     ].filter(Boolean);
     return parts.join(", ") || "nothing";
 }

@@ -59,6 +59,23 @@ export function matchingPixels(original: Picture, rebuilt: Picture): Share {
     return share;
 }
 
+/** How much of the viewport an action changed, leaving out the box of the control itself. */
+export function repaintedAround(before: Picture, after: Picture, box: Box): number {
+    let changed = 0;
+    for (let i = 0; i < before.data.length; i += 4) {
+        if (!differs(before.data, i, after.data, i)) continue;
+        const [x, y] = [(i / 4) % before.width, Math.floor(i / 4 / before.width)];
+        if (x < box.x || x >= box.x + box.width || y < box.y || y >= box.y + box.height) changed++;
+    }
+    return changed / (before.data.length / 4);
+}
+interface Box {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
 /** Of the pixels an action changed on the original or on the rebuilt page, those alike after it. */
 export function matchingChange(
     [a, b]: readonly [Picture, Picture],
