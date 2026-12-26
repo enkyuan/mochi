@@ -1615,6 +1615,19 @@ fn text_keeps_the_spaces_and_line_breaks_its_white_space_keeps() {
         assert!(jsx.contains(want), "{why}: {jsx}");
     }
 
+    // Some elements never show the blank text between their children.
+    let jsx = page_with_styles(
+        "<body><table id=\"t\"><tbody><tr><td>1</td>\n<td> 2</td></tr></tbody></table>\
+         <p id=\"f\"><b>a</b> <b>b</b></p></body>",
+        &[
+            ("t", "white-space-collapse", "preserve"),
+            ("f", "white-space-collapse", "preserve"),
+            ("f", "display", "flex"),
+        ],
+    );
+    assert!(jsx.contains("<td>{' 2'}</td>"), "{jsx}");
+    assert_eq!(jsx.matches("{'").count(), 1, "{jsx}");
+
     // Where whitespace collapses, a span of one space still separates words, and only words.
     let jsx = page_with_styles(
         "<body><p>a<span> </span>b</p><div><span> </span></div></body>",

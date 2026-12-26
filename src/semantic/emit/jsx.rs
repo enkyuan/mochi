@@ -1363,7 +1363,9 @@ impl<'a> Jsx<'a> {
     /// one that collapses them is a space between two inline neighbours (also in their accessible
     /// name) and nothing between blocks.
     fn blank_shows(&self, id: NodeId, text: &str) -> bool {
+        let shown_by = |p| !self.shows_no_blanks(p);
         !text.is_empty()
+            && self.doc.node(id).parent.is_none_or(shown_by)
             && match self.doc.whitespace(id) {
                 Whitespace::Keep => true,
                 Whitespace::KeepBreaks if text.contains('\n') => true,
@@ -1462,6 +1464,24 @@ impl<'a> Jsx<'a> {
         out
     }
 
+    /// Whitespace between table structure, in a flex or grid container, among options or in an svg
+    /// is not rendered, whatever `white-space` says.
+    fn shows_no_blanks(&self, id: NodeId) -> bool {
+        let n = self.doc.node(id);
+        let structure = |d: &str| {
+            d.contains("flex")
+                || d.contains("grid")
+                || (d.starts_with("table") && !matches!(d, "table-cell" | "table-caption"))
+        };
+        n.tag == "svg"
+            || self.in_svg(id)
+            || matches!(
+                n.tag.as_str(),
+                "table" | "tbody" | "thead" | "tfoot" | "tr" | "colgroup" | "select" | "optgroup"
+            )
+            || n.style("display").is_some_and(structure)
+    }
+
     /// Is the sibling before (or after) `id` rendered inline (text, or an element that is not a
     /// block)? Uses the captured `display` when there is one, the tag otherwise.
     fn inline_neighbour(&self, id: NodeId, after: bool) -> bool {
@@ -1471,41 +1491,9 @@ impl<'a> Jsx<'a> {
                 return false;
             };
             let p = self.doc.node(parent);
-            // Whitespace between table structure, in a flex or grid container or in an svg is
-            // not rendered.
-            let table_structure = |d: &str| {
-                matches!(
-                    d,
-                    "table"
-                        | "table-row"
-                        | "table-row-group"
-                        | "table-header-group"
-                        | "table-footer-group"
-                        | "table-column"
-                        | "table-column-group"
-                )
-            };
-            if p.tag == "svg"
-                || self
-                    .doc
-                    .ancestors(at_node)
-                    .any(|a| self.doc.node(a).tag == "svg")
-                || matches!(
-                    p.tag.as_str(),
-                    "table"
-                        | "tbody"
-                        | "thead"
-                        | "tfoot"
-                        | "tr"
-                        | "colgroup"
-                        | "select"
-                        | "optgroup"
-                        | "ul"
-                        | "ol"
-                )
-                || p.style("display").is_some_and(|d| {
-                    d.contains("flex") || d.contains("grid") || table_structure(d) || d == "none"
-                })
+            if matches!(p.tag.as_str(), "ul" | "ol")
+                || p.style("display") == Some("none")
+                || self.shows_no_blanks(parent)
             {
                 return false;
             }
