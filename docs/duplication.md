@@ -10,9 +10,10 @@ bun benchmarks/src/duplication/cli.ts --site https://example.com/ \
   --mochi target/release/mochi --out .mochi/duplication/example
 ```
 
-It clones the site, rebuilds it once with the captured CSS and once with Tailwind classes,
-installs and type-checks both projects, builds the second, serves it beside the capture, and
-opens both in a browser. A step that fails ends the run; its output is under `logs/`. The result
+It clones the site, which also [opens its menus, tabs and dialogs](operate.md) to see what they
+hold, rebuilds it once with the captured CSS and once with Tailwind classes, installs and
+type-checks both projects, builds the second, serves it beside the capture, and opens both in a
+browser. A step that fails ends the run; its output is under `logs/`. The result
 is `report.md`, `report.json` and `pictures/` in the new folder that `--out` names. Exit code 0
 means that every target is met, 1 that one is not, 2 that the options make no sense.
 
