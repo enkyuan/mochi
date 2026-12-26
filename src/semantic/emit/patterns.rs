@@ -900,6 +900,10 @@ fn disclosure(
                 ),
             );
         }
+        // Base UI makes an accordion panel a region and gives this one no role.
+        if let Some(role) = doc.node(node).attr("role").filter(|_| !accordion) {
+            v.push(format!("role={}", super::jsx::attr_value(role)));
+        }
         if found {
             v.push("hiddenUntilFound".into());
         } else if keep {

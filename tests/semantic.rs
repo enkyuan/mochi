@@ -2797,6 +2797,15 @@ fn a_control_named_by_the_page_keeps_its_name() {
 }
 
 #[test]
+fn a_panel_keeps_a_role_that_base_ui_does_not_give() {
+    let html = r#"<div class="language"><button aria-expanded="false" aria-controls="l">English</button><ul id="l" role="list" aria-label="Languages" hidden><li>Deutsch</li></ul></div>"#;
+    let (e, _) = emit_html(html);
+    let src = component(&e, Primitive::Collapsible);
+    let panel = "render={<ul />}\n        aria-label=\"Languages\"\n        role=\"list\"\n";
+    assert!(src.contains(panel), "{src}");
+}
+
+#[test]
 fn a_panel_kept_for_the_search_of_the_browser_stays_that_way() {
     let html = r#"<div class="faq"><div><button aria-expanded="false" aria-controls="a">One</button><div id="a" hidden="until-found">x</div></div><div><button aria-expanded="true" aria-controls="b">Two</button><div id="b">y</div></div></div>"#;
     let (_, src) = with_states(html, &[("a", "block"), ("b", "block")]);
