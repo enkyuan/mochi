@@ -183,9 +183,7 @@ pub fn check(
     let sets: BTreeSet<&[usize]> = (looks_of.values().flatten())
         .map(|(_, on)| on.as_slice())
         .collect();
-    let rebuilt: HashMap<&[usize], Overrides> = (sets.into_iter())
-        .map(|on| (on, expected.switches.rebuilt(on)))
-        .collect();
+    let rebuilt = expected.switches.rebuilt(sets);
     let looks: HashMap<usize, Vec<OnBoth<'_>>> = (looks_of.iter())
         .map(|(&n, looks)| {
             let on_both = looks.iter().map(|(look, on)| {

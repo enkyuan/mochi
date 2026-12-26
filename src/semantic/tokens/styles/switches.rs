@@ -27,6 +27,7 @@ use super::super::selector::{
 use super::super::value::{self, Color};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwitchKind {
@@ -141,8 +142,24 @@ pub struct Edit {
     pub off: Option<String>,
 }
 
-/// Attribute values that replace the captured ones (`None` = the attribute is absent).
-pub type Overrides = HashMap<usize, BTreeMap<String, Option<String>>>;
+/// Attribute values that replace the captured ones, by node (`None` = the attribute is absent).
+type Values = HashMap<usize, BTreeMap<String, Option<String>>>;
+
+/// What one state of a page changes in its markup. A list of many items is resolved in as many
+/// states, and in each of them all but one or two items are closed: what those hold is kept once.
+#[derive(Debug, Default)]
+pub struct Overrides {
+    /// With every member off.
+    off: Arc<Values>,
+    /// The nodes of the members that are on.
+    on: Values,
+}
+
+impl Overrides {
+    fn get(&self, node: usize) -> Option<&BTreeMap<String, Option<String>>> {
+        self.on.get(&node).or_else(|| self.off.get(&node))
+    }
+}
 
 /// A DOM with some attributes replaced.
 pub struct EditedDom<'a, D: Dom + ?Sized> {
@@ -155,7 +172,7 @@ impl<D: Dom + ?Sized> Dom for EditedDom<'_, D> {
         self.inner.tag(node)
     }
     fn attr(&self, node: usize, name: &str) -> Option<&str> {
-        match self.overrides.get(&node).and_then(|m| m.get(name)) {
+        match self.overrides.get(node).and_then(|m| m.get(name)) {
             Some(value) => value.as_deref(),
             None => self.inner.attr(node, name),
         }
@@ -173,7 +190,7 @@ impl<D: Dom + ?Sized> Dom for EditedDom<'_, D> {
         if name == "open"
             && self
                 .overrides
-                .get(&node)
+                .get(node)
                 .is_some_and(|m| m.contains_key(name))
         {
             return (matches!(self.tag(node), "details" | "dialog")
@@ -1656,7 +1673,11 @@ impl<'a> Finder<'a> {
         for (node, asks) in &fitting {
             all.extend(asks.tokens.iter().map(|t| edit(*node, t)));
         }
-        let with = write(self.snap, &[(&all, !s.on)], Some);
+        let page = |edits: &[Edit]| Overrides {
+            on: write(self.snap, &[(edits, !s.on)], Some),
+            ..Default::default()
+        };
+        let with = page(&all);
         let panel: Vec<usize> = (candidates.iter())
             .filter(|(_, place)| matches!(place, Place::Panel | Place::Inner))
             .map(|(n, _)| *n)
@@ -1668,7 +1689,7 @@ impl<'a> Finder<'a> {
                 .filter(|e| e.node != *node || !asks.tokens.iter().any(|t| t.slot == e.slot))
                 .cloned()
                 .collect();
-            let without = write(self.snap, &[(&without_it, !s.on)], Some);
+            let without = page(&without_it);
             let rule = relaxed(&self.cascade.rules[asks.rule].complex);
             let matches = |overrides: &Overrides, n: usize| {
                 complex_match(
@@ -1813,10 +1834,10 @@ fn write(
     snap: &Snapshot,
     lists: &[(&[Edit], bool)],
     place: impl Fn(usize) -> Option<usize>,
-) -> Overrides {
+) -> Values {
     let mut classes: HashMap<usize, Vec<String>> = HashMap::new();
     let mut styles: HashMap<usize, Vec<(String, String)>> = HashMap::new();
-    let mut out: Overrides = HashMap::new();
+    let mut out = Values::new();
     for (edits, on) in lists {
         for e in *edits {
             let Some(node) = place(e.node) else { continue };
@@ -2079,13 +2100,13 @@ impl SwitchPlan {
 
     /// The original's page with the switches of `on` on and the other `members` off. Everything
     /// else stays as the capture, which shows the switches of `shown` on, has it.
-    fn page(
+    fn values(
         &self,
         snap: &Snapshot,
         shown: &[bool],
         (members, on): (&[usize], &[usize]),
         place: impl Fn(usize) -> Option<usize>,
-    ) -> Overrides {
+    ) -> Values {
         let operated = |state: bool| {
             let which = move |s: &&usize| shown[**s] != state && on.contains(s) == state;
             let edits = move |&s: &usize| (self.edits[s].as_slice(), state);
@@ -2093,6 +2114,29 @@ impl SwitchPlan {
         };
         let lists: Vec<(&[Edit], bool)> = operated(false).chain(operated(true)).collect();
         write(snap, &lists, place)
+    }
+
+    /// The same, given the page with all `members` off.
+    fn page(
+        &self,
+        snap: &Snapshot,
+        shown: &[bool],
+        (members, on): (&[usize], &[usize]),
+        off: &Arc<Values>,
+        place: impl Fn(usize) -> Option<usize>,
+    ) -> Overrides {
+        let edits = on.iter().flat_map(|&s| &self.edits[s]);
+        let nodes: HashSet<usize> = edits.map(|e| e.node).collect();
+        let own = |n: usize| nodes.contains(&n).then(|| place(n)).flatten();
+        let mut values = self.values(snap, shown, (members, on), own);
+        for node in nodes.iter().filter_map(|&n| place(n)) {
+            // As captured: an empty entry keeps what `off` says away.
+            values.entry(node).or_default();
+        }
+        Overrides {
+            off: off.clone(),
+            on: values,
+        }
     }
 
     /// The pages the looks of the elements are resolved on.
@@ -2107,15 +2151,19 @@ impl SwitchPlan {
             members.entry(s.control).or_default().push(i);
         }
         let mut out = Pages::default();
+        let mut all_off: HashMap<Vec<usize>, Arc<Values>> = HashMap::new();
         for &node in self.gates.keys() {
             let controls = self.controls(node);
             let around: Vec<usize> = (controls.iter())
                 .flat_map(|c| members[c].iter().copied())
                 .collect();
+            let off = all_off
+                .entry(controls.clone())
+                .or_insert_with(|| self.values(snap, shown, (&around, &[]), &place).into());
             for (_, on) in self.looks(node) {
-                out.of
-                    .entry((controls.clone(), on))
-                    .or_insert_with_key(|(_, on)| self.page(snap, shown, (&around, on), &place));
+                (out.of.entry((controls.clone(), on))).or_insert_with_key(|(_, on)| {
+                    self.page(snap, shown, (&around, on), off, &place)
+                });
             }
         }
         out
@@ -2127,26 +2175,42 @@ impl SwitchPlan {
         let all: Vec<usize> = (0..self.switches.len()).collect();
         let around = self.gates.keys().map(|&n| self.captured(n, shown));
         let sets: BTreeSet<Vec<usize>> = around.chain([Vec::new()]).collect();
+        let off = self.values(snap, shown, (&all, &[]), Some).into();
         sets.into_iter()
             .map(|on| {
-                let page = self.page(snap, shown, (&all, &on), Some);
+                let page = self.page(snap, shown, (&all, &on), &off, Some);
                 (on, page)
             })
             .collect()
     }
 
-    /// The rebuilt page's DOM with exactly the switches of `on` on: the parts' own attributes.
-    pub fn rebuilt(&self, on: &[usize]) -> Overrides {
-        let mut out: Overrides = HashMap::new();
-        for (i, s) in self.switches.iter().enumerate() {
-            for h in &s.holders {
-                let there = on.contains(&i) != h.inverted;
-                out.entry(h.node)
-                    .or_default()
-                    .insert(h.attr.to_string(), there.then(String::new));
+    /// Per set of switches: the rebuilt page's DOM with exactly those on, the parts' own
+    /// attributes.
+    pub fn rebuilt<'a>(&self, sets: BTreeSet<&'a [usize]>) -> HashMap<&'a [usize], Overrides> {
+        let values = |on: &[usize], of: &dyn Fn(usize) -> bool| {
+            let mut out = Values::new();
+            for (i, s) in self.switches.iter().enumerate() {
+                for h in s.holders.iter().filter(|h| of(h.node)) {
+                    let there = on.contains(&i) != h.inverted;
+                    out.entry(h.node)
+                        .or_default()
+                        .insert(h.attr.to_string(), there.then(String::new));
+                }
             }
-        }
-        out
+            out
+        };
+        let off = Arc::new(values(&[], &|_| true));
+        sets.into_iter()
+            .map(|set| {
+                let holders = set.iter().flat_map(|&s| &self.switches[s].holders);
+                let nodes: HashSet<usize> = holders.map(|h| h.node).collect();
+                let page = Overrides {
+                    off: off.clone(),
+                    on: values(set, &|n| nodes.contains(&n)),
+                };
+                (set, page)
+            })
+            .collect()
     }
 }
 
@@ -2294,6 +2358,88 @@ mod tests {
         assert_eq!(own.selector(".a"), ".a[data-open]");
         let inside = Gate::parse("group-data-open/x").unwrap();
         assert_eq!(inside.selector(".a"), ":where(.group\\/x)[data-open] .a");
+    }
+
+    /// A list of items is resolved with each of them open, so it has as many states as items. The
+    /// closed items are the same in all of them.
+    #[test]
+    fn what_the_states_of_a_list_hold_grows_with_its_items_not_with_their_square() {
+        use super::super::super::capture::Corpus;
+        use super::super::super::verify::environment;
+        use serde_json::json;
+        let holder = |node, role, attr| Holder {
+            node,
+            role,
+            attr,
+            inverted: false,
+            portal: false,
+            noun: "part",
+        };
+        let kept = |items: usize, on: bool| -> usize {
+            let el = |parent: Option<usize>, tag: &str, attrs: &[(&str, &str)]| {
+                let attrs: Vec<_> = (attrs.iter())
+                    .map(|(name, value)| json!({"name": name, "value": value}))
+                    .collect();
+                json!({"parent": parent, "kind": "element", "tag": tag, "bounds": null,
+                       "attributes": attrs, "style": 0, "pseudo": {}})
+            };
+            let mut nodes = vec![el(None, "html", &[]), el(Some(0), "body", &[])];
+            let mut switches = Vec::new();
+            for control in 0..items {
+                let root = nodes.len();
+                let hidden: &[_] = if on { &[] } else { &[("hidden", "")] };
+                nodes.extend([
+                    el(Some(1), "div", &[]),
+                    el(Some(root), "button", &[("aria-expanded", &on.to_string())]),
+                    el(Some(root), "div", hidden),
+                ]);
+                switches.push(Switch {
+                    label: String::new(),
+                    kind: SwitchKind::Open,
+                    control: 0,
+                    key: Some(control.to_string()),
+                    on,
+                    holders: vec![
+                        holder(root, Role::Root, "data-open"),
+                        holder(root + 1, Role::Control, "data-panel-open"),
+                        holder(root + 2, Role::Content, "data-open"),
+                    ],
+                });
+            }
+            let page = json!({
+                "url": "https://t.test/", "color_scheme": "light",
+                "viewport": {"width": 1000, "height": 800}, "nodes": nodes,
+                "styles": {"strings": ["font-size", "16px"], "maps": [[[0, 1]]]},
+                "stylesheets": [],
+            });
+            let dir = tempfile::tempdir().unwrap();
+            let pages = dir.path().join("reconstruction/pages");
+            std::fs::create_dir_all(&pages).unwrap();
+            std::fs::write(pages.join("page-00000-1000x800.json"), page.to_string()).unwrap();
+            let corpus = Corpus::load(dir.path()).unwrap();
+            let snap = &corpus.snapshots[0];
+            let plan = SwitchPlan::new(snap, &Cascade::build(&[], &environment(snap)), switches);
+            let shown = plan.shown();
+            let looks: Vec<Vec<usize>> = (plan.gates.keys())
+                .flat_map(|&n| plan.looks(n))
+                .map(|(_, set)| set)
+                .collect();
+            let rebuilt = plan.rebuilt(looks.iter().map(Vec::as_slice).collect());
+            let pages = plan.pages(snap, &shown, Some);
+            let alone = plan.alone(snap, &shown);
+            let states = (rebuilt.values()).chain(pages.of.values());
+            let mut seen = HashSet::new();
+            (states.chain(alone.values()))
+                .map(|o| {
+                    let first = seen.insert(Arc::as_ptr(&o.off));
+                    o.on.len() + if first { o.off.len() } else { 0 }
+                })
+                .sum()
+        };
+        for on in [false, true] {
+            let (few, many) = (kept(20, on), kept(40, on));
+            assert!(few > 20 && many <= 2 * few, "{on}: {few}, {many}");
+        }
     }
 
     #[test]
