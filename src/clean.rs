@@ -304,7 +304,12 @@ mod sys {
                 Err(e) => return Err(e.into()),
             };
             match flock(&fd, FlockOperation::NonBlockingLockExclusive) {
-                Ok(()) => Ok(false),
+                Ok(()) => {
+                    // Closing is not enough: a process that another thread starts at this moment
+                    // inherits the descriptor, and the lock with it, until it runs its program.
+                    flock(&fd, FlockOperation::Unlock)?;
+                    Ok(false)
+                }
                 Err(rustix::io::Errno::WOULDBLOCK) => Ok(true),
                 Err(e) => Err(e.into()),
             }
