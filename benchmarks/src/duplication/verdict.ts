@@ -67,6 +67,7 @@ export function checks({ captured, missing, looks, controls, tried, source }: Me
     const pages = { same: captured - missing.length, of: captured };
     const same = controls.filter((result) => result.same).length;
     const links = sum(looks.map((page) => page.links));
+    const unjudged = looks.reduce((n, page) => n + page.unjudged, 0);
     const again = source.repeated.map((group) => `${group.name} in ${group.files.length} files`);
     const least = { limit: "least", unit: "%" } as const;
     const most = { limit: "most", unit: "" } as const;
@@ -108,7 +109,9 @@ export function checks({ captured, missing, looks, controls, tried, source }: Me
             what: "Links that lead to the same place",
             target: TARGET.links,
             value: links.of ? percent(links) : 100,
-            detail: links.of ? `${links.same} of ${links.of}` : "these pages have no links",
+            detail:
+                (links.of ? `${links.same} of ${links.of}` : "these pages have no links") +
+                (unjudged ? `; ${unjudged} not judged` : ""),
         },
         {
             ...least,

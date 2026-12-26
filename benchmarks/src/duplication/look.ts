@@ -128,14 +128,25 @@ export interface LostLink {
 }
 const nameAndPlace = ({ key, to }: Link) => `${key} ${to}`;
 
-/** The links of the original that the rebuilt page has too, with the same name and destination. */
-export function matchingLinks(original: Link[], rebuilt: Link[]): { links: Share; lost: LostLink[] } {
-    const others = newItems(original, rebuilt, nameAndPlace);
-    const lost = newItems(rebuilt, original, nameAndPlace).map(({ key, label, to }) => {
+/**
+ * The links of the original that the rebuilt page has too, with the same name and destination.
+ * One that was not there when the site was `captured` says nothing about the copy.
+ */
+export function matchingLinks(original: Link[], rebuilt: Link[], captured = original): MatchingLinks {
+    const later = newItems(captured, original, nameAndPlace);
+    const judged = newItems(later, original, nameAndPlace);
+    const others = newItems(judged, rebuilt, nameAndPlace);
+    const lost = newItems(rebuilt, judged, nameAndPlace).map(({ key, label, to }) => {
         const instead = others.filter((other) => other.key === key).map((other) => other.to);
         return { label, to, instead: [...new Set(instead)] };
     });
-    return { links: { same: original.length - lost.length, of: original.length }, lost };
+    return { links: { same: judged.length - lost.length, of: judged.length }, lost, unjudged: later.length };
+}
+interface MatchingLinks {
+    links: Share;
+    lost: LostLink[];
+    /** How many links the original did not have when it was captured. */
+    unjudged: number;
 }
 
 /** What one viewport shows of a page. */
@@ -151,14 +162,12 @@ export interface View {
     captured: Share | null;
 }
 
-export interface PageLook {
+export interface PageLook extends MatchingLinks {
     route: string;
     width: number;
     /** From the top of the page to its bottom. */
     views: View[];
     heights: { original: number; rebuilt: number };
-    links: Share;
-    lost: LostLink[];
     /** Errors that the scripts of the rebuilt page raised. */
     errors: string[];
 }
@@ -177,7 +186,7 @@ export async function comparePage(
     );
     const heights = () => Promise.all(pages.map((page) => page.height()));
     const [height] = await heights();
-    const captured = original.captured?.(route, viewport);
+    const captured = original.captured?.(route, viewport) ?? undefined;
     const texts = captured ? await pages[0].texts(true) : [];
     const views: View[] = [];
     // Some links show only once the page is scrolled to them, others only until then.
@@ -194,7 +203,7 @@ export async function comparePage(
             textShown: shown,
             textInPlace: inPlace,
             itself: matchingPixels(a, again),
-            captured: captured ? matchingTexts(here.length ? here : texts, captured).inPlace : null,
+            captured: captured ? matchingTexts(here.length ? here : texts, captured.texts).inPlace : null,
         });
         for (const [i, known] of links.entries())
             known.push(...newItems(known, await pages[i].links(), nameAndPlace));
@@ -214,7 +223,7 @@ export async function comparePage(
         width: viewport.width,
         views,
         heights: { original: end, rebuilt: other },
-        ...matchingLinks(links[0], links[1]),
+        ...matchingLinks(links[0], links[1], captured?.links),
         errors: [...new Set(pages[1].errors)],
     };
 }

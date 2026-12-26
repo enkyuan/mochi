@@ -22,8 +22,12 @@ export interface Site {
     own?: (url: URL) => boolean;
     /** The pages of a site that can answer from another address than the one asked for. */
     pages?: SitePage[];
-    /** The texts of a page as the visit found them that the copy was made from, and where. */
-    captured?: (route: string, viewport: Viewport) => ShownText[] | null;
+    /** What a page showed to the visit that the copy was made from. */
+    captured?: (route: string, viewport: Viewport) => Visit | null;
+}
+export interface Visit {
+    texts: ShownText[];
+    links: Link[];
 }
 export interface SitePage {
     /** What the copy calls it, after the address that answered. */
@@ -43,10 +47,22 @@ export type Keep = (name: string, picture: PNG) => void;
 const DRAWING_MS = 3000;
 const LOAD_MS = 45_000;
 
+const squeeze = (text: string) => text.replace(/\s+/g, " ").trim();
 const withoutSlash = (path: string) => path.replace(/(.)\/$/, "$1");
 const pathOf = (url: URL) => url.pathname + url.search;
 /** What names a page of a site, with or without a slash at the end. */
 export const placeOf = (url: URL) => withoutSlash(url.pathname) + url.search;
+
+/** Where an address leads: on the site itself without the host, which the two sites do not share. */
+function placeOn(site: Site, url: URL): string {
+    if (url.origin !== site.origin && !site.own?.(url)) return url.origin + pathOf(url);
+    const page = site.pages?.find(({ asked }) => placeOf(asked) === placeOf(url));
+    return placeOf(page?.address ?? url);
+}
+function destinationOn(site: Site, href: string): string {
+    const url = URL.parse(href);
+    return url && /^https?:$/.test(url.protocol) ? placeOn(site, url) + url.hash : href;
+}
 
 function stopDrawing(after: number) {
     const kinds = globalThis as unknown as Record<string, { prototype: any } | undefined>;
@@ -118,7 +134,7 @@ export class OpenPage {
             const frame = frameOf(request);
             const newTab = frame?.page() !== this.page;
             if (newTab || (!own && !frame.parentFrame())) {
-                this.stopped = this.place(url) + (newTab ? " in a new tab" : "");
+                this.stopped = placeOn(this.site, url) + (newTab ? " in a new tab" : "");
                 return route.abort("aborted");
             }
         }
@@ -149,7 +165,7 @@ export class OpenPage {
     }
     async links(): Promise<Link[]> {
         const links: ShownLink[] = await this.page.evaluate(() => duplicationProbe.links());
-        return links.map(({ href, ...link }) => ({ ...link, to: this.destination(href) }));
+        return links.map(({ href, ...link }) => ({ ...link, to: destinationOn(this.site, href) }));
     }
     controls(): Promise<Control[]> {
         return this.page.evaluate(() => duplicationProbe.controls());
@@ -166,18 +182,8 @@ export class OpenPage {
         return element.evaluate((e: Element) => duplicationProbe.states(e)).catch(() => ({}));
     }
 
-    /** Where an address leads: on the site itself without the host, which the two do not share. */
-    private place(url: URL): string {
-        if (url.origin !== this.site.origin && !this.site.own?.(url)) return url.origin + pathOf(url);
-        const page = this.site.pages?.find(({ asked }) => placeOf(asked) === placeOf(url));
-        return placeOf(page?.address ?? url);
-    }
-    private destination(href: string): string {
-        const url = URL.parse(href);
-        return url && /^https?:$/.test(url.protocol) ? this.place(url) + url.hash : href;
-    }
     address(): string {
-        return this.place(new URL(this.page.url()));
+        return placeOn(this.site, new URL(this.page.url()));
     }
     /** Where an action led that began at `address`; `null` when the page is still there. */
     left(address: string): string | null {
@@ -247,10 +253,39 @@ interface Manifest {
 }
 interface CapturedNode {
     kind: string;
-    parent: number;
+    parent: number | null;
     value?: string;
+    tag?: string;
+    attributes?: { name: string; value: string }[];
     bounds?: { x: number; y: number } | null;
 }
+
+/** The texts and links among the nodes of a visit, read and named as the probe does it. */
+function readVisit(nodes: CapturedNode[], leadsTo: (href: string) => string): Visit {
+    const attribute = (of: CapturedNode, name: string) => of.attributes?.find((a) => a.name === name)?.value;
+    const found = nodes.map(() => ({ own: "", all: "", picture: "" }));
+    for (const node of nodes) {
+        const { kind, parent, value = "" } = node;
+        // An element between two texts keeps them apart.
+        if (parent !== null) found[parent].own += kind === "text" ? value : " ";
+        for (let at = parent; at !== null; at = nodes[at].parent) {
+            found[at].all += value;
+            if (node.tag === "img") found[at].picture ||= attribute(node, "alt") ?? "";
+        }
+    }
+    const visit: Visit = { texts: [], links: [] };
+    for (const [i, node] of nodes.entries()) {
+        const text = squeeze(found[i].own);
+        const [x, y] = [node.bounds?.x ?? 0, node.bounds?.y ?? 0].map(Math.round);
+        if (text) visit.texts.push({ text, x, y });
+        const href = node.tag === "a" ? attribute(node, "href") : undefined;
+        if (href === undefined) continue;
+        const label = attribute(node, "aria-label") || squeeze(found[i].all) || found[i].picture;
+        visit.links.push({ key: keyOf(label), label, to: leadsTo(href) });
+    }
+    return visit;
+}
+const keyOf = (label: string) => label.replace(/\s+/g, "").toLowerCase().slice(0, 80);
 
 /** What a capture knows of the site that it was made from. */
 export function readCapture(folder: string) {
@@ -262,13 +297,14 @@ export function readCapture(folder: string) {
         : {};
     // `shop.test` that answers from `www.shop.test` is one site.
     const host = (url: URL) => url.host.replace(/^www\./, "");
-    const source = host(new URL(manifest.source));
-    const own = (url: URL) => host(url) === source;
+    const { origin } = new URL(manifest.source);
+    const own = (url: URL) => host(url) === host(new URL(origin));
     const pages = manifest.pages.map(({ url, final_url, source_evidence }) => {
         const address = new URL(final_url ?? url);
         return { route: withoutSlash(address.pathname), address, asked: new URL(url), visits: source_evidence };
     });
     return {
+        origin,
         own,
         pages,
         /**
@@ -283,26 +319,18 @@ export function readCapture(folder: string) {
             return { status: 200, contentType: stored.content_type, body };
         },
         /**
-         * What the texts of a page were when it was captured. The files of a capture are
-         * downloaded after the visits, and a site can shuffle its cards or try another headline
-         * on every request.
+         * The files of a capture are downloaded after the visits, and a site can shuffle its cards
+         * or try another headline on every request.
          */
-        captured(route: string, { width, height }: Viewport): ShownText[] | null {
+        captured(route: string, { width, height }: Viewport): Visit | null {
             const page = pages.find((page) => page.route === route);
             const visit = page?.visits?.find((file) => file.endsWith(`-${width}x${height}.json`));
-            if (!visit) return null;
-            const texts = new Map<number, ShownText>();
-            const nodes: CapturedNode[] = read(visit).nodes;
-            nodes.forEach(({ kind, parent, value, bounds }, i) => {
-                const holder = texts.get(parent);
-                // An element between two texts keeps them apart, as in the probe.
-                if (holder) holder.text += kind === "text" ? value : " ";
-                const [x, y] = [bounds?.x ?? 0, bounds?.y ?? 0].map(Math.round);
-                if (kind !== "text") texts.set(i, { text: "", x, y });
-            });
-            return [...texts.values()]
-                .map((shown) => ({ ...shown, text: shown.text.replace(/\s+/g, " ").trim() }))
-                .filter(({ text }) => text);
+            if (!page || !visit) return null;
+            const leadsTo = (href: string) => {
+                const full = URL.parse(href, page.address)?.href ?? href;
+                return destinationOn({ origin, own, pages }, full);
+            };
+            return readVisit(read(visit).nodes, leadsTo);
         },
     };
 }

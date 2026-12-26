@@ -71,7 +71,7 @@ describe("look", () => {
         const link = (label: string, to: string) => ({ key: label.toLowerCase(), label, to });
         const more = link("More", "/blog");
         const original = [more, more, link("Pricing", "/pricing"), link("Log in", "https://app.test/login")];
-        expect(matchingLinks(original, original)).toEqual({ links: { same: 4, of: 4 }, lost: [] });
+        expect(matchingLinks(original, original)).toEqual({ links: { same: 4, of: 4 }, lost: [], unjudged: 0 });
         const rebuilt = [more, link("Pricing", "/"), link("Pricing", "/"), link("Terms", "https://app.test/login")];
         expect(matchingLinks(original, rebuilt)).toEqual({
             links: { same: 1, of: 4 },
@@ -80,6 +80,13 @@ describe("look", () => {
                 { label: "Pricing", to: "/pricing", instead: ["/"] },
                 { label: "Log in", to: "https://app.test/login", instead: [] },
             ],
+            unjudged: 0,
+        });
+        // The second "More" and "Pricing" were not there when the site was captured.
+        expect(matchingLinks(original, rebuilt, [more, original[3]])).toEqual({
+            links: { same: 1, of: 2 },
+            lost: [{ label: "Log in", to: "https://app.test/login", instead: [] }],
+            unjudged: 2,
         });
     });
     test("percentages are rounded down", () => {
@@ -213,6 +220,7 @@ describe("verdict", () => {
                 heights: { original: 1600, rebuilt: 1600 },
                 links: share(9, 10),
                 lost: [{ label: "Pricing", to: "/pricing", instead: ["/"] }],
+                unjudged: 1,
                 errors: [],
             },
         ],
@@ -262,7 +270,7 @@ describe("verdict", () => {
         const about = { ...look, route: "/about", links: share(2, 10), lost: [] };
         expect(status("links", measured({ looks: [look, wide] }))).toBe("met");
         const all = measured({ looks: [look, wide, about] });
-        expect(find("links", all)).toMatchObject({ value: 66.6, detail: "20 of 30" });
+        expect(find("links", all)).toMatchObject({ value: 66.6, detail: "20 of 30; 3 not judged" });
         expect(report("Copy", all)).toContain("| / | 375, 1440 | Pricing | /pricing | / |");
         const none = { ...look, links: share(0, 0), lost: [] };
         expect(status("links", measured({ looks: [none] }))).toBe("met");
@@ -317,7 +325,11 @@ test("a capture answers for its own site and for other hosts, and for nothing el
     expect(answer(new URL("http://127.0.0.1:4000/icon.svg?v=2"))).toBeNull();
 });
 
-test("the texts of a captured page are those of the visit at that size", () => {
+test("the texts and links of a captured page are those of the visit at that size", () => {
+    const link = (parent: number | null, href: string, more: Record<string, string> = {}) => ({
+        ...{ parent, kind: "element", tag: "a" },
+        attributes: Object.entries({ href, ...more }).map(([name, value]) => ({ name, value })),
+    });
     const capture = write("visits", {
         "manifest.json": JSON.stringify({
             source: "https://shop.test/",
@@ -337,18 +349,32 @@ test("the texts of a captured page are those of the visit at that size", () => {
                 { parent: 5, kind: "text", value: "$" },
                 { parent: 5, kind: "text", value: "29" },
                 { parent: 5, kind: "text", value: "/month" },
+                link(5, "../about/", { "aria-label": "About us" }),
+                { parent: 9, kind: "text", value: "Us" },
+                link(5, "https://www.shop.test/#sizes"),
+                { parent: 11, kind: "element", tag: "b" },
+                { parent: 12, kind: "text", value: " All\n sizes" },
+                link(5, "https://docs.test/a?b=1"),
+                { parent: 14, kind: "element", tag: "img", attributes: [{ name: "alt", value: "Docs" }] },
             ],
         }),
     });
     const { captured, pages } = readCapture(capture);
-    expect(captured("/caps", { width: 375, height: 812 })).toEqual([
+    const { texts, links } = captured("/caps", { width: 375, height: 812 })!;
+    expect(texts.slice(0, 3)).toEqual([
         { text: "Red caps", x: 16, y: 120 },
         { text: "only", x: 48, y: 120 },
         { text: "$29/month", x: 16, y: 900 },
     ]);
+    expect(links).toEqual([
+        { key: "aboutus", label: "About us", to: "/about" },
+        // The start page redirects to /en.
+        { key: "allsizes", label: "All sizes", to: "/en#sizes" },
+        { key: "docs", label: "Docs", to: "https://docs.test/a?b=1" },
+    ]);
     expect(captured("/caps", { width: 768, height: 1024 })).toBeNull();
     // The copy names a page after the address that answered.
-    expect(captured("/en", { width: 375, height: 812 })).toHaveLength(3);
+    expect(captured("/en", { width: 375, height: 812 })!.texts).toHaveLength(5);
     expect(captured("/", { width: 375, height: 812 })).toBeNull();
     expect(pages.map(({ route, asked }) => [route, asked.pathname])).toEqual([["/caps", "/caps/"], ["/en", "/"]]);
 });
@@ -497,7 +523,8 @@ describe("in a browser", async () => {
     t("a perfect copy matches from top to bottom, and a moved box is seen", async () => {
         const kept: string[] = [];
         // When it was captured the page had other words above, and the same last ones.
-        const shuffled = { ...original, captured: () => [{ text: "The end", x: 0, y: 1416 }] };
+        const texts = [{ text: "The end", x: 0, y: 1416 }];
+        const shuffled = { ...original, captured: () => ({ texts, links: [] }) };
         const [same, moved] = await Promise.all([
             comparePage(browser, shuffled, copy, "/", viewport, (name) => kept.push(name)),
             comparePage(browser, original, worse, "/", viewport, () => {}),
