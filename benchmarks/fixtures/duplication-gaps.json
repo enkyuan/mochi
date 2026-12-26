@@ -1,4 +1,4 @@
 {
     "why": "pages are not split into named sections, what several pages share is written once per page, and values without a token stay in brackets.",
-    "values": { "components": 50.6, "classes": 78.5, "repeated": 9 }
+    "values": { "components": 51, "classes": 78.6, "repeated": 10 }
 }
