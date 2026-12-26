@@ -45,9 +45,15 @@ Every interactive element no rule accepts is listed under *Unrecognized* with
 the reason and the rules that nearly matched.
 
 A component is named after `data-component`, a class of its root that is no utility, its
-accessible name, or the `id` of the one panel it opens. Where that gives nothing, or a name that
-a different control has, the heading of its section is the name (`Themes` → `ThemesTabs`). A
-control without any of these is reported and stays plain markup.
+accessible name, or the `id` of the one panel it opens. Where that gives nothing, or a name whose
+file another control has, a short heading above it is the name (`Themes` → `ThemesTabs`), then
+what its first members say (`Go`, `Rust` → `GoRustTabs`). A control without any of these is
+reported and stays plain markup.
+
+One component stands for several controls only when their markup is the same but for the ids that
+tie their parts together and, with translated styles, when they look the same: two plans whose
+"Monthly / Yearly" switches show other prices are two components. When no name is left, controls
+that differ only in what they were set to share one, and the report says how they differ.
 
 ## Measured (page 0, 1440×900, initial state)
 
@@ -89,12 +95,12 @@ one stack and `--frozen-lockfile` stays valid. Nothing under `src/export*` is to
 | Routes | one file route per captured path (`/` is `index`, `/blog/x` is `blog.x`); a captured path that is a prefix of another captured path is written `models_.x` so it does not become that route's layout and both pages render; query/fragment variants, other origins, paths that cannot be file routes and name collisions are skipped with the reason; a trailing slash is dropped and said so |
 | Root document | `src/routes/__root.tsx`: `HeadContent`, `Outlet`, `Scripts`, `<html>`/`<body>` attributes from the leaf route's loader |
 | Head | title, `meta`, canonical from the capture; icon links and JSON-LD from the mirrored HTML response with the same whitelist as `export::head` (mirrored, since that module is private to the exporter); a per-response `csp-nonce` meta is dropped |
-| Markup rules | whitespace collapses only on ASCII whitespace (or not at all, where the page's `white-space` keeps spaces or line breaks), literal `&amp;` text is escaped, `srcset` follows the HTML tokenization, `src`/`srcset`/`poster`/`use href` are mapped to the copied files, captured form values become `defaultValue`/`defaultChecked`; not emitted at all (and counted per reason): scripts, styles, framework runtime elements (`next-route-announcer`), elements with a `javascript:` URL, iframe content documents; attributes React cannot type on the element go through a `Record<string, string>` spread; `style` attributes are dropped and counted; captured state-like classes stay on plain markup and are dropped only on parts of compositions |
+| Markup rules | whitespace collapses only on ASCII whitespace (or not at all, where the page's `white-space` keeps spaces or line breaks), literal `&amp;` text is escaped, `srcset` follows the HTML tokenization, `src`/`srcset`/`poster`/`use href` are mapped to the copied files, captured form values become `defaultValue`/`defaultChecked`; not emitted at all (and counted per reason): scripts, styles, framework runtime elements (`next-route-announcer`), elements with a `javascript:` URL, iframe content documents; neighbouring text nodes are one text; the text of a `<textarea>` is its `defaultValue`; attributes React cannot type on the element go through a `Record<string, string>` spread, in React's spelling; inline event handlers (`onclick="…"`) are not emitted; `style` attributes are dropped and counted; captured state-like classes stay on plain markup and are dropped only on parts of compositions |
 | Page | `src/pages/<route>.tsx`: the captured `<body>` as TSX with Base UI compositions and repeated-structure components in place; compositions that take page props (the dialog's `pathname`, hover-nav `dropdowns`) get their hooks and props there; a controlled tab set keeps its state in its composition and starts at the captured tab |
 | Components | `src/components/<route>/…`, data in `src/data/<route>/…` (namespaced per route so identical names never collide), wrappers in `src/components/ui/` |
 | Assets, fonts | files referenced by `src`/`srcset`/`poster` and by `url()` in the stylesheets (found with the CSS tokenizer) are copied byte for byte from the capture's `site/` to `public/<same path>`; an answer to a query string is named after the picture and size it was asked for (`/_image?href=/docs.webp&w=900` is `/docs-900w.webp`), and a file from another host is below `/external/<host>/`; references follow, in markup, styles and class names, and a `srcset` size the capture has no file for is left out; `.mochi/provenance/assets.json` lists source, size, SHA-256 and referrers, and what was not copied |
 | Styles | default: the `tokens` workstream's translation of each route's computed author styles (`translate`, per captured page) into Tailwind utilities and shared recipes, applied through `emit::StyleBridge` (`StylePlan::bridge()`). The bridge is asked for **every** emitted element, class-less ones and `<html>`/`<body>` (via `element_props`) included; `js-*` hook classes stay beside the translated classes. One central `src/styles/tokens.css`, the carried `@keyframes`/`@font-face`/`@property` rules (`at-rules.css`, one copy of each) and every route's recipes (`recipes.css`) are imported by `src/styles/app.css` (Tailwind theme and utilities, no preflight), so one Tailwind compilation resolves the `@apply`s. Recipe names are unique across routes (`StyleOptions::reserved_names`); per-route reports and class maps are under `.mochi/provenance/styles/`. `--captured-css` keeps the captured class names and imports the tokenized captured stylesheets instead (also the fallback, with a gap, when the translation fails). Static equality checks only; `url()` in an arbitrary-value class is copied as an asset |
-| Structure | the Base UI parts keep the captured element (`render={<ul />}`, `<li />`, `<section />` …) where it differs from the part's default tag; tabs that hold more than text are written out with their captured children; a bare link in a navigation list is a `NavigationMenu.Link` without an `Item` wrapper |
+| Structure | the Base UI parts keep the captured element where it differs from the part's default tag, with the attributes only that element takes (`render={<a href="/plan" />}`, `<li />`, `<section />` …), and say so to Base UI (`nativeButton={false}`); an `id` stays where a link or a label of the page refers to it, `aria-labelledby` where it names something outside the control; the link of an accordion or toggle that only operates it loses its address; tabs that hold more than text or have attributes of their own are written out one by one; a bare link in a navigation list is a `NavigationMenu.Link` without an `Item` wrapper |
 
 ### Controls that change their look
 
@@ -112,7 +118,8 @@ also holds the other one, so a tab shows its panel and a question its answer:
    difference behind that attribute ([tokens.md](tokens.md), *Controls*).
 4. The emitters leave out the captured state (`data-state`, `aria-hidden`, `--open`). A panel or
    popup that keeps its box while closed is not hidden by Base UI (`hidden={false}`), or it could
-   not animate open; it stays `inert` where the original was.
+   not animate open; it stays `inert` where the original was, or where the original hid it from
+   screen readers. One with `hidden="until-found"` is `hiddenUntilFound`.
 
 Measured in a browser on two captured sites (`/` and `/pay` of Natural, `/` of astro.build): the
 19 hovers and clicks whose content was in the capture but stayed hidden before now show the same
