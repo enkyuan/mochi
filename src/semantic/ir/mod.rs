@@ -193,6 +193,10 @@ impl Doc {
     pub fn whitespace(&self, id: NodeId) -> Whitespace {
         for a in self.ancestors(id) {
             let n = &self.nodes[a];
+            // The value of a field, however the field shows it.
+            if n.tag == "textarea" {
+                return Whitespace::Keep;
+            }
             let kept = n
                 .style("white-space-collapse")
                 .or_else(|| n.style("white-space"));
@@ -200,7 +204,7 @@ impl Doc {
                 Some("collapse" | "normal" | "nowrap") => return Whitespace::Collapse,
                 Some("preserve-breaks" | "pre-line") => return Whitespace::KeepBreaks,
                 Some(_) => return Whitespace::Keep,
-                None if matches!(n.tag.as_str(), "pre" | "textarea") => return Whitespace::Keep,
+                None if n.tag == "pre" => return Whitespace::Keep,
                 None => {}
             }
         }

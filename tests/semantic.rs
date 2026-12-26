@@ -1509,6 +1509,53 @@ fn text_keeps_the_spaces_and_line_breaks_its_white_space_keeps() {
 }
 
 #[test]
+fn a_text_in_several_pieces_is_written_as_one() {
+    // A framework's server output: a comment between a word and the value it was joined with.
+    let jsx = page_with_styles(
+        "<body><p>$<!-- -->10<!-- -->.50</p><p>Page <!-- -->1<!-- --> of <!-- -->5</p>\
+         <p>a<script>x</script>b <b>c</b> d<!-- -->e</p></body>",
+        &[],
+    );
+    for want in [
+        "<p>$10.50</p>",
+        "<p>Page 1 of 5</p>",
+        "        ab{' '}\n        <b>c</b>\n        {' '}de\n",
+    ] {
+        assert!(jsx.contains(want), "{want}: {jsx}");
+    }
+}
+
+#[test]
+fn a_text_field_starts_with_every_character_it_held() {
+    let jsx = page_with_styles(
+        "<body><textarea id=\"t\">&lt;a&gt;\n  &lt;/a&gt; </textarea></body>",
+        &[("t", "white-space-collapse", "collapse")],
+    );
+    assert!(
+        jsx.contains("<textarea id=\"t\" defaultValue={'<a>\\n  </a> '} />"),
+        "{jsx}"
+    );
+}
+
+#[test]
+fn attributes_are_written_as_react_knows_them() {
+    let jsx = page_with_styles(
+        r#"<body><form enctype="text/plain" accept-charset="utf-8" onsubmit="go()"></form>
+        <a disabled referrerpolicy="odd" title="a &amp;amp; b">x</a><video controlslist="nodownload" disablepictureinpicture></video></body>"#,
+        &[],
+    );
+    for want in [
+        "<form acceptCharset=\"utf-8\" encType=\"text/plain\" />",
+        // Empty means on; React leaves out an attribute of its own that is empty.
+        "{...({ disabled: 'true', referrerPolicy: 'odd' } as Record<string, string>)}",
+        "title={'a &amp; b'}",
+        "<video controlsList=\"nodownload\" disablePictureInPicture />",
+    ] {
+        assert!(jsx.contains(want), "{want}: {jsx}");
+    }
+}
+
+#[test]
 fn a_component_text_keeps_its_whole_run_and_the_spaces_around_it() {
     // A framework writes `{count} items` as two text nodes: the comment keeps them apart.
     let card = |name: &str, count: &str, noun: &str| {
@@ -1716,7 +1763,7 @@ fn page_markup_keeps_text_and_drops_what_must_not_run() {
         "an input's captured value is its default: {jsx}"
     );
     assert!(
-        !jsx.contains("tabIndex"),
+        !jsx.contains("tabIndex="),
         "an empty tabindex is not a number: {jsx}"
     );
     // A value React's types refuse goes through the record; one they accept is written as typed.

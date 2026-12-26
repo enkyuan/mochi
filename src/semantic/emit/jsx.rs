@@ -281,6 +281,10 @@ pub fn ts_string(s: &str) -> String {
             '\'' => out.push_str("\\'"),
             '\n' => out.push_str("\\n"),
             '\r' => {}
+            // Nobody sees these in the source (a no-break space).
+            c if !c.is_ascii() && c.is_whitespace() => {
+                out.push_str(&format!("\\u{:04x}", u32::from(c)));
+            }
             c => out.push(c),
         }
     }
@@ -359,6 +363,21 @@ pub fn attr_name(name: &str) -> Option<String> {
         "formmethod" => "formMethod".into(),
         "formtarget" => "formTarget".into(),
         "frameborder" => "frameBorder".into(),
+        "enctype" => "encType".into(),
+        "autocapitalize" => "autoCapitalize".into(),
+        "charset" => "charSet".into(),
+        "accept-charset" => "acceptCharset".into(),
+        "http-equiv" => "httpEquiv".into(),
+        "autocorrect" => "autoCorrect".into(),
+        "cellpadding" => "cellPadding".into(),
+        "cellspacing" => "cellSpacing".into(),
+        "marginheight" => "marginHeight".into(),
+        "marginwidth" => "marginWidth".into(),
+        "controlslist" => "controlsList".into(),
+        "disablepictureinpicture" => "disablePictureInPicture".into(),
+        "disableremoteplayback" => "disableRemotePlayback".into(),
+        "popovertarget" => "popoverTarget".into(),
+        "popovertargetaction" => "popoverTargetAction".into(),
         n if n.starts_with("aria-") || n.starts_with("data-") => n.to_owned(),
         n if n.starts_with("xmlns") => return None,
         n if n.starts_with("xlink:") => format!("xlink{}", pascal_tail(&n[6..])),
@@ -383,7 +402,10 @@ fn camel_hyphen(s: &str) -> String {
 }
 
 pub fn attr_value(v: &str) -> String {
-    if v.contains('"') || v.contains('\n') || v.contains('{') {
+    let unseen = |c: char| !c.is_ascii() && c.is_whitespace();
+    // JSX decodes a literal "&amp;" in an attribute, too.
+    let entity = || v.match_indices('&').any(|(i, _)| entity_at(&v[i..]));
+    if v.contains(['"', '\n', '{']) || v.contains(unseen) || entity() {
         format!("{{{}}}", ts_string(v))
     } else {
         format!("\"{v}\"")
@@ -474,6 +496,17 @@ fn accepted_words(tag: &str, js_name: &str) -> Option<&'static [&'static str]> {
         "loading" => &["eager", "lazy"],
         "popover" => &["", "auto", "manual", "hint"],
         "popoverTargetAction" => &["toggle", "show", "hide"],
+        "referrerPolicy" => &[
+            "",
+            "no-referrer",
+            "no-referrer-when-downgrade",
+            "origin",
+            "origin-when-cross-origin",
+            "same-origin",
+            "strict-origin",
+            "strict-origin-when-cross-origin",
+            "unsafe-url",
+        ],
         "translate" => &["yes", "no"],
         "unselectable" => &["on", "off"],
         "type" if tag == "button" => &["submit", "reset", "button"],
@@ -528,7 +561,7 @@ pub fn is_standard_html_attr(tag: &str, name: &str) -> bool {
         return true;
     }
     let own: &[&str] = match tag {
-        "a" | "area" => &[
+        "a" => &[
             "href",
             "target",
             "rel",
@@ -537,6 +570,15 @@ pub fn is_standard_html_attr(tag: &str, name: &str) -> bool {
             "type",
             "referrerpolicy",
             "ping",
+            "media",
+        ],
+        "area" => &[
+            "href",
+            "target",
+            "rel",
+            "download",
+            "hreflang",
+            "referrerpolicy",
             "media",
             "alt",
             "coords",
@@ -569,6 +611,9 @@ pub fn is_standard_html_attr(tag: &str, name: &str) -> bool {
             "width",
             "height",
             "crossorigin",
+            "controlslist",
+            "disablepictureinpicture",
+            "disableremoteplayback",
         ],
         "audio" => &[
             "src",
@@ -661,6 +706,7 @@ pub fn is_standard_html_attr(tag: &str, name: &str) -> bool {
             "target",
             "autocomplete",
             "name",
+            "accept-charset",
         ],
         "fieldset" => &["disabled", "form", "name"],
         "output" => &["for", "form", "name"],
@@ -676,18 +722,21 @@ pub fn is_standard_html_attr(tag: &str, name: &str) -> bool {
             "referrerpolicy",
             "sandbox",
         ],
-        "embed" | "object" => &["src", "type", "width", "height", "data", "name", "form"],
+        "embed" => &["src", "type", "width", "height"],
+        "object" => &["data", "type", "width", "height", "name", "form", "usemap"],
         "td" | "th" => &["colspan", "rowspan", "headers", "scope", "abbr"],
         "col" | "colgroup" => &["span"],
         "ol" => &["start", "reversed", "type"],
         "li" => &["value"],
         "time" => &["datetime"],
-        "blockquote" | "q" | "del" | "ins" => &["cite"],
+        "blockquote" | "q" => &["cite"],
+        "del" | "ins" => &["cite", "datetime"],
         "details" | "dialog" => &["open"],
-        "progress" | "meter" => &["value", "max", "min", "low", "high", "optimum"],
+        "progress" => &["value", "max"],
+        "meter" => &["value", "max", "min", "low", "high", "optimum", "form"],
         "canvas" => &["width", "height"],
         "html" => &["xmlns"],
-        "meta" => &["name", "content", "charset", "property"],
+        "meta" => &["name", "content", "charset", "property", "http-equiv"],
         _ => &[],
     };
     own.contains(&name)
@@ -709,6 +758,9 @@ const GLOBAL_EXTRA: &[&str] = &[
     "itemid",
     "nonce",
     "is",
+    "autocorrect",
+    "popovertarget",
+    "popovertargetaction",
 ];
 
 /// SVG props React's typings accept (camelCase JSX names). Others go through the spread.
@@ -1005,6 +1057,8 @@ const BOOLEAN_ATTRS: &[&str] = &[
     "reversed",
     "default",
     "formnovalidate",
+    "disablepictureinpicture",
+    "disableremoteplayback",
 ];
 
 impl<'a> Jsx<'a> {
@@ -1095,16 +1149,61 @@ impl<'a> Jsx<'a> {
 
     /// Attributes of a plain markup node as TSX attribute strings: every captured class is kept.
     pub fn attributes(&self, id: NodeId, skip: &[&str]) -> Vec<String> {
-        self.attributes_impl(id, skip, false)
+        let all = self.attributes_impl(id, skip, false);
+        all.into_iter().map(|(a, _)| a).collect()
     }
 
     /// Attributes of a part of a Base UI composition: classes that encode a state the primitive
     /// now owns (`--active`, `is-open`, script-driven modifiers) are dropped and listed.
     pub fn part_attributes(&self, id: NodeId, skip: &[&str]) -> Vec<String> {
-        self.attributes_impl(id, skip, true)
+        let all = self.attributes_impl(id, skip, true);
+        all.into_iter().map(|(a, _)| a).collect()
     }
 
-    fn attributes_impl(&self, id: NodeId, skip: &[&str], drop_state: bool) -> Vec<String> {
+    /// [`Jsx::part_attributes`] for a part that renders the captured element in place of its own:
+    /// what goes on the part, and what only the captured element takes (`src`, `action`). The
+    /// part is typed after its own element and knows none of those but the ones in `props`.
+    pub fn rendered_attributes(
+        &self,
+        id: NodeId,
+        skip: &[&str],
+        props: &[&str],
+    ) -> (Vec<String>, Vec<String>) {
+        let all = self.attributes_impl(id, skip, true);
+        let (own, part): (Vec<_>, Vec<_>) = all
+            .into_iter()
+            .partition(|(_, own)| own.is_some_and(|name| !props.contains(&name)));
+        let text = |v: Vec<(String, Option<&str>)>| v.into_iter().map(|(a, _)| a).collect();
+        (text(part), text(own))
+    }
+
+    /// The tag `id` is written with. A `<p>` that holds block content (built by script, which
+    /// allows it) cannot be written as HTML: the parser closes it at the first block child and
+    /// hydration fails. It is a `div` instead.
+    pub fn tag(&self, id: NodeId) -> String {
+        let tag = &self.doc.node(id).tag;
+        if tag == "p" && self.holds_block(id) {
+            return "div".to_owned();
+        }
+        if tag.contains('-') && !self.in_svg(id) {
+            self.stats.borrow_mut().custom_elements.insert(tag.clone());
+        }
+        tag.clone()
+    }
+
+    fn in_svg(&self, id: NodeId) -> bool {
+        self.doc
+            .ancestors(id)
+            .any(|a| self.doc.node(a).tag == "svg")
+    }
+
+    /// Each attribute with its captured name, when only elements of this tag take it.
+    fn attributes_impl(
+        &self,
+        id: NodeId,
+        skip: &[&str],
+        drop_state: bool,
+    ) -> Vec<(String, Option<&'a str>)> {
         let n = self.doc.node(id);
         let mut out = Vec::new();
         let mut custom: Vec<String> = Vec::new();
@@ -1121,11 +1220,15 @@ impl<'a> Jsx<'a> {
         }
         let cn = self.translated_class(id, &classes);
         if !cn.is_empty() {
-            out.push(format!("className={}", attr_value(&cn)));
+            out.push((format!("className={}", attr_value(&cn)), None));
         }
         for (name, value) in &n.attrs {
             if matches!(name.as_str(), "class" | "data-component") || skip.contains(&name.as_str())
             {
+                continue;
+            }
+            // Script of the page (`onclick="…"`): nothing of it runs here.
+            if name.starts_with("on") {
                 continue;
             }
             if name == "style" {
@@ -1144,19 +1247,20 @@ impl<'a> Jsx<'a> {
                         })
                         .collect::<Vec<_>>()
                         .join(", ");
-                    out.push(format!("style={{{{ {body} }} as React.CSSProperties}}"));
+                    out.push((
+                        format!("style={{{{ {body} }} as React.CSSProperties}}"),
+                        None,
+                    ));
                 }
                 continue;
             }
+            let own = Some(name.as_str())
+                .filter(|n| !n.contains('-') && !is_global_attr(n) && !GLOBAL_EXTRA.contains(n));
             if let Some(slot) = self.attr_slots.get(&(id, name.clone())) {
-                out.push(slot.clone());
+                out.push((slot.clone(), own));
                 continue;
             }
-            let in_svg = n.tag == "svg"
-                || self
-                    .doc
-                    .ancestors(id)
-                    .any(|a| self.doc.node(a).tag == "svg");
+            let in_svg = n.tag == "svg" || self.in_svg(id);
             let Some(js_name) = (if in_svg {
                 svg_attr_name(name)
             } else {
@@ -1180,10 +1284,15 @@ impl<'a> Jsx<'a> {
                 || (!in_svg
                     && (name.starts_with([':', '@'])
                         || (name.contains(':') && !name.starts_with("xlink:"))
-                        || (!name.contains('-')
+                        || (!js_name.contains('-')
                             && !name.contains(':')
                             && !is_standard_html_attr(n.tag.as_str(), name))))
             {
+                // React knows the name in its own spelling, except on a custom element, and
+                // leaves out one that is on or off when it is empty.
+                let on_off = !untyped_here && BOOLEAN_ATTRS.contains(&name.as_str());
+                let name = if untyped_here { name } else { &js_name };
+                let value = if on_off { "true" } else { value };
                 custom.push(format!("{}: {}", prop_key(name), ts_string(value)));
                 continue;
             }
@@ -1194,24 +1303,26 @@ impl<'a> Jsx<'a> {
                 ("input", "checked") => "defaultChecked".to_owned(),
                 _ => js_name,
             };
-            if BOOLEAN_ATTRS.contains(&name.as_str()) {
-                out.push(js_name);
+            let written = if BOOLEAN_ATTRS.contains(&name.as_str()) {
+                js_name
             } else if let Some(number) = number.filter(|_| numeric) {
-                out.push(format!("{js_name}={{{number}}}"));
+                format!("{js_name}={{{number}}}")
             } else {
-                out.push(format!("{js_name}={}", attr_value(value)));
-            }
+                format!("{js_name}={}", attr_value(value))
+            };
+            out.push((written, own));
         }
         if !custom.is_empty() {
             self.stats.borrow_mut().custom_attributes += custom.len();
             // Typed as a string record so a prop React knows with another type cannot clash.
-            out.push(format!(
+            let spread = format!(
                 "{{...({{ {} }} as Record<string, string>)}}",
                 custom.join(", ")
-            ));
+            );
+            out.push((spread, None));
         }
         if let Some(extra) = self.extra_attrs.get(&id) {
-            out.extend(extra.iter().cloned());
+            out.extend(extra.iter().map(|a| (a.clone(), None)));
         }
         out
     }
@@ -1257,7 +1368,49 @@ impl<'a> Jsx<'a> {
             }
     }
 
-    /// A text node as JSX, or `None` when it shows nothing.
+    /// The text that starts with the text node `id`: scripts often split one text into several
+    /// nodes (`$`, `10`, `.50`), and lines of JSX of their own would put spaces in between.
+    /// `None` for a node that an earlier one already speaks for.
+    fn whole_text(&self, id: NodeId) -> Option<String> {
+        let siblings = match self.doc.node(id).parent {
+            Some(p) => self.doc.node(p).children.as_slice(),
+            None => &[id],
+        };
+        let at = siblings.iter().position(|s| *s == id)?;
+        let text = |s: &NodeId| {
+            let text = self.doc.node(*s).text.as_deref();
+            text.filter(|_| !self.text_slots.contains_key(s))
+        };
+        let written = |s: &&NodeId| {
+            self.doc.node(**s).text.is_some()
+                || match self.overrides.get(*s) {
+                    Some(jsx) => !jsx.is_empty(),
+                    None => self.dropped(**s).is_none(),
+                }
+        };
+        let before = siblings[..at].iter().rev().find(written);
+        if before.is_some_and(|s| text(s).is_some()) {
+            return None;
+        }
+        Some(
+            siblings[at..]
+                .iter()
+                .filter(written)
+                .map_while(text)
+                .collect(),
+        )
+    }
+
+    /// What a text node writes: its slot, or the text that starts with it. `None` when nothing
+    /// is to be written here.
+    fn text_line(&self, id: NodeId) -> Option<String> {
+        match self.text_slots.get(&id) {
+            Some(slot) => Some(slot.clone()).filter(|s| !s.is_empty()),
+            None => self.text(id, &self.whole_text(id)?),
+        }
+    }
+
+    /// A text as JSX, or `None` when it shows nothing.
     fn text(&self, id: NodeId, text: &str) -> Option<String> {
         let whitespace = self.doc.whitespace(id);
         if is_blank(text) {
@@ -1407,12 +1560,8 @@ impl<'a> Jsx<'a> {
             return;
         }
         let pad = Self::pad(indent);
-        if let Some(text) = &n.text {
-            let line = match self.text_slots.get(&id) {
-                Some(slot) => Some(slot.clone()).filter(|s| !s.is_empty()),
-                None => self.text(id, text),
-            };
-            if let Some(line) = line {
+        if n.text.is_some() {
+            if let Some(line) = self.text_line(id) {
                 out.push_str(&format!("{pad}{line}\n"));
             }
             return;
@@ -1440,22 +1589,17 @@ impl<'a> Jsx<'a> {
         if n.tag == "svg" {
             self.stats.borrow_mut().svg_subtrees += 1;
         }
-        // A `<p>` that holds block content (built by script, which allows it) cannot be written
-        // as HTML: the parser closes it at the first block child and hydration fails. It is a
-        // `div` with the paragraph role instead.
-        let misnested = n.tag == "p" && self.holds_block(id);
-        let tag = if misnested { &"div".to_owned() } else { &n.tag };
-        if tag.contains('-')
-            && !self
-                .doc
-                .ancestors(id)
-                .any(|a| self.doc.node(a).tag == "svg")
-        {
-            self.stats.borrow_mut().custom_elements.insert(tag.clone());
-        }
+        let tag = &self.tag(id);
         let mut attrs = self.attributes(id, &[]);
-        if misnested && !n.has_attr("role") {
+        if *tag != n.tag && !n.has_attr("role") {
             attrs.push("role=\"paragraph\"".to_owned());
+        }
+        // React takes the text of a field as a prop, and every character of it counts.
+        if tag == "textarea" {
+            let value = self.doc.run_text(&n.children);
+            if !value.is_empty() {
+                attrs.push(format!("defaultValue={}", attr_value(&value)));
+            }
         }
         let open = if attrs.is_empty() {
             format!("<{tag}")
@@ -1472,17 +1616,14 @@ impl<'a> Jsx<'a> {
             )
         };
         // An iframe's content document is not part of this document: never descend into it.
-        let kids: Vec<NodeId> = if tag == "iframe" {
+        let kids: Vec<NodeId> = if matches!(tag.as_str(), "iframe" | "textarea") {
             Vec::new()
         } else {
             n.children.clone()
         };
-        let meaningful = kids.iter().any(|k| {
-            let c = self.doc.node(*k);
-            c.text
-                .as_deref()
-                .is_some_and(|t| !is_blank(t) || self.blank_shows(*k, t))
-                || (c.is_element() && self.dropped(*k).is_none())
+        let meaningful = kids.iter().any(|k| match self.doc.node(*k).is_element() {
+            true => self.dropped(*k).is_none(),
+            false => self.text_line(*k).is_some(),
         });
         if (VOID.contains(&tag.as_str()) || !meaningful)
             && (VOID.contains(&tag.as_str())
@@ -1494,20 +1635,20 @@ impl<'a> Jsx<'a> {
             out.push_str(&format!("{pad}{open} />\n"));
             return;
         }
-        // Single short text child stays on one line.
-        if kids.len() == 1 {
-            if let Some(slot) = self.text_slots.get(&kids[0])
-                && !open.contains('\n')
+        // A single short text stays on the line of its element.
+        if !open.contains('\n') && kids.iter().all(|k| self.doc.node(*k).text.is_some()) {
+            let short = |k: NodeId| match self.whole_text(k) {
+                Some(t) => self.doc.whitespace(k).shown(&t).len() < 60,
+                None => self.text_slots.contains_key(&k),
+            };
+            let lines: Vec<(NodeId, String)> = kids
+                .iter()
+                .filter_map(|k| Some((*k, self.text_line(*k)?)))
+                .collect();
+            if let [(k, line)] = &lines[..]
+                && short(*k)
             {
-                out.push_str(&format!("{pad}{open}>{slot}</{tag}>\n"));
-                return;
-            }
-            if let Some(t) = &self.doc.node(kids[0]).text
-                && !open.contains('\n')
-                && self.doc.whitespace(kids[0]).shown(t).len() < 60
-                && let Some(text) = self.text(kids[0], t)
-            {
-                out.push_str(&format!("{pad}{open}>{text}</{tag}>\n"));
+                out.push_str(&format!("{pad}{open}>{line}</{tag}>\n"));
                 return;
             }
         }
