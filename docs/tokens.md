@@ -264,14 +264,22 @@ plain CSS need nothing.
    at run time and which attribute says so on each part (`styles::switches`; `<details>` is found
    without being named). The original says "open" its own way: a class (`is-open`,
    `tab--active`), an attribute (`data-state`, `aria-expanded`, `inert`, `hidden`) or an inline
-   style. What it changes is read from members of the same control captured in both states and
-   from the stylesheets (a rule for `.faq-item[data-open]` says what the open item carries). It
-   is read on the parts themselves, not on what is inside a panel, and not from what tells one
-   member from all others in either state (its icon, its place in the row). Each element inside
-   the control is then resolved with that edit applied and everything outside the control as
-   captured, and the difference from its resting look goes behind the new attribute:
-   `data-open:`, `group-data-open/faq-item:` for an element inside the part, `open:` and
-   `group-open/details:` for `<details>`.
+   style. Where the capture operated the control ([operate.md](operate.md)), what it changes is
+   what was recorded, on every element of the page. A height or width that a script measured in
+   pixels becomes `auto`. Otherwise it is read from members of the same control captured in both
+   states and from the stylesheets (a rule for `.faq-item[data-open]` says what the open item
+   carries). It is then read on the parts themselves, not on what is inside a panel, and not from
+   what tells one member from all others in either state (its icon, its place in the row). Each
+   element is then resolved with that edit applied, and the difference from its resting look goes
+   behind the new attribute: `data-open:`, `group-data-open/faq-item:` for an element inside the
+   part, `open:` and `group-open/details:` for `<details>`. An element that holds the control, or
+   stands beside it, asks for the attribute of what was operated: `has-data-popup-open:`,
+   `group-has-data-popup-open/page:`, and `group-has-data-[value=tiles]/articles:` for one member
+   of several. When other controls carry the same attribute and do something else, the name of the
+   component's class is part of the question
+   (`group-has-[:where(.search-dialog)[data-popup-open]]/page:`). How the other members look while
+   one is on asks for both: `group-has-data-open/faq-list:group-not-data-open/faq-item:` greys the
+   closed questions while one is open.
 4. **Classes.** Each declaration becomes a named utility only when its Tailwind expansion is
    exactly that declaration (display, position, flex/align/justify keywords, overflow, text
    alignment/transform, cursor, spacing and sizing on the `--spacing` scale, token colors,
@@ -329,19 +337,22 @@ The check found real problems while it was built (Tailwind's `-z-1` is `calc(1 *
 
 ## Explicit gaps (also in every report)
 
-- Pseudo-elements other than `::before`/`::after` (`::placeholder`, `::marker`), and state
-  selectors on an ancestor (`.card:hover .title`), on a sibling (`.field:focus ~ .hint`) or on a
-  pseudo-element, are not translated (counted, with examples).
+- Pseudo-elements other than `::before`, `::after`, `::placeholder`, `::marker` and `::backdrop`
+  (`::selection`, `::file-selector-button`), and state selectors on an ancestor
+  (`.card:hover .title`), on a sibling (`.field:focus ~ .hint`) or on a pseudo-element, are not
+  translated (counted, with examples).
 - Only one pointer or focus state at a time is forced, on the element itself; combinations of two
   are not. Tailwind orders state variants in its own fixed order, not the author's source
   order, so when two states are on at once (pressed + hovered, focused + hovered) a property
   they both set can resolve differently from the original; the check cannot see it.
   `:has(<state>)` selectors are counted with the ancestor-state rules and not translated.
-- **Controls.** The other state of a control is worked out, not observed: nothing is operated
-  during capture. The check proves that such a look is translated as it was worked out, not that
-  the original looks so, because both sides of the comparison use the same reading of the control.
-  - A control nobody named in `StyleOptions::switches` keeps the captured state, and so does what a
-    script puts into the page only on use (a menu fetched on hover).
+- **Controls.** The check proves that the other state of a control is translated as it was
+  recorded, or, without a record, as it was worked out from the stylesheets. In the second case it
+  does not prove that the original looks so, because both sides of the comparison use the same
+  reading of the control.
+  - A control nobody named in `StyleOptions::switches` keeps the captured state.
+  - What a control changes elsewhere on the page is left out where nothing tells it from another
+    control of its kind, or where it would change too much of the page (`left_out_elsewhere`).
   - When neither the stylesheets nor another member say how a hidden part looks when shown, what
     hides it is dropped and the report lists the part (`shown_by_assumption`). A part for which
     nothing changes is listed too (`without_a_second_look`).
@@ -356,12 +367,12 @@ The check found real problems while it was built (Tailwind's `-z-1` is `calc(1 *
   - A word that can mean something else (`.active`, `.show`) counts on the trigger of a closed item
     only when its rule brings the panel into view or nothing else on the page fits the selector.
     A trigger that shares such a class with the links of a menu keeps its closed look.
-  - A state class on an element around a tab (`<li class="active"><a role="tab">`) is not read, and
-    no field of the report says so: every tab keeps its captured look, whichever is selected.
-  - What a control does to elements that are not part of it (the prices next to a switch) is not
-    translated: they keep the captured look in both of its states. A member looks as if the others
-    were off (the other questions dimmed by `:has(.item[data-open])` are not dimmed). Where the
-    capture shows such an effect, the elements are counted (`changed_by_another_member`).
+  - Without a record, a state class on an element around a tab (`<li class="active"><a role="tab">`)
+    is not read, and no field of the report says so: every tab keeps its captured look, whichever
+    is selected. Nor is what a control does to elements that are not part of it (the prices next to
+    a switch): they keep the captured look in both of its states. And a member looks as if the
+    others were off (the other questions dimmed by `:has(.item[data-open])` are not dimmed). Where
+    the capture shows such an effect, the elements are counted (`changed_by_another_member`).
   - Several nested controls that are on at once are taken to add up.
 - `hover:` utilities and hover recipe states are wrapped in `@media (hover: hover)`; the
   original's sticky `:hover` on touch devices is not reproduced.

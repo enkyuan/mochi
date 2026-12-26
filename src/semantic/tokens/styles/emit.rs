@@ -248,7 +248,7 @@ impl Block {
 
     fn strength(&self) -> u32 {
         u32::from(self.state.is_some_and(|s| s != State::ReducedMotion))
-            + u32::from(self.gate.is_some())
+            + self.gate.as_ref().map_or(0, Gate::conditions)
     }
 }
 

@@ -228,10 +228,18 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         })
         .collect::<Result<Vec<(Capture, PageAnalysis)>>>()?;
 
+    let operated: Vec<bool> = (pages.iter())
+        .map(|(_, a)| a.doc.recorded.operated)
+        .collect();
+
     // Then the styles: the translation decides which class names the markup carries.
     let mut gaps_styles: Vec<String> = Vec::new();
     let mut translation = if opts.tokens && opts.styles == StyleSource::Translated {
-        let rebuilt = pages.iter().map(|(_, a)| switches::collect(a)).collect();
+        let rebuilt = pages.iter().map(|(_, a)| styles::Rebuilt {
+            switches: switches::collect(a),
+            recorded: a.doc.recorded.clone(),
+        });
+        let rebuilt = rebuilt.collect();
         match styles::translate_routes(capture_dir, &plans, rebuilt, None) {
             Ok(t) => Some(t),
             Err(e) => {
@@ -421,7 +429,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         }
         if inv.patterns_without_composition > 0 {
             gaps.push(format!(
-                "{}: {} recognized pattern(s) have no composition emitter and render as plain markup (see the per-route report)",
+                "{}: {} recognized pattern(s) render as plain markup (the per-route report says why)",
                 plan.path, inv.patterns_without_composition
             ));
         }
@@ -538,6 +546,10 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
                         "closed panels left as captured, as the open one would move without them: choosing another shows nothing",
                         &s.closed_in_place,
                     ),
+                    (
+                        "seen to change the page elsewhere, which is not written",
+                        &s.left_out_elsewhere,
+                    ),
                 ] {
                     if !which.is_empty() {
                         text.push_str(&format!("; {what}: {}", which.join(", ")));
@@ -546,7 +558,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
                 gaps.push(text);
             }
         }
-        gaps.push("styles: how a control looks open, selected or pressed is derived for the controls the project rebuilds and for <details>, from the stylesheets and from members captured in that state; it was not observed (the capture operates nothing). Everything else keeps the state the capture showed".into());
+        gaps.push("styles: how a control looks open, selected or pressed is written for the controls the project rebuilds and for <details>: as it was seen when they were operated, else as the stylesheets and members captured in that state have it. Everything else keeps the state the capture showed".into());
     } else if opts.tokens {
         match super::tokens::pipeline::run(capture_dir, &Default::default()) {
             Ok(out) => {
@@ -720,8 +732,14 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         ));
     }
 
+    let pages = operated.len();
+    let seen = match operated.iter().filter(|o| **o).count() {
+        0 => "the capture operated none of them, so what a script adds on use is absent (`mochi operate` records it)".to_owned(),
+        all if all == pages => "they do what was seen when they were operated".to_owned(),
+        some => format!("they do what was seen when they were operated, on {some} of {pages} routes: on the others what a script adds on use is absent (`mochi operate` records it)"),
+    };
     gaps.extend([
-        "behavior: no original script runs. Controls that were recognized are Base UI compositions with the state the captured bundle showed; every other interactive behavior (animation, scroll effects, forms, analytics) is absent".into(),
+        format!("behavior: no original script runs. Controls that were recognized are Base UI compositions that start as the capture shows them; {seen}. Every other interactive behavior (animation, scroll effects, forms, analytics) is absent"),
         "motion: entrance, scroll and state animations are not translated (milestone: src/semantic/motion)".into(),
         "graphics: canvas, WebGL and video elements are markup only, with no drawing code or shaders (milestone: src/semantic/graphics, `mochi lift`)".into(),
         "responsive: each route renders the DOM of one evidence viewport; DOM that differs between viewports is not merged".into(),
@@ -858,7 +876,8 @@ fn readme(r: &ProjectReport) -> String {
          compositions and data modules per route under `src/components/<route>/` and `src/data/<route>/`, \
          assets under `public/` with provenance in `.mochi/provenance/assets.json`.\n\n\
          It is **not** a finished conversion. {} The controls in the compositions work. What else a script did \
-         on the original is absent: motion, canvas/WebGL, content it loads, and controls that stayed plain markup. \
+         on the original is absent: motion, canvas/WebGL, content that no control was seen to show, and controls \
+         that stayed plain markup. \
          Read `.mochi/semantic/project.report.md` for every recognized pattern, inventory count and gap before \
          relying on it.\n\n```sh\nbun install --frozen-lockfile\nbun run check\nbun run build\nbun run dev   # http://127.0.0.1:3000\n```\n",
         r.capture,

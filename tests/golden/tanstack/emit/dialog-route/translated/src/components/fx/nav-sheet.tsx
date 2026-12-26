@@ -33,7 +33,7 @@ export function NavSheet({ pathname }: Props) {
       <DialogTrigger
         className="tw-button tw-nav-trigger"
         aria-label={open ? 'Close menu' : 'Open menu'}
-       />
+      />
       <DialogPortal keepMounted>
         <DialogPopup
           className="tw-div tw-nav-sheet"

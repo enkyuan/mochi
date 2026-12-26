@@ -20,6 +20,7 @@ runnable app: merge them into an exported project (`@/` alias, React 19,
 | Stage | Module | Evidence |
 | --- | --- | --- |
 | IR | `semantic::ir` | captured DOM + computed style; effective role (HTML-AAM table), accessible name (labelledby > label > native > content > title), ARIA state, inert/hidden. Node ids are capture node indices. |
+| Operated controls | `semantic::patterns::recorded` | What each control did when the capture opened it ([operate.md](operate.md)): the menu it added, the panel it showed, the texts it changed. Those nodes are numbered on from the page's own and are part of the same tree, so every later stage reads a menu like the rest of the page. |
 | Script facts | `semantic::js` | oxc AST of the page's own bundles (`capture.resources`, same host): `useState` pairs, `jsx(..)` call sites with static props, class tokens (state-dependent ones separated), handlers resolved through symbol tables (toggle, set key, toggle key), `.map` loops with static item lists, `Escape` listeners, `matchMedia` listeners with their guard, scroll-lock assignments, `useEffect` dependency effects. React Compiler memo-cache reads are not treated as definitions. |
 | Linking | `semantic::patterns::Links` | DOM element ↔ JSX site by shared class tokens, literal props, literal text; component call sites kept apart from the intrinsic element inside; wrappers without classes inherit the parent site of linked children. Ties are *ambiguous* and link nothing. |
 | Recognition | `semantic::patterns` | `RULES` table: candidate selector + required / supporting / contra (veto) checks with weights. Confidence = 0.5 + 0.5·(supporting − contra)/Σsupporting once all required checks pass. First accepting rule claims an element. |
@@ -30,16 +31,18 @@ runnable app: merge them into an exported project (`@/` alias, React 19,
 
 | Rule | Base UI | Main evidence |
 | --- | --- | --- |
+| `recorded.menu`, `recorded.select`, `recorded.combobox`, `recorded.dialog`, `recorded.alert-dialog`, `recorded.popover`, `recorded.tooltip`, `recorded.navigation-menu`, `recorded.menubar` | the primitive of that name | The control was seen to add it. The role of what it added decides; without one, whether it covers the window (dialog), came with the pointer and holds nothing to click (tooltip), or floats over the page (popover). Several that open with the pointer in one navigation are one `NavigationMenu`. These go before every other rule. |
+| `dialog.element` | none | The browser's own `<dialog>`. It stays one: its buttons get `command="show-modal"` or `close` and `commandfor`, which need no script. |
 | `dialog.role`, `alert-dialog.role` | `Dialog` / `AlertDialog` | role, `aria-modal`, fixed layering, inert while closed, bundle state. Trigger from `aria-controls`/`aria-owns` or from the handler that toggles the bundle's open state. Escape, scroll lock, focus trap are *provided*; media-query/route resets stay app code. |
 | `tabs.tablist` | `Tabs` | tablist + tabs, `aria-controls` panels, one selected. Link tabs render as `<a>`. |
 | `toggle-group.pressed`, `toggle.pressed` | `ToggleGroup` / `Toggle` | sibling `aria-pressed` buttons. |
 | `accordion.disclosure-group`, `collapsible.disclosure` | `Accordion` / `Collapsible` | `aria-expanded` + panel (`aria-controls`, labelledby, adjacent sibling); single/multiple and "open item cannot be closed" from the handler (`SetKey` vs `ToggleKey`). |
 | `navigation-menu.hover-state` | `NavigationMenu` | pointer-enter handlers that set one state to distinct keys. |
 | `navigation-menu.popup-links` | `NavigationMenu` | `aria-haspopup` triggers inside a navigation landmark whose popups are mostly links (recognized; **not emitted yet**). |
-| `popover.haspopup`, `menu.role`, `menubar.role`, `tooltip.role` | `Popover`, `Menu`, `Menubar`, `Tooltip` | recognized; no composition emitter yet (the `ui` wrapper is). |
-| `switch.role`, `checkbox.role`, `radio-group.*` | `Switch`, `Checkbox`, `RadioGroup` | roles / native inputs. |
-| `combobox.editable`, `select.combobox` | `Combobox`, `Select` | editable vs non-editable combobox, native `<select>`. |
-| `field.native`, `button.native` | `Field`, `Button` | native form controls and buttons. |
+| `popover.haspopup`, `menu.role`, `menubar.role`, `tooltip.role` | `Popover`, `Menu`, `Menubar`, `Tooltip` | roles and `aria-haspopup`, with what the page holds for them. Written when the page has what they open; a tooltip only when it was seen. |
+| `switch.role`, `checkbox.role`, `radio-group.*` | `Switch`, `Checkbox`, `RadioGroup` | roles / native inputs. A native input stays native. |
+| `combobox.editable`, `select.combobox` | `Combobox`, `Select` | editable vs non-editable combobox. A native `<select>` stays native. |
+| `field.native`, `button.native` | `Field`, `Button` | a text field with its label; a button that was seen to do something where it stands, such as copy a command. Every other button stays plain markup. |
 
 Every interactive element no rule accepts is listed under *Unrecognized* with
 the reason and the rules that nearly matched.
@@ -104,8 +107,10 @@ one stack and `--frozen-lockfile` stays valid. Nothing under `src/export*` is to
 
 ### Controls that change their look
 
-A capture shows every control in one state. For the controls that become components, the project
-also holds the other one, so a tab shows its panel and a question its answer:
+A snapshot shows every control in one state. For the controls that become components, the project
+also holds the other one, so a tab shows its panel and a question its answer. How that looks is
+taken from what the capture saw when it operated the control ([operate.md](operate.md)). What nobody
+saw is worked out:
 
 1. `patterns::linked` finds content that no ARIA ties to its buttons. Tabs without a `tabpanel`
    and rows of `aria-pressed` buttons are matched with a group of like siblings nearby, one per
@@ -113,7 +118,8 @@ also holds the other one, so a tab shows its panel and a question its answer:
    report says that position is the only tie.
 2. `semantic::switches` lists each control that is placed in the project, member by member: which
    element becomes which part and which attribute Base UI sets there (`data-open` on an accordion
-   item, `data-panel-open` on its trigger, `data-active` on a tab, `data-hidden` on its panel).
+   item, `data-panel-open` on its trigger, `data-active` on a tab, `data-hidden` on its panel,
+   `data-popup-open` on what opens a menu).
 3. The style translation resolves every element of a control in both states and writes the
    difference behind that attribute ([tokens.md](tokens.md), *Controls*).
 4. The emitters leave out the captured state (`data-state`, `aria-hidden`, `--open`). A panel or
@@ -123,12 +129,34 @@ also holds the other one, so a tab shows its panel and a question its answer:
    of the page does it, those the style translation adds and reports (`closed_by_assumption`). One
    with `hidden="until-found"` is `hiddenUntilFound`.
 
-Measured with [the comparison command](duplication.md) on three pages of each site: of the hovers
-and clicks that change the original, the copy does the same for 52 of 61 on Natural, 20 of 26 on
-astro.build and 0 of 4 on Infinite Garden. Before these steps existed it was 0, 1 and 0. The rest
-is mostly a menu, a list or a code sample that a script fetches or builds on use, which a capture
-does not have because it operates no control, and controls that are not placed as a component, such
-as a `radiogroup`. `--captured-css` keeps the captured class names and with them the captured state.
+`--captured-css` keeps the captured class names and with them the captured state.
+
+### What a control opens and changes
+
+What a script adds when a control is operated is written with the parts of Base UI, from the markup
+it had then:
+
+- **Its place in the page** is the one it had, so the styles that reached it there still do:
+  `Portal` gets the element of that place as its `container`. Something that lies over the page and
+  stands at its end, such as a dialog, goes where Base UI puts it by itself.
+- **Its place on the screen** follows from the styles of the original where these say it. Where a
+  script had measured it, Base UI measures, with the side, the alignment and the distance that were
+  recorded.
+- **What else changes** is written by the component that holds the state, each thing as a condition
+  on it: `{copied ? 'Copied!' : 'Copy'}`, an element that comes or goes, an attribute. The component
+  then stands for the smallest part of the page around all of it. What is more than 150 elements
+  away, or belongs to another component, is left out and listed as a gap.
+- **What looks different elsewhere** while something is open or chosen gets classes for it, such as
+  `group-has-data-popup-open/page:overflow-hidden`. They name the control
+  (`group-has-[:where(.search-dialog)[data-popup-open]]/page:`) where another one like it does
+  something else.
+- **Several controls** that do the same share one component. Those that do not get one each.
+- **What the browser does by itself** it goes on doing: `<details>`, `popover` with `popovertarget`,
+  native inputs, and `<dialog>`, whose buttons say `command="show-modal"` and `commandfor`
+  ([supported by the current browsers](https://developer.mozilla.org/en-us/docs/web/api/invoker_commands_api)).
+
+What a choice in a list or a menu leads to was not recorded, so it is left to `onValueChange` and
+`onClick`; the component says which option is chosen and nothing more.
 
 `scripts/semantic/verify-project.sh <project> / /pay ...` runs the three commands and then
 server-renders each route.
@@ -230,15 +258,17 @@ reimplemented) and how the frame-time and scroll inputs are taken. Needs review 
 
 ## Known gaps (kept explicit in the report)
 
-- Initial state of one viewport only. How a control looks in its other state is worked out from
-  the stylesheets (*Controls that change their look*); content that a script adds on use is absent.
+- The DOM of one viewport. Without recorded states ([operate.md](operate.md)) the other state of a
+  control is worked out from the stylesheets (*Controls that change their look*), and content that
+  a script adds on use is absent.
 - Only React/JSX bundles yield script facts; hand-written DOM scripts do not.
 - Tabs without `tabpanel` keep panel content outside the component unless it is found by position.
-- Hover-menu dropdown bodies are rendered by script and absent from the capture.
-- Trigger icons that a script swaps with the state, pointer-intent timing: not recovered. Icons
-  that the page's CSS swaps are. Links inside a nested accordion that close the dialog get an
-  `onNavigate` prop; close handlers with no linked element, or inside repeated-structure
-  components, are listed as gaps.
+- Without recorded states, the menus of a navigation that a script renders on hovering are absent.
+- Without recorded states, trigger icons that a script swaps with the state are not recovered;
+  icons that the page's CSS swaps are. How long the pointer has to rest on a button before
+  something opens is not measured: the project says a tenth of a second.
+- Links inside a nested accordion that close the dialog get an `onNavigate` prop; close handlers
+  with no linked element, or inside repeated-structure components, are listed as gaps.
 - Accordion without a heading emits no `Accordion.Header`; the runtime behavior
   of that arrangement is not exercised.
 - A control that is recognized but not placed as a component keeps the state the capture showed;
@@ -248,8 +278,9 @@ reimplemented) and how the frame-time and scroll inputs are taken. Needs review 
 - A root-relative asset reference in an emitted file with no file under `public/` is counted as
   not copied and listed (`refs::dangling`, independent of what the resolver was asked).
 - Utility-class detection for naming is a prefix/digit heuristic.
-- `popup-links` navigation, Popover, Menu, Tooltip, Select, Combobox, Checkbox
-  and Field are recognized but have no composition emitter yet.
+- `popup-links` navigation is recognized but has no composition emitter yet. A menu, a list or a
+  dialog that the page does not hold, and that was not opened during the capture, stays plain
+  markup. So does one that the page shows all the time although its button says it is closed.
 
 ## Later milestones and file boundaries (disjoint file sets)
 
@@ -259,6 +290,5 @@ reimplemented) and how the frame-time and scroll inputs are taken. Needs review 
 | Canvas/WebGL → named modules with owned shader source, `mochi lift` geometry | `src/semantic/graphics/**` | `canvas` nodes, `surfaces`, `lift` manifests |
 | Reconstructed assets | `src/semantic/assets/**` | capture `site/` and `resources` |
 | Styles bridge | `impl StyleBridge` in `src/semantic/tokens/bridge.rs` | `semantic::tokens::TokenSet` |
-| Remaining composition emitters | `src/semantic/emit/{popover,menu,select,...}.rs` | `semantic::patterns::Match` |
 | Shared layout routes (header/footer duplicated per route today) | `src/semantic/layout/**` | the per-route component files `project` writes |
 | Responsive variants (one evidence viewport per route today) | `src/semantic/responsive/**` | `Doc` per viewport from `evidence::load` |

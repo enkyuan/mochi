@@ -2,9 +2,15 @@
 //! compositions import those wrappers, carry typed props and data modules, and
 //! keep behavior the original implemented by hand and Base UI does not provide
 //! (route-change close, media-query close, accordion reset) as explicit app code.
+mod choice;
+mod draft;
+mod effects;
 mod jsx;
 mod naming;
 mod patterns;
+mod plan;
+mod popup;
+mod region;
 mod ts;
 mod ui;
 
@@ -17,8 +23,11 @@ pub use jsx::{
     OriginalClasses, P_CLOSERS, StyleBridge, element_props, inline_style_props, is_script_hook,
     paragraph_holds_block, ts_string as ts_string_lit,
 };
-pub use patterns::supported;
+pub use ts::kebab;
 pub use ui::wrapper_name;
+
+/// The attribute of a button that does something itself while that lasts.
+pub(crate) use choice::flag_attribute;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EmittedComponent {
@@ -141,6 +150,16 @@ pub struct Emitted {
     /// markup of every other match is plain, in the state the capture shows.
     #[serde(skip)]
     pub placed_matches: BTreeSet<usize>,
+    /// Windows of the browser's own, which buttons of the page tell it to open.
+    #[serde(skip)]
+    pub native: BTreeSet<usize>,
+    /// The element that says which member of such a component is on (`data-value`), by match:
+    /// something outside the members looks different with each.
+    #[serde(skip)]
+    pub signs: BTreeMap<usize, crate::semantic::ir::NodeId>,
+    /// What a component puts at the end of the page although the page has it somewhere else.
+    #[serde(skip)]
+    pub portaled: BTreeSet<crate::semantic::ir::NodeId>,
 }
 
 pub struct EmitOptions<'a> {

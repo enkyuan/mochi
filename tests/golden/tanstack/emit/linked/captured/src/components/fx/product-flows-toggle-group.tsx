@@ -19,11 +19,11 @@ export function ProductFlowsToggleGroup({ defaultValue = ["hold-funds"], ...prop
       defaultValue={defaultValue}
       {...props}
     >
-      <Toggle value='hold-funds' className="flow">
+      <Toggle value="hold-funds" className="flow">
         <span>Hold funds</span>
       </Toggle>
       {' '}
-      <Toggle value='move-money' className="flow">
+      <Toggle value="move-money" className="flow">
         <span>Move money</span>
       </Toggle>
     </ToggleGroup>

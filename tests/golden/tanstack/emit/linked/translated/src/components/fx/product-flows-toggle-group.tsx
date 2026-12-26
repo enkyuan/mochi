@@ -37,11 +37,11 @@ export function ProductFlowsToggleGroup({ defaultValue = 'hold-funds' }: { defau
         value={[value]}
         onValueChange={([next]) => next && setValue(next as ProductFlowsToggleGroupValue)}
       >
-        <Toggle value='hold-funds' className="tw-button tw-flow">
+        <Toggle value="hold-funds" className="tw-button tw-flow">
           <span className="tw-span">Hold funds</span>
         </Toggle>
         {' '}
-        <Toggle value='move-money' className="tw-button tw-flow">
+        <Toggle value="move-money" className="tw-button tw-flow">
           <span className="tw-span">Move money</span>
         </Toggle>
       </ToggleGroup>

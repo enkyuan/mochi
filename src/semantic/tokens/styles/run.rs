@@ -8,7 +8,7 @@ use super::super::eval::Metrics;
 use super::super::inventory::semantic_class;
 use super::super::pipeline::{self, Output};
 use super::super::plan::{Options, TokenSet};
-use super::super::selector::Simple;
+use super::super::selector::{Dom, Simple};
 use super::super::verify::{environment, theme_as_root_sheet, theme_definitions};
 use super::align;
 use super::classes::Theme;
@@ -24,10 +24,12 @@ use super::switches::{
 };
 use super::tailwind;
 use super::verify::{Expected, RevealRanges, StyleCheck, check, unreachable_state_rules};
+use crate::evidence::operated::Recorded;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Default)]
 pub struct StyleOptions {
@@ -46,6 +48,8 @@ pub struct StyleOptions {
     /// The controls the project rebuilds, with the attribute each part carries at run time: their
     /// open and selected looks become variants on those attributes. `<details>` needs no entry.
     pub switches: Vec<Switch>,
+    /// What operating the controls of the page showed: the switches say which state is theirs.
+    pub recorded: Arc<Recorded>,
 }
 
 impl StyleOptions {
@@ -57,6 +61,7 @@ impl StyleOptions {
             reserved_names: BTreeSet::new(),
             viewport_overlays: true,
             switches: Vec::new(),
+            recorded: Arc::default(),
         }
     }
 }
@@ -107,6 +112,8 @@ pub struct SwitchStats {
     /// (`.list:has(.item.is-open) .item`). Such effects are not translated: the first keep the
     /// captured look, the second look as if the others were off.
     pub changed_by_another_member: usize,
+    /// Controls that were seen to change something elsewhere on the page that is not written.
+    pub left_out_elsewhere: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -607,13 +614,13 @@ impl Resolver<'_> {
 }
 
 /// To compare declared values of an element with its computed style.
-fn metrics(snap: &Snapshot, computed: &BTreeMap<String, String>) -> Metrics {
+fn metrics(snap: &Snapshot, width: u32, computed: &BTreeMap<String, String>) -> Metrics {
     let px = |v: &String| v.strip_suffix("px")?.parse().ok();
     let root = snap.root_font_size_px().unwrap_or(16.0);
     Metrics {
         font_size: computed.get("font-size").and_then(px).unwrap_or(root),
         root_font_size: root,
-        vw: f64::from(snap.width),
+        vw: f64::from(width),
         vh: f64::from(snap.height),
         layout_rounding: false,
     }
@@ -649,6 +656,22 @@ fn settled_looks<'a>(
 }
 
 /// The first few of a list, for a sentence.
+/// Pseudo-elements that the browser makes by itself.
+const MADE_BY_THE_BROWSER: [&str; 3] = ["backdrop", "marker", "placeholder"];
+
+/// Does the browser make this pseudo-element for an element?
+fn has_pseudo(snap: &Snapshot, node: usize, pseudo: &str) -> bool {
+    let tag = snap.tag(node);
+    match pseudo {
+        "backdrop" => tag == "dialog" || snap.attr(node, "popover").is_some(),
+        "placeholder" => {
+            matches!(tag, "input" | "textarea") && snap.attr(node, "placeholder").is_some()
+        }
+        "marker" => matches!(tag, "li" | "summary"),
+        _ => false,
+    }
+}
+
 fn some_of(list: &[String]) -> String {
     let distinct: BTreeSet<&str> = list.iter().map(String::as_str).collect();
     let mut out: Vec<&str> = distinct.iter().take(6).copied().collect();
@@ -775,13 +798,13 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         }
     };
     let out: Output = pipeline::run(capture_dir, &opts.tokens)?;
-    let corpus = Corpus::load(capture_dir)?;
+    let mut corpus = Corpus::load(capture_dir)?;
     let file_name = page.file_name().context("page path has no file name")?;
-    let snap: &Snapshot = corpus
-        .snapshots
-        .iter()
-        .find(|s| s.file.file_name() == Some(file_name))
+    let at = (corpus.snapshots.iter())
+        .position(|s| s.file.file_name() == Some(file_name))
         .with_context(|| format!("no snapshot {} in the capture", page.display()))?;
+    corpus.snapshots[at].attach_recorded(opts.recorded.clone());
+    let snap: &Snapshot = &corpus.snapshots[at];
 
     let central_text = out
         .files
@@ -876,18 +899,18 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             .collect()
     };
 
+    let named_pseudo: BTreeSet<String> = (cascades.iter().flat_map(|c| &c.rules))
+        .filter_map(|r| r.complex.pseudo_element().map(str::to_owned))
+        .collect();
     lap("cascades built");
     // Per-element layers.
-    let nodes: Vec<usize> = snap
-        .elements()
-        .filter(|&n| !SKIPPED_TAGS.contains(&snap.element(n).map_or("", |e| e.tag.as_str())))
-        .collect();
     let mut parts: Vec<Parts> = Vec::new();
     let mut state_sensitive: BTreeSet<usize> = BTreeSet::new();
     let mut untranslated = Untranslated::default();
     let mut recipes = RecipeStats::default();
     let mut arbitrary_by_property: BTreeMap<String, usize> = BTreeMap::new();
-    let captured_ix = bounds.iter().rposition(|&b| b <= snap.width).unwrap_or(0);
+    let interval = |width: u32| bounds.iter().rposition(|&b| b <= width).unwrap_or(0);
+    let captured_ix = interval(snap.width);
     // The controls of the page: what the original changes when one is operated, and the page's
     // DOM in every combination an element has to be resolved in.
     let switch_plan = {
@@ -896,12 +919,20 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         switches.extend(native_details(snap, next));
         SwitchPlan::new(snap, &cascades[0], switches)
     };
+    let nodes: Vec<usize> = snap
+        .elements()
+        .filter(|&n| !SKIPPED_TAGS.contains(&snap.element(n).map_or("", |e| e.tag.as_str())))
+        .filter(|&n| switch_plan.has(n))
+        .collect();
     let shown_on = switch_plan.shown();
     let pages = switch_plan.pages(snap, &shown_on, Some);
     let alone = switch_plan.alone(snap, &shown_on);
     let mut switch_stats = SwitchStats {
         members: switch_plan.switches.len(),
         captured_on: shown_on.iter().filter(|on| **on).count(),
+        left_out_elsewhere: (switch_plan.left_out.iter())
+            .map(|(label, why)| format!("{label}: {why}"))
+            .collect(),
         ..Default::default()
     };
     for edit in switch_plan.edits.iter().flatten() {
@@ -1070,7 +1101,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                     None => layer_of(cascade, other, o, recover),
                 };
                 if let Some(c) = recover.filter(|_| !at_capture.undecided.is_empty()) {
-                    let plan = undecided_plan(&at_capture, c, &metrics(other, c));
+                    let plan = undecided_plan(&at_capture, c, &metrics(other, other.width, c));
                     at_capture.apply_undecided(&plan);
                     for (layer, states) in &mut looks {
                         for l in std::iter::once(layer).chain(states.values_mut()) {
@@ -1179,6 +1210,9 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 untranslated.canvas_elements += 1;
             }
             let recover = snap.computed(node);
+            // What a control showed may have been seen at another width.
+            let seen_at = snap.seen_at(node);
+            let captured_ix = interval(seen_at);
             let resolver = Resolver {
                 snap,
                 cascades,
@@ -1207,7 +1241,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 None => layer_of(&cascades[captured_ix], snap, node, recover),
             };
             if let Some(c) = recover.filter(|_| !at_capture.undecided.is_empty()) {
-                let plan = undecided_plan(&at_capture, c, &metrics(snap, c));
+                let plan = undecided_plan(&at_capture, c, &metrics(snap, seen_at, c));
                 at_capture.apply_undecided(&plan);
                 for (.., (rest, states)) in &mut looks {
                     for l in rest.iter_mut().chain(states.values_mut().flatten()) {
@@ -1390,7 +1424,8 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             }
             // What a control does to an element that is not part of it, or a member to the others
             // (`.list:has(.item.is-open) .item`): the look cannot follow it.
-            let changed_by_another_member = shown_on.contains(&true) && {
+            let resting = snap.added_by(node).is_none();
+            let changed_by_another_member = resting && shown_on.contains(&true) && {
                 let c = &cascades[captured_ix];
                 let own = EditedDom {
                     inner: snap,
@@ -1516,6 +1551,9 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 // One that is only there while a control is on is not in the capture.
                 keys.extend(["before", "after"]);
             }
+            // The capture has no styles of these, and they show without any content of their own.
+            let made = MADE_BY_THE_BROWSER.into_iter();
+            keys.extend(made.filter(|p| named_pseudo.contains(*p) && has_pseudo(snap, node, p)));
             for key in keys {
                 let pseudo_style = element.pseudo.get(key).map(|s| &snap.styles[*s]);
                 let mut layers = looks.iter().map(|(_, overrides, _)| {
@@ -1546,6 +1584,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                         .is_some_and(|v| !matches!(v.trim(), "none" | "normal"))
                 };
                 if pseudo_style.is_none()
+                    && matches!(key, "before" | "after")
                     && !rest
                         .iter()
                         .chain(gated.iter().flat_map(|(_, g)| &g.rest))
@@ -1762,6 +1801,8 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             Err(e) => bail!("could not ask Tailwind which recipe names it generates CSS for: {e}"),
         }
     }
+    // A class that only names a control must not bring a look with it.
+    forbidden.extend(switch_plan.called(&used_gates).into_values());
     let mut taken: BTreeSet<String> = opts.reserved_names.clone();
     let mut recipe_of: HashMap<String, String> = HashMap::new();
     for p in pending {
@@ -1837,10 +1878,11 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         }
     }
 
-    // The parts whose state an element inside them reads.
-    for node in switch_plan.marked(&used_gates) {
+    // The parts whose state an element inside them reads, and the controls others ask for.
+    let groups = switch_plan.marked(&used_gates).into_iter();
+    let groups = groups.map(|node| (node, format!("group/{}", switch_plan.markers[&node])));
+    for (node, marker) in groups.chain(switch_plan.called(&used_gates)) {
         if let Some(own) = classes.get_mut(&node) {
-            let marker = format!("group/{}", switch_plan.markers[&node]);
             *own = if own.is_empty() {
                 marker
             } else {
@@ -1926,7 +1968,10 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     let (state_rule_count, state_rule_examples) = unreachable_state_rules(&cascades[0]);
     untranslated.state_rules_on_ancestors_or_pseudo_elements = state_rule_count;
     untranslated.state_rule_examples = state_rule_examples;
-    let supported = ["before", "after"];
+    let supported: Vec<&str> = MADE_BY_THE_BROWSER
+        .into_iter()
+        .chain(["before", "after"])
+        .collect();
     let mut other_pseudo = BTreeSet::new();
     let mut other_pseudo_count = 0;
     for rule in &cascades[0].rules {
@@ -2109,7 +2154,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     };
 
     let mut gaps = vec![
-        "Pseudo-elements other than ::before/::after, and state selectors that sit on an ancestor (`.card:hover .title`) or on a pseudo-element, are not translated; see untranslated.".to_string(),
+        "Pseudo-elements other than ::before, ::after, ::placeholder, ::marker and ::backdrop, and state selectors that sit on an ancestor (`.card:hover .title`) or on a pseudo-element, are not translated; see untranslated.".to_string(),
         "Only hover, focus, focus-visible and active are forced, one at a time on the element itself; combinations (hover + focus) are not.".to_string(),
         "States set by script (open, selected, pressed) are translated for the controls the project rebuilds and for `<details>` (see switches); anywhere else their styles exist only as far as the captured state shows.".to_string(),
         "Widths are sampled at a representative of every interval between the media-query thresholds, plus one pixel below each; viewport height, orientation, resolution and container queries are not varied.".to_string(),
@@ -2431,13 +2476,7 @@ mod tests {
         assert!(btn.contains("cursor-pointer"), "{btn}");
         // The bridge hands the classes to the emitter and counts what it did not cover.
         let bridge = p.bridge();
-        let doc = crate::semantic::ir::Doc {
-            url: String::new(),
-            title: String::new(),
-            viewport: None,
-            nodes: vec![],
-            by_id: Default::default(),
-        };
+        let doc = crate::semantic::ir::Doc::from_html("");
         use crate::semantic::emit::StyleBridge;
         assert_eq!(bridge.class_name(&doc, 6, &["btn".into()]), *btn);
         assert_eq!(

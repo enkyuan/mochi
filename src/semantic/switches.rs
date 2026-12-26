@@ -7,9 +7,9 @@
 //! component is not placed in the project stays plain markup in its captured state and is left
 //! out.
 use super::PageAnalysis;
-use super::emit::{self, EmitOptions, StyleBridge};
+use super::emit::{self, EmitOptions, StyleBridge, kebab};
 use super::ir::{Doc, NodeId};
-use super::patterns::{Match, Part, Primitive};
+use super::patterns::{Match, NATIVE_DIALOG, Part, Primitive, is_shut};
 use super::tokens::styles::switches::{Holder, Role, Switch, SwitchKind};
 
 /// Stands in for the style translation, which needs the switches first: where a component goes
@@ -35,13 +35,36 @@ pub fn collect(a: &PageAnalysis) -> Vec<Switch> {
             ..Default::default()
         },
     );
-    a.recognition
-        .matches
+    let there = |id: &usize| emitted.placed_matches.contains(id) || emitted.native.contains(id);
+    let placed = a.recognition.matches.iter().filter(|m| there(&m.id));
+    // Two numbers for each: what it opens can hold a choice of its own.
+    let all = placed.enumerate().flat_map(|(at, m)| {
+        let sign = emitted.signs.get(&m.id).copied();
+        let mut all = members(&a.doc, m, 2 * at, sign);
+        for holder in all.iter_mut().flat_map(|s| &mut s.holders) {
+            holder.portal |= emitted.portaled.contains(&holder.node);
+        }
+        all.extend(options(&a.doc, m, 2 * at + 1));
+        let mut components = emitted.components.iter();
+        let component = components.find(|c| c.match_id == m.id || c.also_matches.contains(&m.id));
+        // Nothing else on the page may go by the name that asks for this control.
+        let called = component.map(|c| kebab(&c.name)).and_then(|name| {
+            let mut names = [name.clone(), format!("{name}-control")].into_iter();
+            names.find(|n| !is_a_class(&a.doc, n))
+        });
+        for switch in &mut all {
+            switch.called.clone_from(&called);
+        }
+        all
+    });
+    all.collect()
+}
+
+/// Does an element of the page have a class of this name?
+fn is_a_class(doc: &Doc, name: &str) -> bool {
+    doc.nodes
         .iter()
-        .filter(|m| emitted.placed_matches.contains(&m.id))
-        .enumerate()
-        .flat_map(|(control, m)| members(&a.doc, m, control))
-        .collect()
+        .any(|n| n.classes.iter().any(|c| c == name))
 }
 
 fn holder(node: NodeId, role: Role, attr: &'static str, noun: &'static str) -> Holder {
@@ -55,9 +78,32 @@ fn holder(node: NodeId, role: Role, attr: &'static str, noun: &'static str) -> H
     }
 }
 
+/// The options of a list that opens. One of them is chosen.
+fn options(doc: &Doc, m: &Match, control: usize) -> Vec<Switch> {
+    if !matches!(m.primitive, Primitive::Select | Primitive::Combobox) {
+        return Vec::new();
+    }
+    let items = m.parts.iter().filter(|p| p.part == "Item");
+    let option = |p: &Part| Switch {
+        label: match &p.key {
+            Some(key) => format!("{:?} option `{key}` (node {})", m.primitive, m.root),
+            None => format!("{:?} option (node {})", m.primitive, m.root),
+        },
+        kind: SwitchKind::Select,
+        control,
+        key: p.key.clone(),
+        on: doc.node(p.node).aria_bool("aria-selected") == Some(true),
+        holders: vec![holder(p.node, Role::Control, "data-selected", "option")],
+        state: None,
+        sign: None,
+        called: None,
+    };
+    items.map(option).collect()
+}
+
 /// The members of one control. Each lists its parts in the same order: members captured in
-/// different states are compared part by part.
-fn members(doc: &Doc, m: &Match, control: usize) -> Vec<Switch> {
+/// different states are compared part by part. `sign`: the element that says which one is on.
+fn members(doc: &Doc, m: &Match, control: usize, sign: Option<NodeId>) -> Vec<Switch> {
     let parts = |name: &str| -> Vec<&Part> { m.parts.iter().filter(|p| p.part == name).collect() };
     let on = |node: NodeId, attr: &str| doc.node(node).aria_bool(attr) == Some(true);
     let switch = |kind: SwitchKind, key: Option<&String>, on: bool, holders: Vec<Holder>| Switch {
@@ -70,9 +116,19 @@ fn members(doc: &Doc, m: &Match, control: usize) -> Vec<Switch> {
         key: key.cloned(),
         on,
         holders,
+        state: (m.shown.iter())
+            .find(|s| s.key.as_ref() == key)
+            .map(|s| s.state),
+        sign: sign
+            .zip(key)
+            .map(|(node, key)| (node, format!("data-value={key}"))),
+        called: None,
     };
     let trigger = |t: &Part| holder(t.node, Role::Control, "data-panel-open", "trigger");
-    let panel = |p: &Part| holder(p.node, Role::Content, "data-open", "panel");
+    // What is only there while the control is open looks as it was seen then.
+    let panel = |p: &Part| {
+        (p.node < doc.at_rest).then(|| holder(p.node, Role::Content, "data-open", "panel"))
+    };
     match m.primitive {
         Primitive::Accordion => parts("Item")
             .into_iter()
@@ -83,11 +139,13 @@ fn members(doc: &Doc, m: &Match, control: usize) -> Vec<Switch> {
                     SwitchKind::Open,
                     item.key.as_ref(),
                     on(t.node, "aria-expanded"),
-                    vec![
+                    [
                         holder(item.node, Role::Root, "data-open", "item"),
                         trigger(t),
-                        panel(p),
-                    ],
+                    ]
+                    .into_iter()
+                    .chain(panel(p))
+                    .collect(),
                 )
             })
             .collect(),
@@ -100,11 +158,13 @@ fn members(doc: &Doc, m: &Match, control: usize) -> Vec<Switch> {
                     SwitchKind::Open,
                     None,
                     on(t.node, "aria-expanded"),
-                    vec![
+                    [
                         holder(root.node, Role::Root, "data-open", "collapsible"),
                         trigger(t),
-                        panel(p),
-                    ],
+                    ]
+                    .into_iter()
+                    .chain(panel(p))
+                    .collect(),
                 )
             })
             .collect(),
@@ -194,43 +254,109 @@ fn members(doc: &Doc, m: &Match, control: usize) -> Vec<Switch> {
                 )
             })
             .collect(),
-        Primitive::Dialog => parts("Popup")
-            .into_iter()
-            .zip(parts("Trigger"))
-            .map(|(popup, t)| {
+        Primitive::RadioGroup => parts("Radio")
+            .iter()
+            .map(|r| {
                 switch(
-                    SwitchKind::Open,
-                    None,
-                    dialog_is_open(doc, popup.node, t.node),
-                    vec![
-                        Holder {
-                            portal: true,
-                            ..holder(popup.node, Role::Content, "data-open", "dialog")
-                        },
-                        holder(t.node, Role::Control, "data-popup-open", "trigger"),
-                    ],
+                    SwitchKind::Select,
+                    r.key.as_ref(),
+                    on(r.node, "aria-checked"),
+                    vec![holder(r.node, Role::Control, "data-checked", "radio")],
                 )
             })
             .collect(),
-        _ => Vec::new(),
+        Primitive::Checkbox => parts("Root")
+            .iter()
+            .map(|r| {
+                switch(
+                    SwitchKind::Select,
+                    None,
+                    on(r.node, "aria-checked"),
+                    vec![holder(r.node, Role::Control, "data-checked", "checkbox")],
+                )
+            })
+            .collect(),
+        Primitive::Button => parts("")
+            .iter()
+            .map(|b| {
+                let attr = emit::flag_attribute(doc, m);
+                switch(
+                    SwitchKind::Select,
+                    None,
+                    false,
+                    vec![holder(b.node, Role::Control, attr, "button")],
+                )
+            })
+            .collect(),
+        Primitive::Field => Vec::new(),
+        // The browser says it on the window it has itself.
+        Primitive::Dialog if m.rule == NATIVE_DIALOG => {
+            let popups = parts("Popup").into_iter().map(|p| {
+                let is_open = doc.node(p.node).has_attr("open");
+                let shown = vec![holder(p.node, Role::Content, "open", "dialog")];
+                let mut all = switch(SwitchKind::Open, None, is_open, shown);
+                all.sign = Some((p.node, "open".to_owned()));
+                all
+            });
+            popups.collect()
+        }
+        // What opens a popup says so while that is open, and so does a popup that the page has all
+        // the time.
+        Primitive::AlertDialog
+        | Primitive::Combobox
+        | Primitive::Dialog
+        | Primitive::Menu
+        | Primitive::Menubar
+        | Primitive::NavigationMenu
+        | Primitive::Popover
+        | Primitive::Select
+        | Primitive::Tooltip => {
+            let controls = m.parts.iter();
+            let controls = controls.filter(|p| matches!(p.part.as_str(), "Trigger" | "Input"));
+            let of = |t: &Part| {
+                let surface = |p: &&Part| {
+                    let list = matches!(m.primitive, Primitive::Select | Primitive::Combobox);
+                    p.key == t.key
+                        && (matches!(p.part.as_str(), "Popup" | "Content")
+                            || list && p.part == "List")
+                };
+                let popup = m
+                    .parts
+                    .iter()
+                    .find(surface)
+                    .filter(|p| p.node < doc.at_rest);
+                let content = popup.map(|p| {
+                    let noun = match m.primitive {
+                        Primitive::AlertDialog | Primitive::Dialog => "dialog",
+                        _ => "popup",
+                    };
+                    holder(p.node, Role::Content, "data-open", noun)
+                });
+                let behind = parts("Backdrop")
+                    .into_iter()
+                    .filter(|p| p.node < doc.at_rest);
+                let behind = behind.map(|p| Holder {
+                    portal: true,
+                    ..holder(p.node, Role::Content, "data-open", "backdrop")
+                });
+                let control = holder(t.node, Role::Control, "data-popup-open", "trigger");
+                switch(
+                    SwitchKind::Open,
+                    t.key.as_ref(),
+                    popup.is_some_and(|p| dialog_is_open(doc, p.node, t.node)),
+                    content.into_iter().chain(behind).chain([control]).collect(),
+                )
+            };
+            controls.map(of).collect()
+        }
     }
 }
 
 /// Does the capture show the dialog open? Its trigger may say; otherwise a closed one is out of
 /// reach, unseen or off the screen.
 fn dialog_is_open(doc: &Doc, popup: NodeId, trigger: NodeId) -> bool {
-    if let Some(expanded) = doc.node(trigger).aria_bool("aria-expanded") {
-        return expanded;
-    }
-    let n = doc.node(popup);
-    let unseen = n
-        .style("opacity")
-        .is_some_and(|o| o.parse::<f64>().is_ok_and(|o| o < 0.01));
-    let off_screen = match (n.bounds, doc.viewport) {
-        (Some(b), Some((width, _))) => b.x >= f64::from(width) || b.x + b.width <= 0.0,
-        _ => false,
-    };
-    !(doc.inert(popup) || doc.hidden(popup) || unseen || off_screen)
+    let expanded = doc.node(trigger).aria_bool("aria-expanded");
+    expanded.unwrap_or_else(|| !is_shut(doc, popup))
 }
 
 #[cfg(test)]
@@ -267,12 +393,29 @@ mod tests {
 
     #[test]
     fn a_control_that_stays_plain_markup_is_left_out() {
-        // No class, label or id names it, so no component is written.
+        // No class, label, id or word names it, so no component is written.
         assert!(
             switches(
-                r#"<div><button aria-expanded="false">More</button><div hidden>text</div></div>"#
+                r#"<div><button aria-expanded="false">+</button><div hidden>text</div></div>"#
             )
             .is_empty()
+        );
+    }
+
+    /// What asks for one control among others does so by the name of its component, which nothing
+    /// else on the page may have.
+    #[test]
+    fn a_control_is_called_what_nothing_else_on_the_page_is() {
+        let called = |around: &str| {
+            let html = format!(
+                r#"<div class="{around}"><button aria-expanded="false" aria-controls="a">More</button><div id="a" hidden>text</div></div>"#
+            );
+            switches(&html).remove(0).called
+        };
+        assert_eq!(called("about").as_deref(), Some("about-collapsible"));
+        assert_eq!(
+            called("about-collapsible").as_deref(),
+            Some("about-collapsible-control")
         );
     }
 

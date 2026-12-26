@@ -989,6 +989,45 @@ fn emitted(p: &StylePlan, node: usize) -> String {
     format!("{} {}", p.classes[&node], p.files["src/styles/recipes.css"])
 }
 
+/// The browser makes these without `content`, and the capture has no styles of them. They are
+/// written for the elements that have them.
+#[test]
+fn what_the_browser_itself_draws_around_an_element_is_translated() {
+    let nodes: Vec<RawNode> = vec![
+        (None, "html", vec![]),
+        (Some(0), "body", vec![]),
+        (Some(1), "dialog", vec![("class", "box")]),
+        (
+            Some(1),
+            "input",
+            vec![("class", "box"), ("placeholder", "Email")],
+        ),
+        (Some(1), "summary", vec![("class", "box")]),
+        (Some(1), "div", vec![("class", "box")]),
+    ];
+    let p = translate_raw(
+        &nodes,
+        FONT,
+        &[
+            ".box::backdrop { background-color: gray }",
+            ".box::placeholder { color: silver }",
+            ".box::marker { content: \"\" }",
+            ".box::selection { color: red }",
+        ],
+        json!({}),
+    );
+    verified(&p);
+    let css = &p.files["src/styles/recipes.css"];
+    for (node, wanted) in [(2, "backdrop"), (3, "placeholder"), (4, "marker")] {
+        let hook = format!(".{}::{wanted} {{", p.classes[&node]);
+        assert!(css.contains(&hook), "no `{hook}` in {css}");
+    }
+    assert_eq!(p.classes[&5], "");
+    assert_eq!(css.matches("::").count(), 3, "{css}");
+    let left = &p.report.untranslated.other_pseudo_element_examples;
+    assert_eq!(left, &[".box::selection"]);
+}
+
 #[test]
 fn elements_the_capture_lists_with_an_animation_keep_their_end_state() {
     // Computed opacity 1 is the end value of the hero's entrance animation (`animation_states`).

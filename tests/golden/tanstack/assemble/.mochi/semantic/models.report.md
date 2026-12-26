@@ -6,7 +6,7 @@
 - controls: 25 (23 bound to a Base UI primitive, 22 of them not `Button`; 1 native links; 1 unrecognized)
 - by primitive: {Accordion: 3, Button: 1, Checkbox: 1, Combobox: 3, Field: 2, Menu: 3, RadioGroup: 2, Select: 3, Switch: 2, ToggleGroup: 2, Tooltip: 1}
 - scripts: 2 bundle files loaded, 0 ambiguous DOM<->script links, parse failures: [], skipped: [("app.js", "listed as a resource but not present under site/")]
-- repeated groups: 1 (0 extractable with semantic names); emitted components: 3; patterns skipped: 10
+- repeated groups: 1 (0 extractable with semantic names); emitted components: 6; patterns skipped: 7
 
 ## Recognized patterns
 
@@ -34,7 +34,7 @@ parts: {"Item": 2, "Root": 1, "Trigger": 1}
 - evidence (Dom, +0.30) select.combobox: native select — element <select>
 - evidence (Aria, +0.20) select.combobox: accessible name — accessible name `Country` (Some(AriaLabel))
 
-### [2] Menu — `menu.role` (confidence 0.83)
+### [2] Menu — `menu.role` (confidence 1.00)
 
 root: node 38 `<div>` “Actions” 
 state: Uncontrolled { default: Some("closed"), observed_from: "capture" }
@@ -43,6 +43,7 @@ parts: {"Item": 2, "Popup": 1, "Root": 1, "Trigger": 1}
 - evidence (Aria, +0.00) menu.role: role menu — effective role `menu` (Some(Explicit))
 - evidence (Structure, +0.00) menu.role: owns menu items — 2 member(s)
 - evidence (Aria, +0.20) menu.role: accessible name — accessible name `Actions` (Some(AriaLabel))
+- evidence (Dom, +0.10) menu.role: closed in the initial capture — inert/hidden in the captured initial state
 
 ### [3] Switch — `switch.role` (confidence 1.00)
 
@@ -83,8 +84,8 @@ parts: {"Root": 1}
 ### [6] RadioGroup — `radio-group.role` (confidence 1.00)
 
 root: node 17 `<div>` “Plan” 
-props: {"defaultValue": "item-1"}
-state: Uncontrolled { default: None, observed_from: "checked radio in the capture" }
+props: {"defaultValue": "free"}
+state: Uncontrolled { default: Some("free"), observed_from: "checked radio in the capture" }
 
 parts: {"": 1, "Radio": 2}
 - evidence (Aria, +0.00) radio-group.role: role radiogroup — effective role `radiogroup` (Some(Explicit))
@@ -163,7 +164,11 @@ Near-duplicate sibling pairs (small tree edit distance, not extracted): 0
 
 ## Emitted
 
+- `src/components/models/search-combobox.tsx` ← match 0 (Combobox), no data module; name from accessible name `Search`
+  - GAP: option source (static list vs async suggestions) is not observable in the capture
+- `src/components/models/actions-menu.tsx` ← match 2 (Menu), no data module; name from accessible name `Actions`
 - `src/components/models/notify-switch.tsx` ← match 4 (Switch), no data module; name from root class `notify`
+- `src/components/models/plan-radio-group.tsx` ← match 6 (RadioGroup), no data module; name from accessible name `Plan`
 - `src/components/models/view-toggle-group.tsx` ← match 8 (ToggleGroup), no data module; name from accessible name `View`
   - GAP: ToggleGroup keeps the original aria-pressed semantics; when the buttons switch which content is visible, Tabs would be the more accurate role, but the DOM does not say so
   - GAP: the state used by the original to switch the visible content is not part of this component; bind it through value/onValueChange
@@ -173,16 +178,13 @@ Near-duplicate sibling pairs (small tree edit distance, not extracted): 0
 
 ## Skipped
 
-- match 3 (Switch): a native checkbox works without a component and stays one
-- match 0 (Combobox): no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)
-- match 1 (Select): no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)
-- match 2 (Menu): no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)
-- match 5 (Checkbox): no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)
-- match 6 (RadioGroup): no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)
-- match 7 (Tooltip): no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)
-- match 10 (Field): no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)
-- match 11 (Field): no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)
-- match 12 (Button): no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)
+- match 1 (Select): a native control works without a component and stays one
+- match 3 (Switch): a native control works without a component and stays one
+- match 5 (Checkbox): a native control works without a component and stays one
+- match 7 (Tooltip): nobody saw it open: the page shows it by its styles, if at all
+- match 10 (Field): no label stands beside it
+- match 11 (Field): no label stands beside it
+- match 12 (Button): a plain button: it needs no component of its own
 
 Dropped while rendering content: 0 inline style attributes, state classes {}.
 

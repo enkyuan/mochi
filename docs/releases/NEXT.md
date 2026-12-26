@@ -14,6 +14,16 @@ Additional unpublished changes:
 - `mochi semantic --assemble` rebuilds both states of a control: accordion and disclosure panels,
   tab panels, pressed toggles, dialogs and `<details>` show their content when operated, also where
   only its position ties the content to its buttons. Translating a page is 4 to 10 times faster.
+- `mochi clone --source-evidence` also opens the menus, tabs, dialogs and other controls of every
+  page, up to 40 per page and size, and records what each one shows and changes. It takes longer
+  for that; `--controls 0` turns it off. `mochi operate <capture>` does it for a capture that
+  exists, on the local copy of the site. See [operate.md](../operate.md).
+- `mochi semantic --assemble` writes what was recorded: content that only appears on use, such as a
+  menu fetched on hovering, a "Copied!" or a list that turns into tiles. AlertDialog, Checkbox,
+  Combobox, Field, Menu, Menubar, Popover, RadioGroup, Select and Tooltip are Base UI components in
+  the project; before, they were recognized and left as plain markup. The browser's own `<dialog>`,
+  `popover` and `<details>` stay what they are, and open without a script.
+- `::placeholder`, `::marker` and `::backdrop` rules of a site reach the rebuilt page.
 - `mochi clone` slows down when a site answers HTTP 429 and stops asking one that keeps refusing.
   An error or bot-check page can no longer be saved as one size of a page that was real before.
 - Pictures from an image service (`/_image?href=…&w=900`, `/_next/image?url=…`) keep one file per

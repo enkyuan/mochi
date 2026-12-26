@@ -438,9 +438,9 @@ fn tabs_composition_carries_typed_data_and_the_default() {
 
 #[test]
 fn unnamed_patterns_are_skipped_with_a_reason_not_given_a_generated_name() {
-    // No data-component, no usable class and no accessible name on the root.
+    // No data-component, no usable class, no accessible name on the root, and tabs of numbers.
     let doc = Doc::from_html(
-        r#"<div role="tablist"><button role="tab" aria-selected="true">A</button><button role="tab" aria-selected="false">B</button></div>"#,
+        r#"<div role="tablist"><button role="tab" aria-selected="true">1</button><button role="tab" aria-selected="false">2</button></div>"#,
     );
     let a = PageAnalysis::from_parts("x", doc, Vec::new());
     let e = emit::emit(&a, &EmitOptions::default());
@@ -745,8 +745,7 @@ fn hover_navigation_keeps_the_links_beside_its_items() {
         "the Pricing link must survive: {src}"
     );
     assert!(
-        src.contains("NavigationMenuItem value=\"products\"")
-            || src.contains("NavigationMenuItem value='products'"),
+        src.contains("NavigationMenuItem value=\"products\""),
         "{src}"
     );
     assert!(
@@ -839,8 +838,7 @@ fn link_tabs_are_not_native_buttons_and_panels_are_emitted() {
     let src = &e.files[&c.file];
     assert!(src.contains("nativeButton={false}"), "{src}");
     assert!(
-        src.contains("<TabsPanel") && src.contains("value=\"beta\"")
-            || src.contains("value='beta'"),
+        src.contains("<TabsPanel") && src.contains("value=\"beta\""),
         "{src}"
     );
     assert!(
@@ -937,18 +935,9 @@ fn a_component_never_takes_the_name_of_a_ui_wrapper() {
     let html = r#"<div class="toggle-group"><button aria-pressed="true">A</button><button aria-pressed="false">B</button></div>"#;
     let a = PageAnalysis::from_parts("x", Doc::from_html(html), Vec::new());
     let e = emit::emit(&a, &EmitOptions::default());
-    assert!(
-        e.components.iter().all(|c| c.name != "ToggleGroup"),
-        "{:?}",
-        e.components
-    );
-    assert!(
-        e.skipped
-            .iter()
-            .any(|s| s.reason.contains("no semantic name")),
-        "{:?}",
-        e.skipped
-    );
+    let names: Vec<_> = e.components.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["ABToggleGroup"]);
+    assert_eq!(e.components[0].name_source, "what it says first, `A B`");
 }
 
 #[test]
@@ -2104,6 +2093,9 @@ fn garden_and_microsoft_controls_are_recognized() {
 #[path = "support/source_fixture.rs"]
 mod source_fixture;
 
+#[path = "support/operated.rs"]
+mod operated;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 type Files = BTreeMap<String, Vec<u8>>;
@@ -2256,8 +2248,174 @@ fn golden_cases() -> Vec<(&'static str, PageAnalysis)> {
             PageAnalysis::from_parts("markup", golden_markup(), Vec::new()),
         ),
         ("nav-hover", analysis("nav-hover.html", &["nav-hover.js"])),
+        (
+            "operated",
+            PageAnalysis::from_parts("operated.html", golden_operated(), Vec::new()),
+        ),
         ("tabs-aria", analysis("tabs-aria.html", &[])),
+        (
+            "windows",
+            PageAnalysis::from_parts("windows.html", golden_windows(), Vec::new()),
+        ),
     ]
+}
+
+/// What a page has from the start and only shows: a list, a dialog with what lies behind it, a
+/// tip, and the windows that the browser has itself.
+fn golden_windows() -> Doc {
+    use operated::{click, hover, operated};
+    operated(
+        &fixture("windows.html"),
+        &[
+            click("language")
+                .sets("language", "aria-expanded", "true")
+                .sets("languages", "class", "languages languages--open"),
+            click("join")
+                .sets("page", "style", "overflow: hidden")
+                .sets("shade", "class", "shade shade--on")
+                .sets("news", "class", "news news--open")
+                .drops("news", "inert")
+                .ends("escape"),
+            click("news-close").within(1).closes(),
+            click("settings")
+                .sets("settings-box", "open", "")
+                .sets("settings-box", ":modal", "")
+                .ends("escape"),
+            click("settings-close").within(3).closes(),
+            click("terms")
+                .sets("terms-box", "open", "")
+                .sets("terms-box", ":modal", "")
+                .ends("escape"),
+            click("terms-close").within(5).closes(),
+            click("noting").sets("note", ":popover-open", ""),
+            hover("iban").sets("iban-tip", "class", "tip tip--on"),
+            click("more")
+                .removes("teaser")
+                .adds_before(
+                    "summary",
+                    "more",
+                    r#"<p class="story">It works in every browser there is.</p>"#,
+                )
+                .sets("more", "aria-expanded", "true"),
+        ],
+    )
+}
+
+/// Every kind of control with what operating it showed: most popups are added by the script of
+/// the page, the menu "Filter" and the dialog "Newsletter" are there from the start.
+fn golden_operated() -> Doc {
+    use operated::{click, hover, operated};
+    let list = |name: &str, options: &str| {
+        let all = options.split(' ').enumerate().map(|(at, option)| {
+            format!(
+                r#"<li role="option" class="option" aria-selected="{}">{option}</li>"#,
+                at == 0
+            )
+        });
+        let all: String = all.collect();
+        format!(
+            r#"<ul role="listbox" class="options" aria-label="{name}" css="position: absolute">{all}</ul>"#
+        )
+    };
+    let menu = |items: &str| {
+        let all = items.split(' ').map(|item| match item {
+            "-" => r#"<div role="separator" class="line"></div>"#.to_owned(),
+            _ => format!(r#"<button type="button" role="menuitem" class="item">{item}</button>"#),
+        });
+        let all: String = all.collect();
+        format!(r#"<div role="menu" class="menu" css="position: absolute">{all}</div>"#)
+    };
+    let window = |role: &str, title: &str, buttons: &str| {
+        format!(
+            r#"<div class="cover" css="position: fixed" box="0 0 1000 800"></div><div role="{role}" aria-modal="true" aria-labelledby="{role}-title" class="window" css="position: fixed" box="300 200 400 200"><h2 id="{role}-title">{title}</h2>{buttons}</div>"#
+        )
+    };
+    let sorts = list("Sort by", "Latest Oldest");
+    let actions = menu("Rename Duplicate - Archive");
+    let (file, edit) = (menu("New Print"), menu("Undo Redo"));
+    // Another library puts its popup at the end of the page and measures where it goes.
+    let tip = r#"<div data-radix-popper-content-wrapper="" style="position: fixed; left: 0px; top: 0px; transform: translate(100px, 248px); min-width: max-content" css="position: fixed; transform: matrix(1, 0, 0, 1, 100, 248)" box="100 248 200 90"><div class="note" data-side="bottom" data-align="start" data-state="open"><p>A page made for tests.</p><a href="/more">More</a></div></div>"#;
+    let countries = list("Countries", "Austria Belgium");
+    let profile = window(
+        "dialog",
+        "Your profile",
+        r#"<button type="button">Close</button>"#,
+    );
+    let delete = window(
+        "alertdialog",
+        "Delete the account?",
+        r#"<button type="button">Cancel</button><button type="button" id="yes">Delete</button>"#,
+    );
+    let submenu = |links: &str| format!(r#"<div class="submenu" id="submenu">{links}</div>"#);
+    let products = submenu(r#"<a href="/cards">Cards</a><a href="/accounts">Accounts</a>"#);
+    let company = submenu(r#"<a href="/about">About us</a>"#);
+    operated(
+        &fixture("operated.html"),
+        &[
+            hover("products")
+                .adds("inner", &products)
+                .sets("panel", "class", "panel panel--open")
+                .sets("panel", "style", "height: 40px"),
+            hover("company")
+                .adds("inner", &company)
+                .sets("panel", "class", "panel panel--open")
+                .sets("panel", "style", "height: 40px"),
+            click("sort")
+                .adds("sort-box", &sorts)
+                .sets("sort", "aria-expanded", "true")
+                .sets("sort-box", "data-state", "open"),
+            click("tiles")
+                .sets("tiles", "aria-checked", "true")
+                .sets("list", "class", "list list--tiles")
+                .ends("never"),
+            click("actions")
+                .adds_before("row", "holder", &actions)
+                .sets("actions", "aria-expanded", "true")
+                .ends("outside"),
+            click("filter")
+                .sets("filter", "aria-expanded", "true")
+                .drops("filter-menu", "hidden"),
+            click("what")
+                .adds("page", tip)
+                .sets("what", "aria-expanded", "true"),
+            hover("help").adds(
+                "row",
+                r#"<span role="tooltip" class="tip">Ask us anything</span>"#,
+            ),
+            click("file")
+                .adds("file-box", &file)
+                .sets("file", "aria-expanded", "true"),
+            click("edit")
+                .adds("edit-box", &edit)
+                .sets("edit", "aria-expanded", "true"),
+            click("vue")
+                .sets("vue", "aria-selected", "true")
+                .sets("react", "aria-selected", "false")
+                .says("from", "'./Button.vue'")
+                .ends("never"),
+            click("solid")
+                .sets("solid", "aria-selected", "true")
+                .sets("react", "aria-selected", "false")
+                .says("from", "'./Button.tsx'")
+                .ends("never"),
+            click("copy")
+                .sets("copy", "title", "Copied!")
+                .sets("copied", "data-visible", "true")
+                .sets("copied", "aria-hidden", "false")
+                .copies("import Button from './Button.jsx'")
+                .for_a_while(1000),
+            click("country").adds("country-box", &countries).sets(
+                "country",
+                "aria-expanded",
+                "true",
+            ),
+            click("terms").sets("terms", "aria-checked", "true"),
+            click("profile").adds("page", &profile).ends("escape"),
+            click("delete").adds("page", &delete).ends("escape"),
+            click("yes").within(16).closes(),
+            click("join").drops("news", "inert").ends("escape"),
+        ],
+    )
 }
 
 /// Everything `emit::emit` returns for a page, as files: the sources at their project paths, the
@@ -2650,13 +2808,8 @@ fn golden_project_report_names_the_framework() {
 
 #[test]
 fn golden_sets_hold_every_emitter_both_effects_and_the_two_markup_rewrites() {
-    // Every primitive a rule recognizes that has an emitter. One that no rule recognizes never
-    // reaches the emitter, so no golden of it can exist.
-    let supported: BTreeSet<Primitive> = RULES
-        .iter()
-        .map(|rule| rule.primitive)
-        .filter(|p| emit::supported(*p))
-        .collect();
+    // One that no rule recognizes never reaches the emitter, so no golden of it can exist.
+    let recognized: BTreeSet<Primitive> = RULES.iter().map(|rule| rule.primitive).collect();
     // Emitted sources only: the reports and `emitted.json` describe a rewrite in prose.
     let text = |files: &Files| -> String {
         files
@@ -2674,7 +2827,7 @@ fn golden_sets_hold_every_emitter_both_effects_and_the_two_markup_rewrites() {
         captured.push_str(&text(&files));
         translated.push_str(&text(&golden_emit(&a, &Translated).1));
     }
-    for p in supported {
+    for p in recognized {
         assert!(emitted.contains(&p), "no golden holds a {p:?} composition");
     }
     for (what, needle) in [
@@ -2921,11 +3074,11 @@ fn a_disclosure_nobody_named_takes_the_name_of_its_panel() {
     let (c, _) = with_states(&page("site-header-drawer"), &[]);
     assert_eq!(c.name, "SiteHeaderDrawer");
     assert_eq!(c.name_source, "panel id `site-header-drawer`");
-    // An id a framework made up says nothing.
+    // An id a framework made up says nothing, the button does.
     for id in ["radix-:r1:", "panel-2", "x"] {
         let a = PageAnalysis::from_parts("ids", Doc::from_html(&page(id)), Vec::new());
         let e = emit::emit(&a, &EmitOptions::default());
-        assert!(e.components.is_empty(), "{id}: {:?}", e.components);
+        assert_eq!(e.components[0].name_source, "what it says first, `m`");
     }
 }
 
@@ -2970,6 +3123,53 @@ fn content_tied_to_buttons_by_position_needs_styles_that_can_show_it() {
     let (page, files) = render(&emit::OriginalClasses);
     assert!(page.contains("bun add"), "{page}");
     assert!(!files.contains("data-active"), "{files}");
+}
+
+/// A list that is not shown and a mark that lies over the text stand between two links without
+/// parting them; a block does.
+#[test]
+fn the_space_around_what_takes_no_room_is_kept() {
+    let spaces = |css: &str| {
+        let page = format!(
+            r#"<main><p><a css="display: inline" href="/a">One</a> <span css="{css}">x</span> <a css="display: inline" href="/b">Two</a></p></main>"#
+        );
+        let a = PageAnalysis::from_parts("x", operated::operated(&page, &[]), Vec::new());
+        let options = EmitOptions {
+            page: true,
+            ..EmitOptions::default()
+        };
+        let e = emit::emit(&a, &options);
+        e.page.unwrap().jsx.matches("{' '}").count()
+    };
+    assert_eq!(spaces("display: none"), 2);
+    assert_eq!(spaces("position: absolute"), 2);
+    assert_eq!(spaces("display: inline"), 2);
+    assert_eq!(spaces("display: block"), 0);
+}
+
+/// Nobody operated the control. What the page has in sight although its button says that it is
+/// closed would be gone with a component, so it stays; what is out of sight goes into one.
+#[test]
+fn what_the_page_shows_all_the_time_is_not_put_into_a_popup() {
+    let menu = |css: &str, size: &str| {
+        let page = format!(
+            r#"<main><button aria-haspopup="menu" aria-expanded="false" aria-controls="m">Actions</button><div css="{css}" box="0 40 {size}"><div role="menu" id="m" aria-label="Actions" box="0 40 100 80"><button role="menuitem">Edit</button></div></div></main>"#
+        );
+        let a = PageAnalysis::from_parts("x", operated::operated(&page, &[]), Vec::new());
+        emit::emit(&a, &EmitOptions::default())
+    };
+    for (css, size) in [
+        ("display: none", "100 80"),
+        ("opacity: 0", "100 80"),
+        ("overflow-y: hidden", "100 0"),
+    ] {
+        let e = menu(css, size);
+        assert_eq!(e.components[0].primitive, Primitive::Menu, "{css}");
+    }
+    let e = menu("", "100 80");
+    assert!(e.components.is_empty(), "{:?}", e.components);
+    let why = "nobody operated it, and the page shows what it opens all the time";
+    assert!(e.skipped.iter().any(|s| s.reason == why), "{:?}", e.skipped);
 }
 
 /// A ratchet beside the goldens: per file, the number of framework literals may fall but not

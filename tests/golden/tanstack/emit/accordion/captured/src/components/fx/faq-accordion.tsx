@@ -17,7 +17,7 @@ export function FaqAccordion({ defaultValue = ['billing'], ...props }: Props) {
       defaultValue={defaultValue}
       {...props}
     >
-      <AccordionItem value='billing' render={<li />} className="faq__row">
+      <AccordionItem value="billing" render={<li />} className="faq__row">
         <AccordionTrigger>
           Billing
         </AccordionTrigger>
@@ -25,7 +25,7 @@ export function FaqAccordion({ defaultValue = ['billing'], ...props }: Props) {
           <p>Pay monthly.</p>
         </AccordionPanel>
       </AccordionItem>
-      <AccordionItem value='security' render={<li />} className="faq__row">
+      <AccordionItem value="security" render={<li />} className="faq__row">
         <AccordionTrigger>
           Security
         </AccordionTrigger>
@@ -33,7 +33,7 @@ export function FaqAccordion({ defaultValue = ['billing'], ...props }: Props) {
           <p>Encrypted.</p>
         </AccordionPanel>
       </AccordionItem>
-      <AccordionItem value='support' render={<li />} className="faq__row">
+      <AccordionItem value="support" render={<li />} className="faq__row">
         <AccordionTrigger>
           Support
         </AccordionTrigger>

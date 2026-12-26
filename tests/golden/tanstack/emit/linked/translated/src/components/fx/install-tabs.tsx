@@ -28,7 +28,7 @@ export function InstallTabs({ defaultValue = 'npm', ...props }: Props) {
       </TabsList>
       <div className="tw-div tw-terminal">
         <TabsPanel
-          value='npm'
+          value="npm"
           render={<pre />}
           className="tw-pre tw-command"
           keepMounted
@@ -36,7 +36,7 @@ export function InstallTabs({ defaultValue = 'npm', ...props }: Props) {
           npm install mochi
         </TabsPanel>
         <TabsPanel
-          value='bun'
+          value="bun"
           render={<pre />}
           className="tw-pre tw-command"
           keepMounted

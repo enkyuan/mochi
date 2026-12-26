@@ -5,8 +5,10 @@
 mod aria;
 mod build;
 
+use crate::evidence::operated::{Recorded, State};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub use aria::{implicit_role, is_interactive_role};
 pub use build::STYLE_KEYS;
@@ -159,14 +161,35 @@ pub struct Doc {
     pub url: String,
     pub title: String,
     pub viewport: Option<(u32, u32)>,
+    /// The nodes of the page, then those that exist only while a control is operated.
     pub nodes: Vec<Node>,
     /// First element carrying each `id` attribute.
     pub by_id: BTreeMap<String, NodeId>,
+    /// How many nodes the page has at rest.
+    pub at_rest: usize,
+    /// What operating the controls showed.
+    #[serde(skip)]
+    pub recorded: Arc<Recorded>,
+    /// By node after those at rest: the state that adds it.
+    #[serde(skip)]
+    pub state_of: Vec<usize>,
 }
 
 impl Doc {
     pub fn node(&self, id: NodeId) -> &Node {
         &self.nodes[id]
+    }
+    /// The page as nobody has touched it.
+    pub fn resting(&self) -> &[Node] {
+        &self.nodes[..self.at_rest]
+    }
+    /// What each control did that was operated.
+    pub fn states(&self) -> &[State] {
+        &self.recorded.states
+    }
+    /// The state that adds a node; `None` for one that is there at rest.
+    pub fn added_by(&self, id: NodeId) -> Option<usize> {
+        Some(self.state_of[id.checked_sub(self.at_rest)?])
     }
     pub fn element_children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         self.nodes[id]

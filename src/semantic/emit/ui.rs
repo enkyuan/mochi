@@ -37,10 +37,14 @@ pub fn namespace(p: Primitive) -> &'static str {
     }
 }
 
+/// The buttons of a radio group, which Base UI has in a module of their own.
+const RADIO: (&str, &str) = ("RadioRoot", "@base-ui/react/radio");
+
 /// Exported wrapper name of a part: `Tabs` + `Root` -> `TabsRoot`; single components keep their name.
 pub fn wrapper_name(p: Primitive, part: &str) -> String {
     match single(p) {
         Some((_, name)) if part.is_empty() => name.to_owned(),
+        Some(_) if part == RADIO.0 => part.to_owned(),
         _ => format!("{}{}", namespace(p), part),
     }
 }
@@ -57,15 +61,34 @@ pub fn file(p: Primitive) -> Option<(String, String)> {
         p.module()
     );
     if let Some((_, name)) = single(p) {
+        let radio = p == Primitive::RadioGroup;
+        if radio {
+            out.push_str(&format!("import {{ Radio }} from '{}'\n", RADIO.1));
+        }
         out.push_str(&format!(
             "\nexport function {name}(props: Primitive.Props) {{\n  return <Primitive {{...props}} />\n}}\n"
         ));
+        if radio {
+            out.push_str(&format!(
+                "\nexport function {}(props: Radio.Root.Props) {{\n  return <Radio.Root {{...props}} />\n}}\n",
+                RADIO.0
+            ));
+        }
         return Some((format!("src/components/ui/{}.tsx", p.ui_file()), out));
     }
     for part in p.parts() {
+        let name = wrapper_name(p, part);
+        // What is chosen has a type of its own, which the caller's items say.
+        let of_items = matches!(p, Primitive::Select | Primitive::Combobox) && *part == "Root";
+        let (types, props) = match of_items {
+            true => (
+                "<Value, Multiple extends boolean | undefined = false>",
+                "\n  props: Primitive.Root.Props<Value, Multiple>,\n".to_owned(),
+            ),
+            false => ("", format!("props: Primitive.{part}.Props")),
+        };
         out.push_str(&format!(
-            "\nexport function {name}(props: Primitive.{part}.Props) {{\n  return <Primitive.{part} {{...props}} />\n}}\n",
-            name = wrapper_name(p, part)
+            "\nexport function {name}{types}({props}) {{\n  return <Primitive.{part} {{...props}} />\n}}\n",
         ));
     }
     Some((format!("src/components/ui/{}.tsx", p.ui_file()), out))
@@ -95,7 +118,7 @@ pub fn is_wrapper_name(name: &str) -> bool {
     ];
     ALL.iter().any(|p| {
         if single(*p).is_some() {
-            wrapper_name(*p, "") == name
+            wrapper_name(*p, "") == name || name == RADIO.0
         } else {
             p.parts().iter().any(|part| wrapper_name(*p, part) == name)
         }

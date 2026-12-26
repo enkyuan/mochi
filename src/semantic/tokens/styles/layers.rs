@@ -748,16 +748,19 @@ fn four(parts: &[String]) -> Option<[String; 4]> {
 }
 
 /// Expand a box shorthand into longhands, or `None` to keep it as written. A bare `var()`
-/// could hold several values, so it blocks the expansion (`calc(var(--spacing) * 4)` does not).
+/// could hold several values, so it blocks the expansion (`calc(var(--spacing) * 4)` does not,
+/// nor does the one length that is multiplied there).
 pub fn expand_box(name: &str, value: &[Component]) -> Option<Vec<(String, String)>> {
     if !EXPANDED.contains(&name) {
         return None;
     }
     let trimmed = css::trim(value);
-    if trimmed
-        .iter()
-        .any(|c| matches!(c, Component::Func(f, _) if matches!(f.as_str(), "var" | "env" | "attr")))
-    {
+    let several = |c: &Component| match c {
+        Component::Func(f, inner) if f == "var" => css::to_css(&css::trim(inner)) != "--spacing",
+        Component::Func(f, _) => matches!(f.as_str(), "env" | "attr"),
+        _ => false,
+    };
+    if trimmed.iter().any(several) {
         return None;
     }
     if trimmed
@@ -1275,8 +1278,8 @@ pub fn place(
 }
 
 /// Place of one variant in Tailwind's output (a later one wins at equal specificity), as
-/// observed on 4.3.5: `group-open`, `group-data-*`, `open`, the pointer and focus states,
-/// `data-*`, `motion-reduce`, then the widths ascending.
+/// observed on 4.3.5: `not-*`, `group-not-*`, `group-open`, `group-has-*`, `group-data-*`, `open`,
+/// the pointer and focus states, `has-*`, `data-*`, `motion-reduce`, then the widths ascending.
 pub fn variant_ranks(min: Option<u32>, state: Option<State>, gate: Option<&Gate>) -> Vec<u32> {
     let mut out = Vec::new();
     if let Some(w) = min {
@@ -1284,21 +1287,30 @@ pub fn variant_ranks(min: Option<u32>, state: Option<State>, gate: Option<&Gate>
     }
     if let Some(s) = state {
         out.push(match s {
-            State::FocusWithin => 4,
-            State::Hover => 5,
-            State::Focus => 6,
-            State::FocusVisible => 7,
-            State::Active => 8,
-            State::ReducedMotion => 10,
+            State::FocusWithin => 14,
+            State::Hover => 15,
+            State::Focus => 16,
+            State::FocusVisible => 17,
+            State::Active => 18,
+            State::ReducedMotion => 30,
         });
     }
     if let Some(g) = gate {
-        out.push(match (&g.group, g.attr.as_str()) {
-            (Some(_), "open") => 1,
-            (Some(_), _) => 2,
-            (None, "open") => 3,
-            (None, _) => 9,
+        // Both `has-open` and `group-has-open` stand before those that ask for a `data-*`, and
+        // `has-[…]` after them.
+        out.push(match (&g.group, g.has, g.attr.as_str()) {
+            (Some(_), true, _) if g.of.is_some() => 5,
+            (None, true, _) if g.of.is_some() => 22,
+            (Some(_), false, "open") => 2,
+            (Some(_), true, "open") => 3,
+            (Some(_), true, _) => 4,
+            (Some(_), false, _) => 6,
+            (None, false, "open") => 7,
+            (None, true, "open") => 20,
+            (None, true, _) => 21,
+            (None, false, _) => 25,
         });
+        out.extend(g.unless.iter().map(|own| u32::from(own.group.is_some())));
     }
     // Utilities are compared by their last variant first, then the one before it.
     out.sort_unstable_by(|a, b| b.cmp(a));
@@ -1306,9 +1318,10 @@ pub fn variant_ranks(min: Option<u32>, state: Option<State>, gate: Option<&Gate>
 }
 
 /// How many conditions raise the specificity of a rule above the class alone: a pointer or focus
-/// state and a gate each add one; widths and reduced motion add nothing.
-fn conditions(state: Option<State>, gated: bool) -> u32 {
-    u32::from(state.is_some_and(|s| s != State::ReducedMotion)) + u32::from(gated)
+/// state adds one and so does what a gate asks for; widths and reduced motion add nothing.
+fn conditions(state: Option<State>, gate: Option<&Gate>) -> u32 {
+    let state = u32::from(state.is_some_and(|s| s != State::ReducedMotion));
+    state + gate.map_or(0, Gate::conditions)
 }
 
 /// The states that hold while `state` is forced: `:focus-visible` implies `:focus`.
@@ -1334,7 +1347,7 @@ fn in_force<'p>(
             continue;
         }
         let key = (
-            conditions(p.state, p.gate.is_some()),
+            conditions(p.state, p.gate.as_ref()),
             variant_ranks(p.min, p.state, p.gate.as_ref()),
         );
         match best.get(p.prop.as_str()) {

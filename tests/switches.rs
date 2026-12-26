@@ -2,6 +2,7 @@
 //! become variants on the attributes the rebuilt controls carry, proven equal to the original's
 //! cascade in both states. Runs against a real Tailwind when one is found (see `styles.rs`).
 
+use mochi::evidence::operated::{Recorded, Rest};
 use mochi::semantic::tokens::styles::run::{StyleOptions, StylePlan, translate};
 use mochi::semantic::tokens::styles::switches::{Holder, Role, Switch, SwitchKind};
 use serde_json::{Value, json};
@@ -69,6 +70,11 @@ impl Page<'_> {
 
 /// Translate the first page; the others are captures of it at other widths.
 fn plan(pages: &[Page<'_>], switches: Vec<Switch>) -> StylePlan {
+    plan_operated(pages, switches, Recorded::none(pages[0].nodes.len() + 2))
+}
+
+/// The same, with what operating the controls of the first page showed.
+fn plan_operated(pages: &[Page<'_>], switches: Vec<Switch>, recorded: Recorded) -> StylePlan {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("reconstruction/pages");
     std::fs::create_dir_all(&out).unwrap();
@@ -78,6 +84,7 @@ fn plan(pages: &[Page<'_>], switches: Vec<Switch>) -> StylePlan {
     }
     let options = StyleOptions {
         switches,
+        recorded: recorded.into(),
         ..StyleOptions::standard()
     };
     let page = Path::new("reconstruction/pages").join(name(&pages[0]));
@@ -113,6 +120,9 @@ fn item(control: usize, on: bool, root: usize, trigger: usize, panel: usize) -> 
             holder(trigger, Role::Control, "data-panel-open"),
             holder(panel, Role::Content, "data-open"),
         ],
+        state: None,
+        sign: None,
+        called: None,
     }
 }
 
@@ -275,6 +285,9 @@ fn toggle(on: bool, node: usize, content: Option<usize>, key: &str) -> Switch {
         key: Some(key.into()),
         on,
         holders,
+        state: None,
+        sign: None,
+        called: None,
     }
 }
 
@@ -461,6 +474,9 @@ fn tab(on: bool, node: usize, panel: usize, key: &str) -> Switch {
                 ..holder(panel, Role::Content, "data-hidden")
             },
         ],
+        state: None,
+        sign: None,
+        called: None,
     }
 }
 
@@ -1296,5 +1312,382 @@ fn an_undecidable_open_rule_leaves_the_closed_look_alone() {
         has(&p, 4, &["max-h-0", "overflow-hidden", "data-open:max-h-50"]);
         let undecidable = &p.report.untranslated.undecidable_properties;
         assert_eq!(undecidable["max-height"], 1, "{undecidable:?}");
+    }
+}
+
+/// What the controls of a page did. `added`: parent, tag, attributes, height; the numbers go on
+/// after the page's. `states` are as in the capture, without what is the same in all of them.
+fn operated(page: &Page<'_>, added: &[(usize, &str, Value, f64)], states: &[Value]) -> Recorded {
+    let count = page.nodes.len() + 2;
+    let nodes = added.iter().map(|(parent, tag, attributes, height)| {
+        let attributes: Vec<Value> = (attributes.as_object().unwrap().iter())
+            .map(|(name, value)| json!({"name": name, "namespace": null, "value": value}))
+            .collect();
+        json!({"parent": parent, "kind": "element", "tag": tag, "namespace": "", "style": 0,
+               "attributes": attributes, "pseudo": {}, "control": null,
+               "bounds": {"x": 0.0, "y": 0.0, "width": 100.0, "height": height}})
+    });
+    let states = states.iter().map(|state| {
+        let mut state = state.clone();
+        state["action"] = json!("click");
+        state["ends"] = json!("again");
+        state["bounds"] = json!({"x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0});
+        serde_json::from_value(state).unwrap()
+    });
+    let parents = [None, Some(0)].into_iter();
+    let rest = Rest {
+        parents: parents.chain(page.nodes.iter().map(|n| n.0)).collect(),
+        styles: count,
+    };
+    let mut out = Recorded::none(count);
+    let style = page.computed.iter();
+    let style = style.map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    out.append(
+        &rest,
+        (
+            nodes.map(|n| serde_json::from_value(n).unwrap()).collect(),
+            vec![style],
+            states.collect(),
+        ),
+        page.viewport.0,
+    );
+    out
+}
+
+/// The button of something that opens, with what it did.
+fn opener(control: usize, node: usize, state: usize) -> Switch {
+    Switch {
+        label: format!("Menu {node}"),
+        kind: SwitchKind::Open,
+        control,
+        key: None,
+        on: false,
+        holders: vec![holder(node, Role::Control, "data-popup-open")],
+        state: Some(state),
+        sign: None,
+        called: None,
+    }
+}
+
+/// Two buttons show their menus in one panel beside the list they stand in. What was added has
+/// its styles as they are while it is there; the panel follows whichever button is open.
+#[test]
+fn what_a_control_adds_and_what_it_changes_around_itself_follow_it() {
+    let page = page(
+        &[
+            (Some(1), "nav", &[("class", "nav")]),
+            (Some(2), "div", &[("class", "list")]),
+            (Some(3), "button", &[("class", "opens")]),
+            (Some(3), "button", &[("class", "opens")]),
+            (
+                Some(2),
+                "div",
+                &[("class", "panel"), ("style", "height: 0px")],
+            ),
+            (Some(1), "main", &[("class", "main")]),
+        ],
+        &[
+            ".panel { overflow: hidden; opacity: 0.2 }",
+            ".panel--open { opacity: 1 }",
+            ".panel:empty { border-top-width: 3px }",
+            ".sub { padding: 8px }",
+            ".entry { color: red }",
+            ".panel--open .entry { color: blue }",
+            ".nav:has(.sub) { background-color: white }",
+            ".nav:has(.sub) + .main { opacity: 0.5 }",
+        ],
+    );
+    let opens = |control: usize, sub: usize, height: &str| {
+        json!({"control": control, "added": [{"node": sub, "before": null}], "changed": [
+            {"node": 6, "attribute": "class", "before": "panel", "after": "panel panel--open"},
+            {"node": 6, "attribute": "style", "before": "height: 0px", "after": height},
+        ]})
+    };
+    let recorded = operated(
+        &page,
+        &[
+            (6, "div", json!({"class": "sub"}), 200.0),
+            (8, "p", json!({"class": "entry"}), 20.0),
+            (6, "div", json!({"class": "sub"}), 90.0),
+            (10, "p", json!({"class": "entry"}), 20.0),
+        ],
+        &[opens(4, 8, "height: 200px"), opens(5, 10, "height: 90px")],
+    );
+    let p = plan_operated(&[page], vec![opener(0, 4, 0), opener(1, 5, 1)], recorded);
+    proven(&p);
+    for (sub, entry) in [(8, 9), (10, 11)] {
+        assert_eq!(p.classes[&sub], "p-2");
+        assert_eq!(p.classes[&entry], "[color:blue]");
+    }
+    has(
+        &p,
+        2,
+        &["group/nav", "has-data-popup-open:[background-color:white]"],
+    );
+    has(
+        &p,
+        6,
+        &[
+            "h-0",
+            "opacity-20",
+            "[border-top-width:3px]",
+            "group-has-data-popup-open/nav:h-auto",
+            "group-has-data-popup-open/nav:opacity-100",
+            "group-has-data-popup-open/nav:[border-top-width:revert]",
+        ],
+    );
+    // What is elsewhere asks the element around both.
+    has(&p, 1, &["group/page"]);
+    has(&p, 7, &["group-has-data-popup-open/page:opacity-50"]);
+}
+
+/// A choice that lays out a list elsewhere on the page. The list asks for the value the group
+/// says, and the option that was on at rest needs no variant.
+#[test]
+fn a_choice_changes_what_stands_beside_it() {
+    let page = page(
+        &[
+            (Some(1), "main", &[]),
+            (Some(2), "div", &[("role", "radiogroup")]),
+            (
+                Some(3),
+                "button",
+                &[("role", "radio"), ("aria-checked", "true")],
+            ),
+            (
+                Some(3),
+                "button",
+                &[("role", "radio"), ("aria-checked", "false")],
+            ),
+            (Some(2), "ol", &[("class", "list list--rows")]),
+            (Some(6), "li", &[("class", "entry")]),
+        ],
+        &[
+            "[aria-checked=\"true\"] { color: red }",
+            ".list { display: grid }",
+            ".list--rows .entry { padding: 4px }",
+            ".list--tiles { gap: 16px }",
+            ".list--tiles .entry { padding: 8px }",
+        ],
+    );
+    let recorded = operated(
+        &page,
+        &[],
+        &[json!({"control": 5, "changed": [
+            {"node": 4, "attribute": "aria-checked", "before": "true", "after": "false"},
+            {"node": 5, "attribute": "aria-checked", "before": "false", "after": "true"},
+            {"node": 6, "attribute": "class", "before": "list list--rows", "after": "list list--tiles"},
+        ]})],
+    );
+    let radio = |node: usize, key: &str, state: Option<usize>| Switch {
+        kind: SwitchKind::Select,
+        key: Some(key.into()),
+        on: state.is_none(),
+        holders: vec![holder(node, Role::Control, "data-checked")],
+        state,
+        sign: Some((3, format!("data-value={key}"))),
+        ..opener(0, node, 0)
+    };
+    let radios = vec![radio(4, "rows", None), radio(5, "tiles", Some(0))];
+    let p = plan_operated(&[page], radios, recorded);
+    proven(&p);
+    assert_eq!(p.classes[&4], p.classes[&5]);
+    has(&p, 4, &["data-checked:[color:red]"]);
+    has(&p, 2, &["group/main"]);
+    has(
+        &p,
+        6,
+        &["grid", "group-has-data-[value=tiles]/main:gap-x-4"],
+    );
+    has(&p, 7, &["p-1", "group-has-data-[value=tiles]/main:p-2"]);
+}
+
+/// A menu with a part of its own that opens: both controls are needed to see what that one adds,
+/// and a menu that nothing in the project opens is not written at all.
+#[test]
+fn what_opens_inside_an_opened_menu_is_styled_as_it_was_seen() {
+    let page = page(
+        &[
+            (Some(1), "button", &[]),
+            (Some(1), "div", &[("class", "holder")]),
+            (Some(1), "button", &[]),
+        ],
+        &[
+            ".menu { padding: 8px }",
+            ".more { color: red }",
+            ".more[aria-expanded=\"true\"] { color: blue }",
+            ".menu--deep .inner { padding: 16px }",
+        ],
+    );
+    let recorded = operated(
+        &page,
+        &[
+            (3, "div", json!({"class": "menu"}), 100.0),
+            (
+                5,
+                "button",
+                json!({"class": "more", "aria-expanded": "false"}),
+                20.0,
+            ),
+            (5, "div", json!({"class": "inner"}), 60.0),
+            (1, "div", json!({"class": "menu"}), 100.0),
+        ],
+        &[
+            json!({"control": 2, "added": [{"node": 5, "before": null}]}),
+            json!({"control": 6, "within": 0, "added": [{"node": 7, "before": null}], "changed": [
+                {"node": 5, "attribute": "class", "before": "menu", "after": "menu menu--deep"},
+                {"node": 6, "attribute": "aria-expanded", "before": "false", "after": "true"},
+            ]}),
+            json!({"control": 4, "added": [{"node": 8, "before": null}]}),
+        ],
+    );
+    let p = plan_operated(&[page], vec![opener(0, 2, 0), opener(1, 6, 1)], recorded);
+    proven(&p);
+    assert_eq!(p.classes[&5], "p-2");
+    assert_eq!(p.classes[&7], "p-4");
+    has(&p, 6, &["[color:red]", "data-popup-open:[color:blue]"]);
+    assert!(!p.classes.contains_key(&8));
+}
+
+/// Two dialogs hold the page still, and each brings something of its own on it. What only one of
+/// them does asks for that one by its name; what both do asks for either.
+#[test]
+fn what_one_of_several_controls_does_asks_for_that_one() {
+    let page = page(
+        &[
+            (Some(1), "main", &[]),
+            (Some(2), "button", &[("class", "opens")]),
+            (Some(2), "button", &[("class", "opens")]),
+            (Some(1), "div", &[("class", "shade")]),
+            (Some(1), "p", &[("class", "note")]),
+        ],
+        &[
+            ".locked { overflow: hidden }",
+            ".shade { opacity: 0 }",
+            ".shade--on { opacity: 1 }",
+            ".note--on { color: red }",
+        ],
+    );
+    let opens = |control: usize, node: usize, before: &str, after: &str| {
+        json!({"control": control, "changed": [
+            {"node": 1, "attribute": "class", "before": null, "after": "locked"},
+            {"node": node, "attribute": "class", "before": before, "after": after},
+        ]})
+    };
+    let states = [
+        opens(3, 5, "shade", "shade shade--on"),
+        opens(4, 6, "note", "note note--on"),
+    ];
+    let of = |names: [Option<&str>; 2]| {
+        let [search, news] = names.map(|n| n.map(str::to_owned));
+        let switches = vec![
+            Switch {
+                called: search,
+                ..opener(0, 3, 0)
+            },
+            Switch {
+                called: news,
+                ..opener(1, 4, 1)
+            },
+        ];
+        plan_operated(
+            std::slice::from_ref(&page),
+            switches,
+            operated(&page, &[], &states),
+        )
+    };
+    let p = of([Some("search-dialog"), Some("news-dialog")]);
+    proven(&p);
+    has(
+        &p,
+        1,
+        &["group/page", "has-data-popup-open:overflow-hidden"],
+    );
+    has(&p, 3, &["search-dialog"]);
+    has(&p, 4, &["news-dialog"]);
+    let search = "group-has-[:where(.search-dialog)[data-popup-open]]/page:opacity-100";
+    has(&p, 5, &["opacity-0", search]);
+    let news = "group-has-[:where(.news-dialog)[data-popup-open]]/page:[color:red]";
+    has(&p, 6, &[news]);
+    assert!(p.report.switches.left_out_elsewhere.is_empty());
+    // One component for both: neither can be asked for, and it is said that nothing does.
+    let p = of([Some("search-dialog"), Some("search-dialog")]);
+    proven(&p);
+    has(&p, 1, &["has-data-popup-open:overflow-hidden"]);
+    assert_eq!(p.classes[&5], "opacity-0");
+    assert_eq!(p.report.switches.left_out_elsewhere.len(), 2);
+}
+
+/// Opening a question greys the others, and pointing at one of them brings it back. The open one
+/// keeps its look, whichever it is and whichever the capture shows open.
+#[test]
+fn the_other_members_of_a_control_change_while_one_is_open() {
+    let mut nodes = FAQ_NODES.to_vec();
+    nodes.extend([
+        (Some(2), "div", &[("class", "faq-item")][..]),
+        (
+            Some(13),
+            "button",
+            &[("class", "faq-trigger"), ("aria-expanded", "false")][..],
+        ),
+        (Some(14), "svg", &[("class", "faq-icon")][..]),
+        (
+            Some(13),
+            "div",
+            &[("class", "faq-content"), ("inert", "")][..],
+        ),
+        (Some(16), "div", &[("class", "faq-inner")][..]),
+    ]);
+    let mut rules = FAQ.to_vec();
+    rules.extend([
+        ".faq-list:has(.faq-item[data-open]) .faq-item:not([data-open]) .faq-trigger:hover { color: navy }",
+        ".faq-list:has(.faq-item[data-open]) .faq-item:not([data-open]) .faq-icon { opacity: 0.5 }",
+    ]);
+    // What a click on a question changes: its item, its button and its answer.
+    let click = |[item, button, answer]: [usize; 3], opens: bool| {
+        let of = |off: Value, on: Value| if opens { (off, on) } else { (on, off) };
+        let change = |node: usize, attribute: &str, (before, after): (Value, Value)| json!({"node": node, "attribute": attribute, "before": before, "after": after});
+        json!({"control": button, "changed": [
+            change(item, "data-open", of(Value::Null, json!(""))),
+            change(button, "aria-expanded", of(json!("false"), json!("true"))),
+            change(answer, "inert", of(json!(""), Value::Null)),
+        ]})
+    };
+    let questions = [[3, 4, 6], [8, 9, 11], [13, 14, 16]];
+    let grey = "group-has-data-panel-open/faq-list:not-data-panel-open:[color:gray]";
+    let back = "group-has-data-panel-open/faq-list:not-data-panel-open:hover:[color:navy]";
+    let faint = "group-has-data-panel-open/faq-list:group-not-data-open/faq-item:opacity-50";
+    // The third question was not operated: it does what the others do.
+    for (open, seen) in [(false, 3), (true, 3), (false, 2)] {
+        if open {
+            nodes[1].2 = &[("class", "faq-item"), ("data-open", "")];
+            nodes[2].2 = &[("class", "faq-trigger"), ("aria-expanded", "true")];
+            nodes[4].2 = &[("class", "faq-content")];
+        } else {
+            nodes[..5].clone_from_slice(&FAQ_NODES[..5]);
+        }
+        let page = page(&nodes, &rules);
+        let states: Vec<Value> = (questions[..seen].iter().enumerate())
+            .map(|(at, question)| click(*question, !open || at > 0))
+            .collect();
+        let switches = questions.iter().enumerate().map(|(at, [i, b, a])| Switch {
+            state: (at < seen).then_some(at),
+            ..item(0, open && at == 0, *i, *b, *a)
+        });
+        let p = plan_operated(
+            std::slice::from_ref(&page),
+            switches.collect(),
+            operated(&page, &[], &states),
+        );
+        proven(&p);
+        has(&p, 2, &["group/faq-list"]);
+        for [item, button, _] in questions {
+            has(&p, item, &["group/faq-item"]);
+            has(&p, button, &["[color:black]", grey, back]);
+            has(&p, button + 1, &[faint]);
+        }
+        let stats = &p.report.switches;
+        assert!(stats.left_out_elsewhere.is_empty(), "{stats:?}");
+        assert_eq!(stats.changed_by_another_member, 0, "{open} {seen}");
     }
 }

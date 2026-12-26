@@ -17,7 +17,7 @@ export function FaqAccordion({ defaultValue = ['one'], ...props }: Props) {
       defaultValue={defaultValue}
       {...props}
     >
-      <AccordionItem value='one' render={<li />} className="tw-li tw-row">
+      <AccordionItem value="one" render={<li />} className="tw-li tw-row">
         <AccordionTrigger className="tw-button tw-hd">
           One
         </AccordionTrigger>
@@ -30,7 +30,7 @@ export function FaqAccordion({ defaultValue = ['one'], ...props }: Props) {
           <p className="tw-p">a</p>
         </AccordionPanel>
       </AccordionItem>
-      <AccordionItem value='two' render={<li />} className="tw-li tw-row">
+      <AccordionItem value="two" render={<li />} className="tw-li tw-row">
         <AccordionTrigger className="tw-button tw-hd">
           Two
         </AccordionTrigger>
@@ -43,7 +43,7 @@ export function FaqAccordion({ defaultValue = ['one'], ...props }: Props) {
           <p className="tw-p">b</p>
         </AccordionPanel>
       </AccordionItem>
-      <AccordionItem value='three' render={<li />} className="tw-li tw-row">
+      <AccordionItem value="three" render={<li />} className="tw-li tw-row">
         <AccordionTrigger className="tw-button tw-hd">
           Three
         </AccordionTrigger>

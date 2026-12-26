@@ -8,13 +8,15 @@
 //! `mochi check-evidence` apply the same format, origin, truncation and provenance rules.
 
 use super::selector::{Dom, Tri};
-use crate::evidence::{ScrolledAgainst, ScrolledOrigin, ScrolledState};
+use crate::evidence::operated::Recorded;
+use crate::evidence::{self, ScrolledAgainst, ScrolledOrigin, ScrolledState};
 use crate::references::rebase_css;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use url::Url;
 
 #[derive(Debug, Deserialize)]
@@ -104,6 +106,9 @@ struct RawSnapshot {
     surfaces: BTreeMap<String, RawSurface>,
     #[serde(default)]
     animation_states: BTreeMap<String, serde_json::Value>,
+    /// The names of an older Tailwind have made way (see [`names_make_way`]).
+    #[serde(skip)]
+    made_way: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -138,8 +143,13 @@ pub struct Snapshot {
     pub width: u32,
     pub height: u32,
     pub color_scheme: String,
-    /// `nodes[i]` is `None` for text nodes (indices stay aligned with the capture).
+    /// `nodes[i]` is `None` for text nodes (indices stay aligned with the capture). Those from
+    /// `recorded.at_rest` on exist only in a state, and are no children of what they stand in.
     pub nodes: Vec<Option<Element>>,
+    /// What operating the controls showed (see [`Snapshot::attach_recorded`]).
+    pub recorded: Arc<Recorded>,
+    /// By node after those at rest: the state that adds it.
+    state_of: Vec<usize>,
     /// Indices of element nodes with non-whitespace text children, for `:empty`.
     has_text: Vec<bool>,
     /// Non-whitespace text of the element's own.
@@ -161,6 +171,10 @@ pub struct Snapshot {
     /// Where that file was measured (`source.kind`: live or replay; unknown when the file
     /// predates the field); `None` without a file.
     pub scrolled_source: Option<ScrolledOrigin>,
+    /// Where the page is, and where the addresses in its attributes start from.
+    page: Option<Url>,
+    document: Option<Url>,
+    made_way: bool,
 }
 
 /// Properties of elements that differ between load and the end of a full scroll.
@@ -234,8 +248,31 @@ fn parse(bytes: &[u8]) -> Result<RawSnapshot> {
             )
             .filter(|css| css.contains("--tw-"))
             .for_each(|css| *css = make_way(css));
+        raw.made_way = true;
     }
     Ok(raw)
+}
+
+/// `css` with its relative addresses starting from the page.
+fn rebase(css: &str, base: &Url, page: Option<&Url>) -> String {
+    match page {
+        Some(page) => rebase_css(css, base, page),
+        None => css.to_owned(),
+    }
+}
+
+/// An attribute as the selectors see it.
+fn attribute(
+    name: &str,
+    value: &str,
+    (document, page): (Option<&Url>, Option<&Url>),
+) -> (String, String) {
+    let name = name.to_ascii_lowercase();
+    let value = match document {
+        Some(base) if name == "style" => rebase(value, base, page),
+        _ => value.to_owned(),
+    };
+    (name, value)
 }
 
 impl Corpus {
@@ -320,10 +357,6 @@ impl Corpus {
     ) -> Result<()> {
         // Rules leave the file they are written for: a relative address would then name another one.
         let page = Url::parse(&raw.url).ok();
-        let rebase = |css: &str, base: &Url| match &page {
-            Some(page) => rebase_css(css, base, page),
-            None => css.to_owned(),
-        };
         let document = Url::parse(&raw.metadata.base_url).ok().or(page.clone());
         let mut sheets = Vec::new();
         for sheet in &raw.stylesheets {
@@ -338,7 +371,10 @@ impl Corpus {
                 (sheet.rules.clone(), false)
             };
             let texts = match sheet.base_url.as_deref().map(Url::parse) {
-                Some(Ok(base)) => texts.iter().map(|t| rebase(t, &base)).collect(),
+                Some(Ok(base)) => {
+                    let page = page.as_ref();
+                    texts.iter().map(|t| rebase(t, &base, page)).collect()
+                }
                 _ => texts,
             };
             let mut hasher = Sha256::new();
@@ -421,12 +457,8 @@ impl Corpus {
                             .iter()
                             .flatten()
                             .map(|a| {
-                                let name = a.name.to_ascii_lowercase();
-                                let value = match &document {
-                                    Some(base) if name == "style" => rebase(&a.value, base),
-                                    _ => a.value.clone(),
-                                };
-                                (name, value)
+                                let from = (document.as_ref(), page.as_ref());
+                                attribute(&a.name, &a.value, from)
                             })
                             .collect(),
                         style,
@@ -470,6 +502,8 @@ impl Corpus {
             width: raw.viewport.width,
             height: raw.viewport.height,
             color_scheme: raw.color_scheme,
+            recorded: Arc::new(Recorded::none(nodes.len())),
+            state_of: Vec::new(),
             nodes,
             has_text,
             has_ink,
@@ -485,6 +519,9 @@ impl Corpus {
             scrolled: Scrolled::new(),
             scrolled_unmatched: 0,
             scrolled_source: None,
+            page,
+            document,
+            made_way: raw.made_way,
         });
         Ok(())
     }
@@ -546,6 +583,95 @@ impl Snapshot {
                 .collect();
             self.scrolled.insert(n, props);
         }
+    }
+
+    /// Add what operating the controls showed. The numbers are those of this snapshot.
+    pub fn attach_recorded(&mut self, recorded: Arc<Recorded>) {
+        if recorded.nodes.is_empty() && recorded.states.is_empty() {
+            return;
+        }
+        let make_way = |css: &String| match self.made_way && css.contains("--tw-") {
+            true => make_way(css),
+            false => css.clone(),
+        };
+        let from = (self.document.as_ref(), self.page.as_ref());
+        let roots: BTreeSet<usize> = recorded.roots().collect();
+        let count = recorded.at_rest + recorded.nodes.len();
+        self.children.resize(count, Vec::new());
+        self.has_text.resize(count, false);
+        self.has_ink.resize(count, false);
+        for (id, node) in (recorded.at_rest..).zip(&recorded.nodes) {
+            let parent = node.parent.unwrap_or(0);
+            self.nodes.push(match &node.content {
+                evidence::Content::Element {
+                    tag,
+                    attributes,
+                    style,
+                    pseudo,
+                    control,
+                    bounds,
+                    ..
+                } => {
+                    if !roots.contains(&id) {
+                        self.children[parent].push(id);
+                    }
+                    let attributes = attributes.iter().map(|a| {
+                        let (name, value) = attribute(&a.name, &a.value, from);
+                        let value = match name.as_str() {
+                            "style" => make_way(&value),
+                            _ => value,
+                        };
+                        (name, value)
+                    });
+                    let pseudo = pseudo.iter();
+                    Some(Element {
+                        parent: node.parent,
+                        tag: tag.to_ascii_lowercase(),
+                        attributes: attributes.collect(),
+                        style: *style,
+                        pseudo: pseudo
+                            .map(|(k, v)| (k.trim_start_matches(':').to_string(), *v))
+                            .collect(),
+                        checked: control.as_ref().and_then(|c| c.checked),
+                        bounds: (bounds.width > 0.0 && bounds.height > 0.0).then_some([
+                            bounds.x,
+                            bounds.y,
+                            bounds.width,
+                            bounds.height,
+                        ]),
+                    })
+                }
+                evidence::Content::Text { value } => {
+                    if !roots.contains(&id) {
+                        self.has_text[parent] |= !value.is_empty();
+                        self.has_ink[parent] |= !value.trim().is_empty();
+                    }
+                    None
+                }
+            });
+        }
+        self.styles.extend(recorded.styles.iter().map(|style| {
+            let style = style.iter();
+            style.map(|(k, v)| (make_way(k), make_way(v))).collect()
+        }));
+        self.state_of = recorded.state_of();
+        self.recorded = recorded;
+    }
+
+    /// The state that adds a node; `None` for one that is there at rest.
+    pub fn added_by(&self, node: usize) -> Option<usize> {
+        Some(self.state_of[node.checked_sub(self.recorded.at_rest)?])
+    }
+
+    /// The width of the page at which the element was seen.
+    pub fn seen_at(&self, node: usize) -> u32 {
+        self.added_by(node)
+            .map_or(self.width, |state| self.recorded.widths[state])
+    }
+
+    /// The elements of the page as nobody has touched it.
+    pub fn resting(&self) -> impl Iterator<Item = usize> + '_ {
+        self.elements().take_while(|n| *n < self.recorded.at_rest)
     }
 
     /// Does the element have non-whitespace text of its own?

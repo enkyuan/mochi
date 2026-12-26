@@ -1,0 +1,112 @@
+{
+  "components": [
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/language-select.tsx",
+      "gaps": [
+        "what choosing an option changes on the page was not recorded: bind it through `onValueChange`"
+      ],
+      "match_id": 0,
+      "name": "LanguageSelect",
+      "name_source": "accessible name `Language`",
+      "primitive": "select"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/once-a-month-dialog.tsx",
+      "gaps": [],
+      "match_id": 3,
+      "name": "OnceAMonthDialog",
+      "name_source": "accessible name `Once a month`",
+      "primitive": "dialog"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/tip-tooltip.tsx",
+      "gaps": [],
+      "match_id": 4,
+      "name": "TipTooltip",
+      "name_source": "root class `tip`",
+      "primitive": "tooltip"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/summary-collapsible.tsx",
+      "gaps": [],
+      "match_id": 5,
+      "name": "SummaryCollapsible",
+      "name_source": "root class `summary`",
+      "primitive": "collapsible"
+    }
+  ],
+  "custom_attributes": 0,
+  "custom_elements": [],
+  "group_components": [],
+  "inline_style_attributes_dropped": 0,
+  "page": {
+    "covered_elements": 17,
+    "elements": 30,
+    "elements_dropped": {},
+    "hooks": [],
+    "imports": [
+      "import { LanguageSelect } from '@/components/fx/language-select'",
+      "import { OnceAMonthDialog } from '@/components/fx/once-a-month-dialog'",
+      "import { SummaryCollapsible } from '@/components/fx/summary-collapsible'",
+      "import { TipTooltip } from '@/components/fx/tip-tooltip'"
+    ],
+    "placed": [
+      "LanguageSelect",
+      "OnceAMonthDialog",
+      "SummaryCollapsible",
+      "TipTooltip"
+    ],
+    "raw_elements": 13,
+    "scripts_omitted": 0,
+    "unplaced": []
+  },
+  "skipped": [
+    {
+      "match_id": 1,
+      "primitive": "dialog",
+      "reason": "the browser opens and closes it, as its buttons tell it to (`command`)"
+    },
+    {
+      "match_id": 2,
+      "primitive": "dialog",
+      "reason": "the browser opens and closes it, as its buttons tell it to (`command`)"
+    },
+    {
+      "match_id": 6,
+      "primitive": "button",
+      "reason": "a plain button: it needs no component of its own"
+    },
+    {
+      "match_id": 7,
+      "primitive": "button",
+      "reason": "a plain button: it needs no component of its own"
+    },
+    {
+      "match_id": 8,
+      "primitive": "button",
+      "reason": "a plain button: it needs no component of its own"
+    },
+    {
+      "match_id": 9,
+      "primitive": "button",
+      "reason": "a plain button: it needs no component of its own"
+    }
+  ],
+  "skipped_groups": [],
+  "state_classes_dropped": [],
+  "svg_subtrees": 0,
+  "ui_primitives": [
+    "collapsible",
+    "dialog",
+    "select",
+    "tooltip"
+  ]
+}

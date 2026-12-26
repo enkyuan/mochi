@@ -1,7 +1,9 @@
 //! Component names for emitted compositions: `data-component` of the nearest
 //! element, else the root's BEM class block, else the accessible name, else the
 //! `id` of the one panel it opens, else a heading above it, else what it says
-//! first; never an index or a hash. Every name comes with its evidence.
+//! first; never an index or a hash. A button and what it opens go by their
+//! accessible name before the class, which is that of any button on the page.
+//! Every name comes with its evidence.
 use super::ts::join_words;
 use super::ui::is_wrapper_name;
 use crate::semantic::components::{is_state_class, is_utility_class, words};
@@ -73,8 +75,7 @@ pub type Name = (String, String);
 pub struct Names {
     /// What the pattern itself is called.
     pub own: Option<Name>,
-    /// After the headings it stands under and, when its own name does not tell it apart, after
-    /// what its first members say.
+    /// After the headings it stands under, and after what its first members say.
     pub others: Vec<Name>,
 }
 
@@ -95,10 +96,10 @@ pub fn names(doc: &Doc, m: &Match) -> Names {
     let mut others: Vec<Name> = headings.iter().map(|h| of_heading(h, noun)).collect();
     if let Some((own, _)) = &own {
         others.extend(headings.iter().map(|h| of_heading(h, own)));
-        if let Some(said) = first_words(doc, m) {
-            let source = format!("what it says first, `{said}`");
-            others.push((join_words(&[&said, noun]), source));
-        }
+    }
+    if let Some(said) = first_words(doc, m) {
+        let source = format!("what it says first, `{said}`");
+        others.push((join_words(&[&said, noun]), source));
     }
     others.retain(|(name, _)| is_component_name(name) && !is_wrapper_name(name));
     Names { own, others }
@@ -132,7 +133,7 @@ fn component_name(doc: &Doc, m: &Match) -> Option<Name> {
         .map(|n| doc.node(n))
         .collect();
     let label = m.label.clone().or_else(|| elements.last()?.name.clone());
-    let label = label.filter(|l| !l.is_empty());
+    let label = label.filter(|l| !words(l).is_empty());
     let own = std::iter::once(m.root)
         .chain(doc.ancestors(m.root))
         .find_map(|n| doc.node(n).attr("data-component"));
@@ -149,7 +150,7 @@ fn component_name(doc: &Doc, m: &Match) -> Option<Name> {
         let words = words(c);
         let describing = words
             .last()
-            .is_some_and(|w| SELF_DESCRIBING.contains(&w.as_str()));
+            .is_some_and(|w| SELF_DESCRIBING.contains(&w.as_str()) || *w == n.to_lowercase());
         if describing {
             join_words(&[c])
         } else {
@@ -169,6 +170,8 @@ fn component_name(doc: &Doc, m: &Match) -> Option<Name> {
                 }
             ),
         )
+    } else if let Some(label) = label.as_ref().filter(|l| goes_by_its_words(m, l)) {
+        (with_noun(label), format!("accessible name `{label}`"))
     } else if let Some(c) = class {
         (with_noun(c), format!("root class `{c}`"))
     } else if let Some(label) = label {
@@ -181,6 +184,27 @@ fn component_name(doc: &Doc, m: &Match) -> Option<Name> {
         (with_noun(id), format!("panel id `{id}`"))
     };
     is_component_name(&base).then_some((base, source))
+}
+
+/// Is the control called after what it says?
+fn goes_by_its_words(m: &Match, label: &str) -> bool {
+    let of_words = match m.primitive {
+        Primitive::AlertDialog
+        | Primitive::Button
+        | Primitive::Checkbox
+        | Primitive::Combobox
+        | Primitive::Field
+        | Primitive::Menu
+        | Primitive::Menubar
+        | Primitive::Popover
+        | Primitive::RadioGroup
+        | Primitive::Select
+        | Primitive::Tooltip => true,
+        // The class of one that a script of the page renders is the name its authors gave it.
+        Primitive::Dialog => m.js.as_ref().is_none_or(|js| js.state.is_none()),
+        _ => false,
+    };
+    of_words && (1..=MAX_WORDS).contains(&words(label).len())
 }
 
 /// More words than this are a sentence, not a name.
@@ -256,7 +280,7 @@ fn first_words(doc: &Doc, m: &Match) -> Option<String> {
         }
         said.push(label);
     }
-    Some(said.join(" ")).filter(|s| !s.is_empty())
+    Some(said.join(" ")).filter(|s| !words(s).is_empty())
 }
 
 fn is_component_name(name: &str) -> bool {

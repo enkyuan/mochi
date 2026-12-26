@@ -4,7 +4,7 @@
 
 use super::classes::{self, Theme};
 use super::layers::{State, variant_ranks};
-use super::switches::Gate;
+use super::switches::{Gate, Own};
 use anyhow::{Context, Result, bail};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -191,6 +191,10 @@ pub fn parse_class(class: &str) -> Option<Parsed<'_>> {
                 return None;
             }
             state = Some(s);
+        } else if let Some(own) = Own::parse(variant) {
+            // The second half of the gate before it.
+            let gate = gate.as_mut().filter(|g: &&mut Gate| g.unless.is_none())?;
+            gate.unless = Some(own);
         } else {
             let g = Gate::parse(variant)?;
             if gate.is_some() {
@@ -222,21 +226,35 @@ fn rule(selector: &str, decls: &[(String, String)]) -> String {
 /// only), width media outside. A gate is `[data-open]` on the element, or on the group it sits in
 /// (`:where()` keeps the group's class out of the specificity).
 fn utility_rule(selector: &str, p: &Parsed<'_>, decls: &[(String, String)]) -> String {
-    let condition = |attr: &str| match attr {
-        "open" => ":is([open], :popover-open, :open)".to_string(),
-        data => format!("[{data}]"),
+    let open = ":is([open], :popover-open, :open)";
+    let condition = |gate: &Gate| match (gate.attr.as_str(), gate.has) {
+        _ if gate.of.is_some() => gate.condition(),
+        ("open", false) => open.to_string(),
+        ("open", true) => format!(":has({open})"),
+        _ => gate.condition(),
     };
     let gated = match &p.gate {
         None => selector.to_string(),
-        Some(Gate { group: None, attr }) => format!("{selector}{}", condition(attr)),
-        Some(Gate {
-            group: Some(name),
-            attr,
-        }) => format!(
-            ":is(:where({}){} {selector})",
-            class_selector(&format!("group/{name}")),
-            condition(attr)
-        ),
+        Some(gate) => match &gate.group {
+            None => format!("{selector}{}", condition(gate)),
+            Some(name) => format!(
+                ":is(:where({}){} {selector})",
+                class_selector(&format!("group/{name}")),
+                condition(gate)
+            ),
+        },
+    };
+    let gated = match p.gate.as_ref().and_then(|gate| gate.unless.as_ref()) {
+        None => gated,
+        Some(own) => {
+            let rule = own
+                .selector(&gated)
+                .replace(":not([open])", &format!(":not({open})"));
+            match own.group {
+                None => rule,
+                Some(_) => format!(":is({rule})"),
+            }
+        }
     };
     let sel = match p.state {
         Some(State::ReducedMotion) | None => gated,
@@ -442,9 +460,69 @@ mod tests {
                 body: "opacity-100"
             })
         );
+        let two = "group-has-data-open/list:group-not-data-open/item:hover:p-4";
+        let parsed = parse_class(two).unwrap();
+        let gate = parsed.gate.unwrap();
+        assert_eq!((parsed.state, parsed.body), (Some(State::Hover), "p-4"));
+        assert_eq!(format!("{}:hover:p-4", gate.variant()), two);
+        assert_eq!(gate.unless, Own::parse("group-not-data-open/item"));
+        assert_eq!(parse_class("group-not-data-open/item:p-4"), None);
         assert_eq!(parse_class("data-open:group-open/details:p-4"), None);
         assert_eq!(parse_class("md:p-4"), None);
         assert_eq!(parse_class("hover:focus:p-4"), None);
+    }
+
+    /// Which of two utilities wins is a matter of their order: ours has to be Tailwind's. Several
+    /// attributes and groups go by their names there. Two of these on one element belong to two
+    /// controls, whose looks add up.
+    #[test]
+    fn variants_stand_in_the_order_of_a_real_tailwind() {
+        let Some(dir) = locate() else {
+            eprintln!("skipped: no Tailwind package (set MOCHI_TAILWIND_DIR)");
+            return;
+        };
+        for (attr, value) in [("data-open", ""), ("data-[value=a]", "='a'")] {
+            let name = if value.is_empty() { attr } else { "data-value" };
+            let of_one = format!("[:where(.faq)[{name}{value}]]");
+            let pair = format!("group-has-{attr}/list:group-not-{attr}/item");
+            let mut classes = vec![
+                format!("group-has-{of_one}/list:not-{attr}"),
+                format!("group-has-{attr}/list:not-{attr}"),
+                format!("group-has-{attr}/list"),
+                format!("group-has-{of_one}/list"),
+                format!("group-{attr}/list"),
+                format!("has-{attr}"),
+                format!("has-{of_one}"),
+                attr.to_string(),
+                format!("{pair}:hover"),
+                format!("{attr}:hover"),
+                format!("min-[600px]:{pair}"),
+                format!("min-[600px]:{attr}:hover"),
+                pair,
+            ];
+            let others = [
+                "group-has-open/list:group-not-open/item",
+                "group-has-open/list",
+                "group-open/list",
+                "has-open",
+                "open",
+                "min-[600px]",
+                "min-[900px]",
+            ];
+            classes.extend(others.map(str::to_string));
+            classes.extend(State::ALL.map(|s| s.variant().to_string()));
+            let mut classes: Vec<String> = classes.iter().map(|v| format!("{v}:p-1")).collect();
+            let input = "@theme static { --spacing: 4px; }\n@tailwind utilities;\n";
+            let css = compile(&dir, input, &classes).unwrap();
+            classes.sort_by_key(|class| css.find(&class_selector(class)).expect("in the output"));
+            let rank = |class: &str| {
+                let p = parse_class(class).unwrap();
+                variant_ranks(p.min, p.state, p.gate.as_ref())
+            };
+            for pair in classes.windows(2) {
+                assert!(rank(&pair[0]) < rank(&pair[1]), "{pair:?}");
+            }
+        }
     }
 
     #[test]
