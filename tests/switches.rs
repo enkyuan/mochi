@@ -132,7 +132,7 @@ fn has(plan: &StylePlan, node: usize, classes: &[&str]) {
     for c in classes {
         let found = text
             .split(|ch: char| ch.is_whitespace() || ch == ';')
-            .any(|t| t == *c || (c.ends_with(':') && t.starts_with(c)));
+            .any(|t| t == *c || (c.ends_with([':', '-']) && t.starts_with(c)));
         assert!(found, "node {node} has no `{c}`: {text}");
     }
 }
@@ -789,4 +789,121 @@ fn what_a_panel_holds_is_not_its_state() {
     ] {
         assert_eq!(p.classes[&node], class, "node {node}");
     }
+}
+
+/// Three tabs, each with a picture of its own. The first has round corners on its side, the
+/// others touch the one before. Only the background differs with the state.
+#[test]
+fn what_tells_a_member_apart_stays_with_it() {
+    let nodes: &[El<'_>] = &[
+        (Some(1), "div", &[("class", "tabs")]),
+        (
+            Some(2),
+            "button",
+            &[
+                ("class", "tab rounded-l-lg bg-white"),
+                ("aria-pressed", "true"),
+            ],
+        ),
+        (Some(3), "i", &[("class", "icon icon-rocket")]),
+        (
+            Some(2),
+            "button",
+            &[("class", "tab -ml-px bg-gray"), ("aria-pressed", "false")],
+        ),
+        (Some(5), "i", &[("class", "icon icon-cog")]),
+        (
+            Some(2),
+            "button",
+            &[
+                ("class", "tab -ml-px rounded-r-lg bg-gray"),
+                ("aria-pressed", "false"),
+            ],
+        ),
+        (Some(7), "i", &[("class", "icon icon-user")]),
+    ];
+    let rules = &[
+        ".rounded-l-lg { border-top-left-radius: 8px; border-bottom-left-radius: 8px }",
+        ".rounded-r-lg { border-top-right-radius: 8px; border-bottom-right-radius: 8px }",
+        ".-ml-px { margin-left: -1px }",
+        ".bg-white { background-color: white }",
+        ".bg-gray { background-color: gray }",
+        ".icon-rocket::before { content: \"R\" }",
+        ".icon-cog::before { content: \"C\" }",
+        ".icon-user::before { content: \"U\" }",
+    ];
+    let p = plan(
+        &[page(nodes, rules)],
+        vec![
+            toggle(true, 3, None, "start"),
+            toggle(false, 5, None, "settings"),
+            toggle(false, 7, None, "account"),
+        ],
+    );
+    proven(&p);
+    for node in [3, 5, 7] {
+        has(
+            &p,
+            node,
+            &[
+                "[background-color:gray]",
+                "data-pressed:[background-color:white]",
+            ],
+        );
+        lacks(
+            &p,
+            node,
+            &["data-pressed:rounded", "data-pressed:-ml", "revert"],
+        );
+    }
+    has(&p, 3, &["rounded-tl-lg", "rounded-bl-lg"]);
+    lacks(&p, 3, &["-ml-"]);
+    has(&p, 5, &["-ml-"]);
+    has(&p, 7, &["rounded-tr-lg", "-ml-"]);
+    let recipes = &p.files["src/styles/recipes.css"];
+    assert!(!recipes.contains("[data-pressed]"), "{recipes}");
+    for letter in ["R", "C", "U"] {
+        assert!(recipes.contains(&format!("content: \"{letter}\"")));
+    }
+}
+
+/// One swatch against one: two colours tell the swatches apart, a shadow the pressed one.
+#[test]
+fn two_swatches_keep_their_colors() {
+    let nodes: &[El<'_>] = &[
+        (
+            Some(1),
+            "button",
+            &[
+                ("class", "swatch shadow-lg"),
+                ("aria-pressed", "true"),
+                ("style", "background-color: red; opacity: 1"),
+            ],
+        ),
+        (
+            Some(1),
+            "button",
+            &[
+                ("class", "swatch"),
+                ("aria-pressed", "false"),
+                ("style", "background-color: blue; opacity: 0.5"),
+            ],
+        ),
+    ];
+    let rules = &[
+        ".swatch { cursor: pointer }",
+        ".shadow-lg { box-shadow: 0px 4px 8px black }",
+    ];
+    let p = plan(
+        &[page(nodes, rules)],
+        vec![toggle(true, 2, None, "red"), toggle(false, 3, None, "blue")],
+    );
+    proven(&p);
+    for (node, color) in [(2, "red"), (3, "blue")] {
+        has(&p, node, &["opacity-50", "data-pressed:opacity-100"]);
+        has(&p, node, &["data-pressed:"]);
+        has(&p, node, &[&format!("[background-color:{color}]")]);
+        lacks(&p, node, &["data-pressed:[background-color"]);
+    }
+    assert!(look(&p, 3).contains("shadow"), "{}", look(&p, 3));
 }

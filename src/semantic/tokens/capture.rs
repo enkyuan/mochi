@@ -35,6 +35,14 @@ struct RawControl {
 }
 
 #[derive(Debug, Deserialize)]
+struct RawBounds {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[derive(Debug, Deserialize)]
 struct RawNode {
     parent: Option<usize>,
     kind: String,
@@ -44,6 +52,8 @@ struct RawNode {
     pseudo: Option<BTreeMap<String, usize>>,
     value: Option<String>,
     control: Option<RawControl>,
+    #[serde(default)]
+    bounds: Option<RawBounds>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -106,6 +116,8 @@ pub struct Element {
     /// Computed style per pseudo-element key without colons (`before`, `after`).
     pub pseudo: BTreeMap<String, usize>,
     pub checked: Option<bool>,
+    /// The box in the page: x, y, width, height. `None` for an element without an area.
+    pub bounds: Option<[f64; 4]>,
 }
 
 #[derive(Debug, Clone)]
@@ -420,6 +432,9 @@ impl Corpus {
                         style,
                         pseudo,
                         checked: node.control.as_ref().and_then(|c| c.checked),
+                        bounds: (node.bounds.as_ref())
+                            .filter(|b| b.width > 0.0 && b.height > 0.0)
+                            .map(|b| [b.x, b.y, b.width, b.height]),
                     }));
                 }
                 _ => {

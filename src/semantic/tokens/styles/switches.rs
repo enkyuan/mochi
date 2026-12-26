@@ -18,11 +18,13 @@
 
 use super::super::capture::Snapshot;
 use super::super::cascade::Cascade;
-use super::super::css;
+use super::super::css::{self, Component, Declaration, Tok};
+use super::super::eval::{self, Expansion};
 use super::super::inventory::{looks_like_utility, semantic_class};
 use super::super::selector::{
     AttrOp, Complex, Compound, Dom, SelectorList, Simple, Tri, complex_match,
 };
+use super::super::value::{self, Color};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -555,6 +557,98 @@ fn relaxed(complex: &Complex) -> Complex {
     }
 }
 
+/// Every class a compound names, also inside `:is()` and `:not()`.
+fn classes_in(compound: &Compound) -> Vec<&str> {
+    let simples = compound.simples.iter();
+    simples
+        .flat_map(|simple| match simple {
+            Simple::Class(name) => vec![name.as_str()],
+            Simple::Is(l) | Simple::Where(l) | Simple::Not(l) => {
+                let inner = l.0.iter().flat_map(|c| &c.compounds);
+                inner.flat_map(classes_in).collect()
+            }
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// The sides of a box in the names of properties.
+const SIDES: &[&str] = &["top", "right", "bottom", "left"];
+
+/// A declaration as longhands with their values. A shorthand that is not taken apart gives its
+/// whole value to each.
+fn longhands(d: &Declaration) -> Vec<(String, String)> {
+    let whole = || css::to_css(&css::trim(&d.value));
+    match eval::expand(&d.name, &d.value) {
+        Expansion::Longhands(list) => (list.into_iter())
+            .map(|(name, value)| (name, css::to_css(&css::trim(&value))))
+            .collect(),
+        Expansion::Opaque(list) => (list.into_iter())
+            .map(|name| (name.to_string(), whole()))
+            .collect(),
+        Expansion::Not => vec![(d.name.clone(), whole())],
+    }
+}
+
+/// The hue in degrees of a color that has one: not of white, gray or a faint tint. Hues of
+/// `oklch()` and of sRGB (`true`) are not on the same scale.
+fn hue(value: &str) -> Option<(bool, f64)> {
+    let parsed = css::trim(&css::parse_components(value));
+    let [color] = parsed.as_slice() else {
+        return None;
+    };
+    if let Component::Func(name, inner) = color
+        && name == "oklch"
+    {
+        let numbers = inner.iter().filter_map(|c| match c {
+            Component::Tok(Tok::Number { value, .. }) => Some(f64::from(*value)),
+            _ => None,
+        });
+        return match numbers.collect::<Vec<_>>().as_slice() {
+            [_, chroma, hue, ..] if *chroma >= 0.07 => Some((false, *hue)),
+            _ => None,
+        };
+    }
+    let [r, g, b] = match (color.ident(), value::parse_color(color)) {
+        (_, Some(Color::Srgb([r, g, b, alpha]))) if alpha > 0 => [r, g, b],
+        (Some(name), _) => cssparser::color::parse_named_color(name).ok()?.into(),
+        _ => return None,
+    };
+    let [r, g, b] = [r, g, b].map(f64::from);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let sector = match max - min {
+        c if c < 64.0 => return None,
+        c if max == r => (g - b) / c,
+        c if max == g => (b - r) / c + 2.0,
+        c => (r - g) / c + 4.0,
+    };
+    Some((true, sector * 60.0))
+}
+
+/// Two colors that share no hue, or two pictures. A state changes the shade of a color, or
+/// brings one in place of gray; two of a kind belong to the things that have them.
+fn two_of_a_kind(a: &str, b: &str) -> bool {
+    if let (Some((x, p)), Some((y, q))) = (hue(a), hue(b)) {
+        let apart = (p - q).rem_euclid(360.0);
+        return x == y && apart.min(360.0 - apart) > 30.0;
+    }
+    let picture = |v: &str| v.contains("url(") || v.contains("gradient(");
+    a != b && picture(a) && picture(b)
+}
+
+/// Does an inline declaration with these two values belong to the member that has it? Its color
+/// or picture, its number, its place, its measured width.
+fn of_a_member(prop: &str, a: &str, b: &str) -> bool {
+    let nothing =
+        |v: &str| v.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%') == "0";
+    match prop {
+        "order" | "left" | "right" | "top" | "bottom" | "inset" => true,
+        "transition-delay" | "animation-delay" => true,
+        "width" | "min-width" | "max-width" | "flex-basis" => !nothing(a) && !nothing(b),
+        _ => prop.starts_with("--") || two_of_a_kind(a, b),
+    }
+}
+
 fn single(compound: &Compound) -> Complex {
     Complex {
         leading: None,
@@ -614,6 +708,14 @@ enum Reach {
     Inner,
 }
 
+/// The members of a control as they are compared, part by part.
+struct Row<'a> {
+    role: Role,
+    keys: Vec<&'a str>,
+    /// They stand side by side, or below each other. `None` for panels, which have no order.
+    beside: Option<bool>,
+}
+
 /// A part of a switch an element sits in (or is).
 #[derive(Debug, Clone, Copy)]
 struct Seat {
@@ -632,8 +734,8 @@ struct Finder<'a> {
     seats: HashMap<usize, Vec<Seat>>,
     /// Elements below the parts of each switch, parts included.
     regions: Vec<Vec<usize>>,
-    /// The rules that name a class for the element they style.
-    named: HashMap<&'a str, Vec<usize>>,
+    /// The rules that name a class, and which compound of the selector does.
+    named: HashMap<&'a str, Vec<(usize, usize)>>,
 }
 
 fn depth(snap: &Snapshot, node: usize) -> usize {
@@ -702,17 +804,11 @@ impl<'a> Finder<'a> {
         for list in seats.values_mut() {
             list.sort_by_key(|s| (s.depth, s.own, s.switch));
         }
-        let mut named: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut named: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
         for (i, rule) in cascade.rules.iter().enumerate() {
-            for simple in rule
-                .complex
-                .compounds
-                .last()
-                .iter()
-                .flat_map(|c| &c.simples)
-            {
-                if let Simple::Class(name) = simple {
-                    named.entry(name).or_default().push(i);
+            for (k, compound) in rule.complex.compounds.iter().enumerate() {
+                for class in classes_in(compound) {
+                    named.entry(class).or_default().push((i, k));
                 }
             }
         }
@@ -869,18 +965,179 @@ impl<'a> Finder<'a> {
             })
     }
 
-    /// Do the rules of a class put its element into view, or out of sight?
-    fn shows_or_hides(&self, token: &str, shows: bool) -> bool {
+    /// What the rules of a class declare for the element that carries it.
+    fn declared(&self, token: &str) -> impl Iterator<Item = &'a Declaration> {
+        let named = |c: &Compound| {
+            let mut simples = c.simples.iter();
+            simples.any(|s| matches!(s, Simple::Class(c) if c == token))
+                && c.pseudo_element().is_none()
+        };
         let rules = self.named.get(token).into_iter().flatten();
         rules
-            .flat_map(|&r| self.cascade.rules[r].decls.iter())
-            .any(|d| {
-                let value = css::to_css(&css::trim(&d.value));
-                match shows {
-                    true => shown_value(&d.name).is_some() && !hides(&d.name, &value),
-                    false => hides(&d.name, &value) || clips(&d.name, &value),
-                }
+            .map(|&(rule, _)| &self.cascade.rules[rule])
+            .filter(|r| r.complex.compounds.last().is_some_and(named))
+            .flat_map(|r| r.decls.iter())
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    /// Do the rules of a class put its element into view, or out of sight?
+    fn shows_or_hides(&self, token: &str, shows: bool) -> bool {
+        self.declared(token).any(|d| {
+            let value = css::to_css(&css::trim(&d.value));
+            match shows {
+                true => shown_value(&d.name).is_some() && !hides(&d.name, &value),
+                false => hides(&d.name, &value) || clips(&d.name, &value),
+            }
+        })
+    }
+
+    /// What the rules of a class are about: properties without their sides, and where they are
+    /// set (on the element, on its `::before`, on something inside).
+    fn sets(&self, token: &str) -> BTreeSet<(String, String)> {
+        let mut out = BTreeSet::new();
+        for &(rule, at) in self.named.get(token).into_iter().flatten() {
+            let rule = &self.cascade.rules[rule];
+            let compounds = &rule.complex.compounds;
+            let place = match compounds[at + 1..].last() {
+                Some(inside) => inside.clone(),
+                None => Compound {
+                    simples: (compounds[at].simples.iter())
+                        .filter(|s| matches!(s, Simple::Pseudo(_) | Simple::PseudoElement { .. }))
+                        .cloned()
+                        .collect(),
+                },
+            };
+            let place = single(&place).to_css();
+            for (name, _) in rule.decls.iter().flat_map(longhands) {
+                let kind: Vec<&str> = name.split('-').filter(|w| !SIDES.contains(w)).collect();
+                out.insert((place.clone(), kind.join("-")));
+            }
+        }
+        out
+    }
+
+    /// Are these members alike in what a class is about: in what its rules set, and in the classes
+    /// that are named like it? Where each has something of its own (`icon-cog`, `icon-user`), the
+    /// class (`icon-rocket`) is another member's own.
+    fn alike(&self, token: &str, members: &[usize]) -> bool {
+        let looks: BTreeSet<&str> = (members.iter())
+            .map(|n| self.snap.attr(*n, "class").unwrap_or(""))
+            .collect();
+        if looks.len() < 2 {
+            return true;
+        }
+        let sets = self.sets(token);
+        let family = |t: &str| {
+            let (stem, _) = t
+                .rsplit_once(['-', '_'])
+                .filter(|_| !looks_like_utility(t))?;
+            Some(stem.to_string())
+        };
+        let own = family(token);
+        let about: BTreeSet<Vec<&str>> = (looks.iter())
+            .map(|classes| {
+                classes
+                    .split_ascii_whitespace()
+                    .filter(|t| {
+                        own.is_some() && family(t) == own || !self.sets(t).is_disjoint(&sets)
+                    })
+                    .collect()
             })
+            .collect();
+        about.len() == 1
+    }
+
+    /// Does a class only say where in the row a member stands? The first one has no margin before
+    /// it, the last one round corners after it, whichever of them is on.
+    fn of_place(&self, token: &str, row: &Row<'_>, with: &[usize], without: &[usize]) -> bool {
+        let Some(beside) = row.beside else {
+            return false;
+        };
+        // The only one that has the class, or the only one that lacks it, stands at an end.
+        let alone = |n: Option<&usize>| n.is_some_and(|n| with == [*n] || without == [*n]);
+        let first = alone(with.iter().chain(without).min());
+        let last = alone(with.iter().chain(without).max());
+        match words(token).last() {
+            Some((_, "first")) if first => return true,
+            Some((_, "last")) if last => return true,
+            _ => {}
+        }
+        let (start, end) = match beside {
+            true => ("left", "right"),
+            false => ("top", "bottom"),
+        };
+        let mut at_start: BTreeMap<String, String> = BTreeMap::new();
+        let mut at_end = BTreeMap::new();
+        for (name, value) in self.declared(token).flat_map(longhands) {
+            if name.starts_with("--") {
+                continue;
+            }
+            let words: Vec<&str> = name.split('-').collect();
+            if !words.iter().any(|w| SIDES.contains(w)) {
+                return false;
+            }
+            let rest = |side: &str| words.iter().filter(|w| **w != side).copied().collect();
+            if words.contains(&start) {
+                at_start.insert(rest(start), value);
+            } else if words.contains(&end) {
+                at_end.insert(rest(end), value);
+            }
+        }
+        let differs = |a: &BTreeMap<String, String>, b: &BTreeMap<String, String>| {
+            a.iter().any(|(k, v)| b.get(k) != Some(v))
+        };
+        first && differs(&at_start, &at_end) || last && differs(&at_end, &at_start)
+    }
+
+    /// Is a class that all of `with` carry and none of the others a matter of their state? What
+    /// tells one member from all others, whatever their state, is not.
+    fn of_state(&self, token: &str, row: &Row<'_>, with: &[usize], without: &[usize]) -> bool {
+        // As whole words: the size `m` is not named by `bg-muted`.
+        let spelled = |t: &str| {
+            let words: Vec<&str> = words(t).into_iter().map(|(_, w)| w).collect();
+            format!("-{}-", words.join("-").to_ascii_lowercase())
+        };
+        let mut keys = row.keys.iter().map(|k| spelled(k)).filter(|k| k != "--");
+        if keys.any(|k| spelled(token).contains(&k)) || self.of_place(token, row, with, without) {
+            return false;
+        }
+        match (with, without) {
+            // One against one: a class that says how, not who, and gives them no two colours.
+            ([one], [other]) => {
+                let value = |n: usize, p: &str| self.snap.computed(n).and_then(|c| c.get(p));
+                looks_like_utility(token)
+                    && !self.declared(token).flat_map(longhands).any(|(p, _)| {
+                        match (value(*one, &p), value(*other, &p)) {
+                            (Some(a), Some(b)) => two_of_a_kind(a, b),
+                            _ => false,
+                        }
+                    })
+            }
+            ([_], others) => self.alike(token, others),
+            _ => true,
+        }
+    }
+
+    /// Do the members of a control stand side by side? Their boxes say so. Without boxes, items
+    /// that open are taken to stand below each other.
+    fn beside(&self, members: &[usize], kind: SwitchKind) -> bool {
+        let boxes: Vec<[f64; 4]> = (members.iter())
+            .filter_map(|n| self.snap.element(*n)?.bounds)
+            .collect();
+        for pair in boxes.windows(2) {
+            // Neighbours may share a border.
+            let apart = |at: usize| {
+                let end = |b: &[f64; 4]| b[at] + b[at + 2] - 2.0;
+                end(&pair[0]) <= pair[1][at] || end(&pair[1]) <= pair[0][at]
+            };
+            match (apart(0), apart(1)) {
+                (true, false) => return true,
+                (false, true) => return false,
+                _ => {}
+            }
+        }
+        kind == SwitchKind::Select
     }
 
     fn tokens(&self, node: usize) -> Vec<&'a str> {
@@ -1100,21 +1357,18 @@ impl<'a> Finder<'a> {
             ) else {
                 continue;
             };
-            let keys: Vec<&str> = members
-                .iter()
-                .filter_map(|m| self.switches[*m].key.as_deref())
-                .collect();
+            let all: Vec<usize> = members.iter().filter_map(same).collect();
+            let row = Row {
+                role: h.role,
+                keys: (members.iter())
+                    .filter_map(|m| self.switches[*m].key.as_deref())
+                    .collect(),
+                beside: (h.role != Role::Content)
+                    .then(|| self.beside(&all, self.switches[*first].kind)),
+            };
             let mut path = Vec::new();
             let mut differences = Vec::new();
-            self.compare(
-                &ons,
-                &offs,
-                h.role,
-                Reach::Near,
-                &keys,
-                &mut path,
-                &mut differences,
-            );
+            self.compare(&ons, &offs, &row, Reach::Near, &mut path, &mut differences);
             found |= !differences.is_empty();
             for m in members {
                 let Some(part) = same(m) else { continue };
@@ -1137,26 +1391,19 @@ impl<'a> Finder<'a> {
         found
     }
 
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    #[allow(clippy::type_complexity)]
     fn compare(
         &self,
         on: &[usize],
         off: &[usize],
-        role: Role,
+        row: &Row<'_>,
         reach: Reach,
-        keys: &[&str],
         path: &mut Vec<usize>,
         out: &mut Vec<(Vec<usize>, Slot, Option<String>, Option<String>)>,
     ) {
         let agreed = |nodes: &[usize], get: &dyn Fn(usize) -> Option<String>| {
             let first = get(nodes[0]);
             nodes[1..].iter().all(|n| get(*n) == first).then_some(first)
-        };
-        let several = off.len() >= 2 || on.len() >= 2;
-        let identity = |token: &str| {
-            let lower = token.to_ascii_lowercase();
-            keys.iter()
-                .any(|k| !k.is_empty() && lower.contains(&k.to_ascii_lowercase()))
         };
         // Classes.
         let has = |n: usize, t: &str| self.tokens(n).contains(&t);
@@ -1170,16 +1417,16 @@ impl<'a> Finder<'a> {
             let stateful = [OPEN, SELECTED, OFF]
                 .iter()
                 .any(|l| state_class(token, l).is_some());
-            let utility = looks_like_utility(token);
-            let counts = match reach {
-                Reach::Near => stateful || !identity(token) && (several || utility),
+            let (with, without) = if in_on > 0 { (on, off) } else { (off, on) };
+            let counts = || match reach {
+                Reach::Near => stateful || self.of_state(token, row, with, without),
                 Reach::Far => stateful,
                 Reach::Inner => {
                     self.shows_or_hides(token, in_on > 0)
                         || in_off > 0 && HIDING_UTILITIES.contains(&token)
                 }
             };
-            if decided && counts {
+            if decided && counts() {
                 let present = |yes: bool| yes.then(String::new);
                 out.push((
                     path.clone(),
@@ -1234,6 +1481,11 @@ impl<'a> Finder<'a> {
             if let (Some(a), Some(b)) = (agreed(on, &get), agreed(off, &get))
                 && a != b
             {
+                // One against one: what a script writes for each of them says nothing.
+                let own = |a: &String| b.as_ref().is_some_and(|b| of_a_member(&prop, a, b));
+                if on.len() + off.len() == 2 && a.as_ref().is_some_and(own) {
+                    continue;
+                }
                 out.push((path.clone(), Slot::Style(prop.clone()), a, b));
             }
         }
@@ -1243,7 +1495,7 @@ impl<'a> Finder<'a> {
         if on.iter().chain(off).any(|n| kids(*n).len() != width) || path.len() > 12 {
             return;
         }
-        let reach = match role {
+        let reach = match row.role {
             Role::Control => Reach::Near,
             Role::Root if width == 1 => reach,
             Role::Root => Reach::Far,
@@ -1261,7 +1513,7 @@ impl<'a> Finder<'a> {
                 continue;
             }
             path.push(i);
-            self.compare(&on, &off, role, reach, keys, path, out);
+            self.compare(&on, &off, row, reach, path, out);
             path.pop();
         }
     }
