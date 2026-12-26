@@ -15,6 +15,7 @@ mod template;
 
 use super::emit::{self, EmitOptions, OriginalClasses};
 use super::ir::Doc;
+use super::tokens::capture::{make_way, names_make_way};
 use super::{PageAnalysis, analyze_capture, report, switches};
 use crate::evidence::{self, Capture};
 use anyhow::{Context, Result, ensure};
@@ -264,8 +265,18 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         }
     }
 
-    for (route_ix, (plan, (capture, analysis))) in plans.iter().zip(pages).enumerate() {
+    for (route_ix, (plan, (capture, mut analysis))) in plans.iter().zip(pages).enumerate() {
         let bridge = translation.as_ref().map(|t| t.plans[route_ix].bridge());
+        let sheets = capture.stylesheets.iter();
+        if bridge.is_none()
+            && names_make_way(sheets.flat_map(|s| s.rules.iter().chain(&s.text_source)))
+        {
+            // The stylesheets that these pages keep read the other names.
+            let attrs = analysis.doc.nodes.iter_mut().flat_map(|n| &mut n.attrs);
+            attrs
+                .filter(|(name, _)| *name == "style")
+                .for_each(|(_, value)| *value = make_way(value));
+        }
         let style: &dyn emit::StyleBridge = match &bridge {
             Some(b) => b,
             None => &OriginalClasses,

@@ -2386,11 +2386,99 @@ fn golden_capture(root: &Path) {
     source_fixture::capture(root, &pages, 1, true);
 }
 
+/// Gives the one page of a fixture capture a stylesheet.
+fn write_rules(root: &Path, href: &str, rules: serde_json::Value) {
+    let snapshot = root.join("reconstruction/pages/0-0.json");
+    let mut capture: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
+    capture["styles"] = serde_json::json!({"strings": ["font-size", "16px"], "maps": [[[0, 1]]]});
+    let sheet = &mut capture["stylesheets"][0];
+    sheet["href"] = href.into();
+    sheet["base_url"] = href.into();
+    sheet["rules"] = rules;
+    std::fs::write(&snapshot, capture.to_string()).unwrap();
+}
+
+fn assembled(
+    root: &Path,
+    styles: mochi::semantic::project::StyleSource,
+) -> mochi::semantic::project::Project {
+    use mochi::semantic::project::{Framework, Options, assemble};
+    let options = Options {
+        framework: Framework::TanstackStart,
+        viewport: None,
+        routes: None,
+        tokens: true,
+        styles,
+    };
+    assemble(root, &options).unwrap()
+}
+
+/// Tailwind 4 needs the `--tw-*` names of an older one. They change in the rules and in the markup
+/// alike; the names of classes and files that hold them do not.
+#[test]
+fn the_names_of_an_older_tailwind_make_way_in_rules_and_markup() {
+    use mochi::semantic::project::StyleSource;
+    use source_fixture::{Page, element, text};
+    let dir = tempfile::tempdir().unwrap();
+    let ring = ("class", "ring-2 [--tw-ring-color:red]");
+    let page = Page {
+        url: "https://example.test/".into(),
+        title: "Older".into(),
+        nodes: serde_json::json!([
+            element(None, "html", &[]),
+            element(Some(0), "body", &[]),
+            element(
+                Some(1),
+                "p",
+                &[
+                    ring,
+                    ("style", "--tw-gradient-from: blue; color: var(--tw-x)")
+                ]
+            ),
+            text(2, "Ring"),
+        ]),
+        head: serde_json::json!({}),
+        site: vec![("img/a--tw-wide.png".into(), "wide".into())],
+    };
+    source_fixture::capture(dir.path(), &[page], 1, true);
+    let rules = serde_json::json!([
+        ".ring-2 { background: url(\"img/a--tw-wide.png\"); outline: 2px solid var(--tw-ring-color) }",
+        ".\\[--tw-ring-color\\:red\\] { --tw-ring-color: red }",
+    ]);
+    write_rules(dir.path(), "https://example.test/", rules);
+    for styles in [StyleSource::CapturedSheets, StyleSource::Translated] {
+        let project = assembled(dir.path(), styles);
+        assert!(
+            project.files.contains_key("public/img/a--tw-wide.png"),
+            "{styles:?} {:?}",
+            project.report.gaps
+        );
+        let source: String = project
+            .files
+            .iter()
+            .filter(|(path, _)| path.starts_with("src/"))
+            .map(|(_, bytes)| String::from_utf8_lossy(bytes))
+            .collect();
+        assert!(source.contains("var(--tw-site-ring-color)"), "{source}");
+        assert!(!source.contains("(--tw-ring"), "{source}");
+        if styles == StyleSource::CapturedSheets {
+            for text in [
+                "className=\"ring-2 [--tw-ring-color:red]\"",
+                "'--tw-site-gradient-from': 'blue', color: 'var(--tw-site-x)'",
+                ".\\[--tw-ring-color\\:red\\] {\n  --tw-site-ring-color: red;",
+            ] {
+                assert!(source.contains(text), "{text} in {source}");
+            }
+        }
+    }
+}
+
 /// Whatever an address is relative to, and however the site names its answers, the project has the
 /// file and points at it.
 #[test]
 fn a_project_serves_the_files_its_pages_and_styles_name() {
-    use mochi::semantic::project::{Framework, Options, StyleSource, assemble};
+    use mochi::semantic::project::StyleSource;
     use source_fixture::{Page, element, text};
     let dir = tempfile::tempdir().unwrap();
     let photo = "/_image?href=%2Fa.png&w=900";
@@ -2454,27 +2542,13 @@ fn a_project_serves_the_files_its_pages_and_styles_name() {
         site,
     };
     source_fixture::capture(dir.path(), &[page], 1, true);
-    let snapshot = dir.path().join("reconstruction/pages/0-0.json");
-    let mut capture: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
-    capture["styles"] = serde_json::json!({"strings": ["font-size", "16px"], "maps": [[[0, 1]]]});
-    let sheet = &mut capture["stylesheets"][0];
-    sheet["href"] = "https://www.example.test/css/main.css".into();
-    sheet["base_url"] = sheet["href"].clone();
-    sheet["rules"] = serde_json::json!([
+    let rules = serde_json::json!([
         "@font-face { font-family: X; src: url(\"x.woff2\") format(\"woff2\"); }",
         ".hero { background-image: url(\"../img/bg.png?v=2\"); mask-image: url(\"shape_1.svg#m\"); border-image-source: url(\"../img/gone.png\"); }",
     ]);
-    std::fs::write(&snapshot, capture.to_string()).unwrap();
+    write_rules(dir.path(), "https://www.example.test/css/main.css", rules);
     for styles in [StyleSource::CapturedSheets, StyleSource::Translated] {
-        let options = Options {
-            framework: Framework::TanstackStart,
-            viewport: None,
-            routes: None,
-            tokens: true,
-            styles,
-        };
-        let project = assemble(dir.path(), &options).unwrap();
+        let project = assembled(dir.path(), styles);
         for (path, body) in [
             ("a-900w.webp", "a at 900"),
             ("external/cdn.test/u/7-64w.png", "seven"),

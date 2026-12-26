@@ -180,12 +180,50 @@ fn hex(bytes: &[u8]) -> String {
 /// Tailwind 4 registers its `--tw-*` properties with types. A site made with an older Tailwind
 /// keeps other values in the same names (`--tw-gradient-from: #211f2f var(…)`), and the browser
 /// drops them in a project where the new one registers a color. The names of such a site make way.
-fn parse(bytes: &[u8]) -> Result<RawSnapshot> {
-    let text = std::str::from_utf8(bytes)?;
-    if text.contains("--tw-") && !text.contains("@property --tw-") {
-        return Ok(serde_json::from_str(&text.replace("--tw-", "--tw-site-"))?);
+pub fn names_make_way<'a>(mut rules: impl Iterator<Item = &'a String> + Clone) -> bool {
+    let registers = |rule: &String| rule.contains("@property --tw-");
+    rules.clone().any(|rule| rule.contains("--tw-")) && !rules.any(registers)
+}
+
+/// `css` with those names out of the way. The names of classes (`.\[--tw-ring-color\:red\]`) and
+/// of files are not among them: the markup and the site go on using them.
+pub fn make_way(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(at) = rest.find("--tw-") {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + "--tw-".len()..];
+        let mut before = out.chars().rev();
+        let starts = before
+            .next()
+            .is_none_or(|c| c.is_whitespace() || "{};:(,".contains(c))
+            && before.next() != Some('\\')
+            && !out.ends_with("url(");
+        out.push_str(if starts { "--tw-site-" } else { "--tw-" });
     }
-    Ok(serde_json::from_str(text)?)
+    out + rest
+}
+
+fn parse(bytes: &[u8]) -> Result<RawSnapshot> {
+    let mut raw: RawSnapshot = serde_json::from_slice(bytes)?;
+    let sheets = raw.stylesheets.iter();
+    if names_make_way(sheets.flat_map(|s| s.rules.iter().chain(&s.text_source))) {
+        let sheets = raw.stylesheets.iter_mut();
+        let nodes = raw.nodes.iter_mut().flat_map(|n| n.attributes.iter_mut());
+        sheets
+            .flat_map(|s| s.rules.iter_mut().chain(&mut s.text_source))
+            .chain(raw.surfaces.values_mut().flat_map(|s| &mut s.css))
+            .chain(&mut raw.styles.strings)
+            .chain(
+                nodes
+                    .flatten()
+                    .filter(|a| a.name.eq_ignore_ascii_case("style"))
+                    .map(|a| &mut a.value),
+            )
+            .filter(|css| css.contains("--tw-"))
+            .for_each(|css| *css = make_way(css));
+    }
+    Ok(raw)
 }
 
 impl Corpus {
