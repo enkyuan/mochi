@@ -530,6 +530,14 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
                         "shown by removing what hides them, as no style for it was found",
                         &s.shown_by_assumption,
                     ),
+                    (
+                        "out of sight while closed by an assumption, as no style for it was found",
+                        &s.closed_by_assumption,
+                    ),
+                    (
+                        "closed panels left as captured, as the open one would move without them: choosing another shows nothing",
+                        &s.closed_in_place,
+                    ),
                 ] {
                     if !which.is_empty() {
                         text.push_str(&format!("; {what}: {}", which.join(", ")));

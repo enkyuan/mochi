@@ -8,6 +8,7 @@ use super::super::cascade::{Cascade, SheetInput};
 use super::super::css::{self, Sheet};
 use super::super::eval::Metrics;
 use super::super::verify::{environment, signature};
+use super::closing::Closed;
 use super::layers::{ForcedDom, Layer, Overlay, Settle, State, layer_for, layer_of};
 use super::par;
 use super::switches::{EditedDom, Look, Overrides, SwitchPlan};
@@ -148,6 +149,9 @@ pub struct Expected<'a> {
     pub reveals: &'a HashMap<usize, RevealRanges>,
     /// Parts shown by assumption: the look, and the declarations dropped in it.
     pub shown: &'a HashMap<usize, (Look, Vec<Settle>)>,
+    /// What takes closed panels out of sight, per width interval that starts at `bounds`.
+    pub closed: &'a Closed,
+    pub bounds: &'a [u32],
     pub overlays: &'a [Overlay],
     pub switches: &'a SwitchPlan,
     /// The original's DOM for every combination in [`SwitchPlan::combinations`].
@@ -308,6 +312,12 @@ pub fn check(
                             && *shown == look
                         {
                             lb.apply_settle(plan);
+                        }
+                        if let Some((switch, decls)) = expected.closed.get(&node)
+                            && !on.contains(switch)
+                        {
+                            let at = expected.bounds.iter().rposition(|&b| b <= width);
+                            lb.declare(&decls[at.unwrap_or(0)]);
                         }
                         let after = ForcedDom {
                             inner: &dom_after,

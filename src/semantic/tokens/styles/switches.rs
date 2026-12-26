@@ -1784,7 +1784,7 @@ pub fn hides(prop: &str, value: &str) -> bool {
 }
 
 /// Does this declaration cut its element away (`.visually-hidden`)?
-fn clips(prop: &str, value: &str) -> bool {
+pub fn clips(prop: &str, value: &str) -> bool {
     let v = value.trim();
     match prop {
         "clip" => v.starts_with("rect(0") || v.starts_with("rect(1px"),

@@ -618,6 +618,35 @@ impl Layer {
             }
         }
     }
+
+    /// Write declarations over what the layer says.
+    pub fn declare(&mut self, decls: &[(String, String)]) {
+        const AXES: [&str; 2] = ["overflow-x", "overflow-y"];
+        for (prop, value) in decls {
+            let mut gone = vec![prop.as_str()];
+            if prop == "overflow" {
+                gone.extend(AXES);
+            } else if AXES.contains(&prop.as_str())
+                && let Some(both) = self.decls.get("overflow").cloned()
+            {
+                gone.push("overflow");
+                let mut values = both.split_whitespace();
+                let x = values.next().unwrap_or_default().to_string();
+                let y = values.next().map_or(x.clone(), str::to_string);
+                for (axis, value) in AXES.into_iter().zip([x, y]) {
+                    self.decls.insert(axis.into(), value);
+                    self.order.push(axis.into());
+                }
+            }
+            let gone = |p: &String| gone.contains(&p.as_str());
+            self.decls.retain(|p, _| !gone(p));
+            self.order.retain(|p| !gone(p));
+            self.conflicts.retain(|(a, b)| !gone(a) && !gone(b));
+            self.decls.insert(prop.clone(), value.clone());
+            self.order.push(prop.clone());
+            self.settled.push(prop.clone());
+        }
+    }
 }
 
 const EXPANDED: &[&str] = &[

@@ -11,6 +11,7 @@ use super::super::selector::Simple;
 use super::super::verify::{environment, theme_as_root_sheet, theme_definitions};
 use super::align;
 use super::classes::Theme;
+use super::closing::Closing;
 use super::emit::{GateLayers, apply_css, pseudo_css, recipe_css, render_classes};
 use super::layers::{
     AtWidth, ElementLayers, ForcedDom, Layer, Overlay, Settle, State, layer_for, layer_of, place,
@@ -94,6 +95,12 @@ pub struct SwitchStats {
     /// Elements something still hid with their control on, at every width: the declaration that
     /// hides them is dropped. An assumption, not a translation.
     pub shown_by_assumption: Vec<String>,
+    /// Closed panels that no rule takes out of sight (the page hides them with an attribute the
+    /// rebuilt part does not have, or only what is around them clips them): they get what hides
+    /// the other closed panels of the control, else `display: none`. An assumption as well.
+    pub closed_by_assumption: Vec<String>,
+    /// Controls for which that is not possible: the closed panels hold the open one in its place.
+    pub closed_in_place: Vec<String>,
     /// Elements that look different in the capture because of another member that is on
     /// (`.list:has(.item.is-open) .item`): those effects between members are not translated.
     pub changed_by_another_member: usize,
@@ -124,7 +131,7 @@ pub struct RecipeStats {
 }
 
 /// `f` on the cascade of each width, computed once per group of widths with the same rules.
-fn per_width<T: Clone>(
+pub fn per_width<T: Clone>(
     rep_of: &[usize],
     cascades: &[Cascade],
     f: impl Fn(usize, &Cascade) -> T,
@@ -895,6 +902,16 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         };
         *switch_stats.edits.entry(kind.into()).or_default() += 1;
     }
+    let closing = Closing::new(
+        snap,
+        (&cascades, &rep_of),
+        captured_ix,
+        &switch_plan,
+        &edited,
+    );
+    switch_stats.closed_by_assumption = closing.assumed;
+    switch_stats.closed_in_place = closing.in_place;
+    let closed_map = closing.closed;
     let mut settle_map: HashMap<usize, (Vec<Look>, Vec<Settle>)> = HashMap::new();
     let mut shown_map: HashMap<usize, (Look, Vec<Settle>)> = HashMap::new();
     let mut reveal_map: HashMap<usize, RevealRanges> = HashMap::new();
@@ -1336,6 +1353,20 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                         l.apply_settle(&plan);
                     }
                     shown = (looks[on].0, plan);
+                }
+            }
+            // A panel its closed look leaves in sight.
+            if let Some((switch, decls)) = closed_map.get(&node) {
+                for (at, (_, on)) in switch_plan.looks(node).iter().enumerate() {
+                    if on.contains(switch) {
+                        continue;
+                    }
+                    let (rest, states) = &mut looks[at].2;
+                    for layers in std::iter::once(rest).chain(states.values_mut()) {
+                        for (l, decls) in layers.iter_mut().zip(decls) {
+                            l.declare(decls);
+                        }
+                    }
                 }
             }
             // What another member of the page's controls does to the element while it is on
@@ -1871,6 +1902,8 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             settle: &settle_map,
             reveals: &reveal_map,
             shown: &shown_map,
+            closed: &closed_map,
+            bounds: &bounds,
             overlays: &overlays,
             switches: &switch_plan,
             edited: &edited,
@@ -2103,6 +2136,20 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             "{} part(s) of controls are shown when the control opens because nothing in the capture says how the original shows them: the declaration that hides them is dropped in that state ({}). The original's own look there (a size its script measures, for example) is not known.",
             switch_stats.shown_by_assumption.len(),
             some_of(&switch_stats.shown_by_assumption)
+        ));
+    }
+    if !switch_stats.closed_by_assumption.is_empty() {
+        gaps.push(format!(
+            "{} panel(s) of controls are taken out of sight while closed by an assumption, because no rule of the page does it ({}): they get what hides the other closed panels of the control, or `display: none`.",
+            switch_stats.closed_by_assumption.len(),
+            some_of(&switch_stats.closed_by_assumption)
+        ));
+    }
+    if !switch_stats.closed_in_place.is_empty() {
+        gaps.push(format!(
+            "{} control(s) keep their closed panels in the row, clipped by what is around them as in the capture: without their boxes the open panel would move ({}). Choosing another member does not bring its panel into view.",
+            switch_stats.closed_in_place.len(),
+            some_of(&switch_stats.closed_in_place)
         ));
     }
     if !switch_stats.without_a_second_look.is_empty() {
@@ -2419,6 +2466,8 @@ mod tests {
                 settle: &HashMap::new(),
                 reveals: &HashMap::new(),
                 shown: &HashMap::new(),
+                closed: &HashMap::new(),
+                bounds: &[0],
                 overlays: &[],
                 switches: &SwitchPlan::default(),
                 edited: &HashMap::new(),

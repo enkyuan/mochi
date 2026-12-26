@@ -15,7 +15,7 @@ struct Page<'a> {
     /// html is node 0 and body node 1; these follow.
     nodes: &'a [El<'a>],
     computed: &'a [(&'a str, &'a str)],
-    /// Computed values of single nodes that differ from `computed`.
+    /// Computed values of single nodes that differ from `computed`, and `bounds`: `[x,y,w,h]`.
     own: &'a [(usize, &'a str, &'a str)],
     rules: &'a [&'a str],
 }
@@ -48,7 +48,12 @@ impl Page<'_> {
                     .iter()
                     .map(|(name, value)| json!({"name": name, "value": value}))
                     .collect();
-                json!({"parent": parent, "kind": "element", "tag": tag,
+                let own = |p: &str| self.own.iter().find(|(n, k, _)| *n == i && *k == p);
+                let bounds = own("bounds").map(|(.., v)| {
+                    let [x, y, w, h]: [f64; 4] = serde_json::from_str(v).unwrap();
+                    json!({"x": x, "y": y, "width": w, "height": h})
+                });
+                json!({"parent": parent, "kind": "element", "tag": tag, "bounds": bounds,
                        "attributes": attributes, "style": i, "pseudo": {}})
             })
             .collect();
@@ -1011,4 +1016,172 @@ fn a_rule_for_the_current_page_is_not_the_look_of_an_open_trigger() {
     lacks(&p, 4, &["data-panel-open"]);
     has(&p, 7, &["data-panel-open:[color:blue]"]);
     has(&p, 8, &["hidden", "data-open:block"]);
+}
+
+/// A row of tabs above panels that stand in a clipped box: tabs 3 and 4 (and 5), panels in 6.
+fn tabs(selected: usize, panels: usize) -> Vec<Switch> {
+    (0..panels)
+        .map(|i| tab(i == selected, 3 + i, 7 + i, "x"))
+        .collect()
+}
+
+const BOXES: &[(&str, &str)] = &[
+    ("display", "block"),
+    ("position", "static"),
+    ("overflow-x", "visible"),
+    ("overflow-y", "visible"),
+];
+
+/// The rebuilt tabs leave out the `hidden` of Base UI as soon as a closed panel keeps its box, so
+/// the classes have to hide the panel, also where the page does it in a way the rebuilt one does
+/// not have: with an attribute, or by clipping a row of slides.
+#[test]
+fn a_closed_panel_is_out_of_sight_by_its_own_classes() {
+    let panels = |attributes: [&'static [(&'static str, &'static str)]; 3]| -> Vec<El<'static>> {
+        let mut nodes: Vec<El<'static>> = vec![
+            (Some(1), "div", &[("role", "tablist")]),
+            (Some(2), "button", &[("class", "x")]),
+            (Some(2), "button", &[("class", "x")]),
+            (Some(2), "button", &[("class", "x")]),
+            (Some(1), "div", &[("class", "strip")]),
+        ];
+        nodes.extend(attributes.map(|a| (Some(6), "div", a)));
+        nodes
+    };
+    let strip = [
+        (6, "overflow-x", "hidden"),
+        (6, "overflow-y", "hidden"),
+        (6, "bounds", "[0,50,1000,300]"),
+        (3, "bounds", "[0,0,50,20]"),
+    ];
+    let with = |nodes: &[El<'_>], own: &[(usize, &str, &str)], rules: &[&str], selected| {
+        let own: Vec<_> = strip.iter().chain(own).copied().collect();
+        let page = Page {
+            viewport: (1000, 800),
+            nodes,
+            computed: BOXES,
+            own: &own,
+            rules,
+        };
+        let p = plan(&[page], tabs(selected, 3));
+        proven(&p);
+        p
+    };
+    let slide: &[(&str, &str)] = &[("class", "slide")];
+    let slides = panels([slide; 3]);
+    let rules = &[
+        ".strip { overflow: hidden }",
+        ".slide { float: left; width: 1000px }",
+    ];
+    let row = |first: &'static str, second: &'static str, third: &'static str| {
+        [
+            (7, "bounds", first),
+            (8, "bounds", second),
+            (9, "bounds", third),
+        ]
+    };
+
+    // Only the strip clips the other slides.
+    let at_first = row(
+        "[0,50,1000,300]",
+        "[1000,50,1000,300]",
+        "[2000,50,1000,300]",
+    );
+    let p = with(&slides, &at_first, rules, 0);
+    for slide in [7, 8, 9] {
+        has(&p, slide, &["data-hidden:hidden"]);
+    }
+    assert_eq!(p.report.switches.closed_by_assumption.len(), 3);
+
+    // The selected one stands behind the first: without that box it would move.
+    let at_second = row(
+        "[-1000,50,1000,300]",
+        "[0,50,1000,300]",
+        "[1000,50,1000,300]",
+    );
+    let p = with(&slides, &at_second, rules, 1);
+    for slide in [7, 8, 9] {
+        lacks(&p, slide, &["data-hidden"]);
+    }
+    assert_eq!(p.report.switches.closed_in_place, ["Tabs `x`"]);
+
+    // Three columns, all in sight: nothing hides them on this page.
+    let columns = row("[0,50,300,300]", "[350,50,300,300]", "[700,50,300,300]");
+    let p = with(&slides, &columns, rules, 0);
+    lacks(&p, 8, &["data-hidden"]);
+    assert!(p.report.switches.closed_in_place.is_empty());
+
+    // The attribute hides them. It leaves a padding, which stays where the capture has it.
+    let found: &[(&str, &str)] = &[("class", "slide"), ("hidden", "until-found")];
+    let nodes = panels([slide, found, found]);
+    let p = with(&nodes, &[(7, "bounds", "[0,50,1000,300]")], rules, 0);
+    has(&p, 7, &["data-hidden:hidden"]);
+    has(&p, 8, &["data-hidden:hidden"]);
+    let below = row("[0,50,1000,300]", "[0,350,1000,32]", "[0,382,1000,32]");
+    let p = with(&nodes, &below, rules, 0);
+    has(&p, 7, &["data-hidden:[content-visibility:hidden]"]);
+    has(&p, 8, &["data-hidden:[content-visibility:hidden]"]);
+}
+
+/// A hashed class per item says nothing about the closed look of the one captured open. What
+/// hides every other panel hides it too, unless its padding would stay in sight.
+#[test]
+fn an_open_panel_closes_like_the_others() {
+    let nodes: &[El<'_>] = &[
+        (Some(1), "div", &[]),
+        (Some(2), "button", &[("aria-expanded", "true")]),
+        (Some(2), "div", &[("class", "css-c1")]),
+        (Some(1), "div", &[]),
+        (Some(5), "button", &[("aria-expanded", "false")]),
+        (Some(5), "div", &[("class", "css-c2")]),
+        (Some(1), "div", &[]),
+        (Some(8), "button", &[("aria-expanded", "false")]),
+        (Some(8), "div", &[("class", "css-c3")]),
+    ];
+    let switches = || {
+        vec![
+            item(0, true, 2, 3, 4),
+            item(0, false, 5, 6, 7),
+            item(0, false, 8, 9, 10),
+        ]
+    };
+    let with = |open: &str, nodes: &[El<'_>]| {
+        let page = Page {
+            viewport: (1000, 800),
+            nodes,
+            computed: BOXES,
+            own: &[],
+            rules: &[
+                open,
+                ".css-c2, .css-c3 { height: 0; overflow: hidden }",
+                "@media (min-width: 1200px) { .css-c2, .css-c3 { height: auto } }",
+            ],
+        };
+        let p = plan(&[page], switches());
+        proven(&p);
+        p
+    };
+    let p = with(".css-c1 { height: auto }", nodes);
+    // Wide pages show every panel, open or not.
+    has(
+        &p,
+        4,
+        &[
+            "h-0",
+            "overflow-hidden",
+            "data-open:h-auto",
+            "min-[1200px]:h-auto",
+        ],
+    );
+    let p = with(".css-c1 { height: auto; padding: 16px }", nodes);
+    has(&p, 4, &["hidden", "data-open:[display:revert]"]);
+
+    // `hidden="until-found"` stays with the parts that open: Base UI writes it itself.
+    let mut found = nodes.to_vec();
+    found[5].2 = &[("class", "panel"), ("hidden", "until-found")];
+    found[8].2 = &[("class", "panel"), ("hidden", "until-found")];
+    let p = with(".panel { color: red }", &found);
+    for panel in [4, 7, 10] {
+        lacks(&p, panel, &["hidden", "display"]);
+    }
 }
