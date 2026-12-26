@@ -372,10 +372,10 @@ test("the texts and links of a captured page are those of the visit at that size
         { key: "allsizes", label: "All sizes", to: "/en#sizes" },
         { key: "docs", label: "Docs", to: "https://docs.test/a?b=1" },
     ]);
-    expect(captured("/caps", { width: 768, height: 1024 })).toBeNull();
+    expect(captured("/caps", { width: 768, height: 1024 })).toBeUndefined();
     // The copy names a page after the address that answered.
     expect(captured("/en", { width: 375, height: 812 })!.texts).toHaveLength(5);
-    expect(captured("/", { width: 375, height: 812 })).toBeNull();
+    expect(captured("/", { width: 375, height: 812 })).toBeUndefined();
     expect(pages.map(({ route, asked }) => [route, asked.pathname])).toEqual([["/caps", "/caps/"], ["/en", "/"]]);
 });
 

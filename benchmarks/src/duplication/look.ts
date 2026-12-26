@@ -186,7 +186,7 @@ export async function comparePage(
     );
     const heights = () => Promise.all(pages.map((page) => page.height()));
     const [height] = await heights();
-    const captured = original.captured?.(route, viewport) ?? undefined;
+    const captured = original.captured?.(route, viewport);
     const texts = captured ? await pages[0].texts(true) : [];
     const views: View[] = [];
     // Some links show only once the page is scrolled to them, others only until then.

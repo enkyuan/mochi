@@ -23,7 +23,7 @@ export interface Site {
     /** The pages of a site that can answer from another address than the one asked for. */
     pages?: SitePage[];
     /** What a page showed to the visit that the copy was made from. */
-    captured?: (route: string, viewport: Viewport) => Visit | null;
+    captured?: (route: string, viewport: Viewport) => Visit | undefined;
 }
 export interface Visit {
     texts: ShownText[];
@@ -322,15 +322,14 @@ export function readCapture(folder: string) {
          * The files of a capture are downloaded after the visits, and a site can shuffle its cards
          * or try another headline on every request.
          */
-        captured(route: string, { width, height }: Viewport): Visit | null {
+        captured(route: string, { width, height }: Viewport): Visit | undefined {
             const page = pages.find((page) => page.route === route);
             const visit = page?.visits?.find((file) => file.endsWith(`-${width}x${height}.json`));
-            if (!page || !visit) return null;
-            const leadsTo = (href: string) => {
+            if (!page || !visit) return undefined;
+            return readVisit(read(visit).nodes, (href) => {
                 const full = URL.parse(href, page.address)?.href ?? href;
                 return destinationOn({ origin, own, pages }, full);
-            };
-            return readVisit(read(visit).nodes, leadsTo);
+            });
         },
     };
 }
