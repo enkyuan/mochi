@@ -32,6 +32,8 @@ Additional unpublished changes:
 - The parts of a rebuilt control keep the element, the link and the name that the page gives them: a
   pane that is a link keeps its address, a tab that is a list item stays one, and a tab list or
   switch named by a heading keeps that name.
+- Repeated sections that share a component keep their own `id`, so a list of contents leads to each
+  of them. Before, all had the same one.
 - A text that a script split into pieces (`$`, `10`, `.50`) is one text again, without spaces between
   the pieces, and a `<textarea>` starts with every character it held.
 - A fallback font that is not installed (`src: local("Arial")` only) no longer marks a capture
