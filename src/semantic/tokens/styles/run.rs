@@ -612,24 +612,23 @@ fn animation(l: &Layer) -> Vec<(&String, &String)> {
         .collect()
 }
 
-/// The looks that end up the way the capture shows the element: the captured one and those with
-/// the same animation. For a part that exists to be shown (`shows`) only the captured one: what a
-/// script did to it belongs to that state. None when the captured look brings an animation the
-/// others lack: it runs when the control is operated.
-fn settled_looks(
-    animations: &[Vec<(&String, &String)>],
+/// The looks that end up the way the capture shows the element (`at_capture`): the captured one, if
+/// it is one of them, and those with the same animation. For a part that exists to be shown
+/// (`shows`) only the captured one: what a script did to it belongs to that state. None when the
+/// captured look brings an animation the others lack: it runs when the control is operated.
+fn settled_looks<'a>(
+    looks: impl Iterator<Item = &'a Layer>,
+    at_capture: &Layer,
     captured: Option<usize>,
     shows: bool,
 ) -> Vec<usize> {
-    let Some(at) = captured else {
-        return Vec::new();
-    };
-    let alike = |i: usize| animations[i] == animations[at];
-    if !animations[at].is_empty() && !(0..animations.len()).all(alike) {
+    let animated = animation(at_capture);
+    let alike: Vec<bool> = looks.map(|l| animation(l) == animated).collect();
+    if !animated.is_empty() && !alike.iter().all(|a| *a) {
         return Vec::new();
     }
-    (0..animations.len())
-        .filter(|&i| i == at || (!shows && alike(i)))
+    (0..alike.len())
+        .filter(|&i| Some(i) == captured || (!shows && alike[i]))
         .collect()
 }
 
@@ -1050,22 +1049,22 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 let captured = switch_plan.captured_look(w, &shown_other).map(Look::index);
                 let shows = switch_plan.shown_by.contains_key(&w);
                 let animated = other.animated.contains(&o);
-                let settles = {
-                    let animations: Vec<_> = looks.iter().map(|(l, _)| animation(l)).collect();
-                    settled_looks(&animations, captured, shows)
+                let at_capture = match captured {
+                    Some(i) => looks[i].0.clone(),
+                    None => layer_of(cascade, other, o, recover),
                 };
+                let rests = looks.iter().map(|(l, _)| l);
+                let settles = settled_looks(rests, &at_capture, captured, shows);
                 let mut settle = Vec::new();
                 let mut reveal = Vec::new();
                 // (stale measured properties, written in the measured end state)
                 let mut scrolled = (0, 0);
                 if let Some(c) = recover {
-                    if let Some(i) = captured.filter(|_| !settles.is_empty()) {
-                        settle = settle_plan(&looks[i].0, c, animated);
+                    if !settles.is_empty() {
+                        settle = settle_plan(&at_capture, c, animated);
                     }
-                    if let (Some(entries), Some(i), false) =
-                        (other.scrolled.get(&o), captured, shows)
-                    {
-                        let (measured, stale) = scrolled_plan(&looks[i].0, entries, c);
+                    if let (Some(entries), false) = (other.scrolled.get(&o), shows) {
+                        let (measured, stale) = scrolled_plan(&at_capture, entries, c);
                         scrolled = (stale, usize::from(!measured.is_empty()));
                         settle.retain(|x| !measured.iter().any(|m| m.prop == x.prop));
                         reveal = measured;
@@ -1178,19 +1177,17 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             // End states reached by the original's script (reveals): see `settle_plan`.
             // Elements the capture lists with an animation (`animation_states`) carry the end values
             // of that animation as their computed style, which is the state to keep.
-            let settles = {
-                let animations: Vec<_> = looks
-                    .iter()
-                    .map(|(.., (rest, _))| animation(&rest[captured_ix]))
-                    .collect();
-                settled_looks(&animations, captured, shows.is_some())
+            let mut at_capture = match captured {
+                Some(i) => looks[i].2.0[captured_ix].clone(),
+                None => layer_of(&cascades[captured_ix], snap, node, recover),
             };
-            let settle: Vec<Settle> = match (recover, captured) {
-                (Some(c), Some(at)) if !settles.is_empty() => {
-                    settle_plan(&looks[at].2.0[captured_ix], c, animated)
-                }
+            let rests = looks.iter().map(|(.., (rest, _))| &rest[captured_ix]);
+            let settles = settled_looks(rests, &at_capture, captured, shows.is_some());
+            let settle: Vec<Settle> = match recover {
+                Some(c) if !settles.is_empty() => settle_plan(&at_capture, c, animated),
                 _ => Vec::new(),
             };
+            at_capture.apply_settle(&settle);
             // Reveals are decided per group of widths that activate the same rules (the reveal
             // rule can be inactive at some widths), and not for elements the capture lists with an
             // animation: it owns their opacity and may not have finished. Nor where a control
@@ -1239,10 +1236,8 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             // rules: elsewhere the page's own rules decide (they may not show the element at all).
             // It replaces the captured width's declaration after the settle list (a capture
             // taken mid-fade), so state layers that declare their own value keep it.
-            if let (Some(c), Some(entries), Some(at), None) =
-                (recover, snap.scrolled.get(&node), captured, shows)
-            {
-                let (plan, stale) = scrolled_plan(&looks[at].2.0[captured_ix], entries, c);
+            if let (Some(c), Some(entries), None) = (recover, snap.scrolled.get(&node), shows) {
+                let (plan, stale) = scrolled_plan(&at_capture, entries, c);
                 untranslated.scrolled_stale_properties += stale;
                 if !plan.is_empty() {
                     untranslated.scrolled_end_state_elements += 1;
@@ -1283,6 +1278,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                     }
                 }
                 if *r == rep_of[captured_ix] {
+                    at_capture.apply_settle(plan);
                     // A property the settle list already counted is counted once.
                     for sp in plan
                         .iter()
@@ -1537,7 +1533,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 }
             }
             tick(&T_PSEUDO, t_pseudo);
-            let at_capture = &looks[captured.unwrap_or(0)].2.0[captured_ix];
+            let at_capture = captured.map_or(&at_capture, |i| &looks[i].2.0[captured_ix]);
             NodeOut {
                 reveal_ranges,
                 visual: visual_of(at_capture, recover),

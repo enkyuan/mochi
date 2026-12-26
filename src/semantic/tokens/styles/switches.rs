@@ -2030,14 +2030,24 @@ impl SwitchPlan {
         out
     }
 
-    /// Which look a capture shows (see [`SwitchPlan::shown`]); `None` for a combination that is
-    /// none of them, such as two nested controls captured open.
+    /// Which look a capture shows (see [`SwitchPlan::shown`]). Inside two controls that are both
+    /// on it is none of them: a part that is there to be shown looks as its own switch says then,
+    /// for anything else the answer is `None`.
     pub fn captured_look(&self, node: usize, shown: &[bool]) -> Option<Look> {
         let captured = self.captured(node, shown);
         self.looks(node)
             .into_iter()
             .find(|(_, on)| *on == captured)
             .map(|(look, _)| look)
+            .or_else(|| {
+                let at = *self.shown_by.get(&node)?;
+                let g = &self.gates(node)[at];
+                Some(if shown[g.switch] == g.inverted {
+                    Look::Resting
+                } else {
+                    Look::Gated(at)
+                })
+            })
     }
 
     /// The controls an element is part of.

@@ -1235,3 +1235,40 @@ fn what_is_outside_a_control_looks_as_captured() {
         has(&p, 7, &["hidden", "min-[600px]:block"]);
     }
 }
+
+/// A script faded the text in. Inside one open group that is the group's open look; inside two the
+/// capture shows neither the one nor the other, and the text still ended up visible. The panel of
+/// the inner group was shown by its own switch, whatever is around it.
+#[test]
+fn what_a_script_showed_inside_two_open_controls_stays_visible() {
+    let nodes: &[El<'_>] = &[
+        (Some(1), "div", &[("class", "group is-open")]),
+        (Some(2), "button", &[("aria-expanded", "true")]),
+        (Some(2), "div", &[("class", "list")]),
+        (Some(4), "div", &[("class", "entry is-open")]),
+        (Some(5), "button", &[("aria-expanded", "true")]),
+        (Some(5), "div", &[("class", "answer")]),
+        (Some(7), "p", &[("class", "fade")]),
+        (Some(7), "p", &[]),
+    ];
+    let page = Page {
+        viewport: (1000, 800),
+        nodes,
+        computed: &[("opacity", "1"), ("display", "block")],
+        own: &[],
+        rules: &[
+            ".fade { opacity: 0; transition: opacity 0.4s }",
+            ".answer { opacity: 0.2; transition: opacity 0.4s }",
+        ],
+    };
+    let p = plan(
+        &[page],
+        vec![item(0, true, 2, 3, 4), item(1, true, 5, 6, 7)],
+    );
+    proven(&p);
+    has(&p, 8, &["opacity-100"]);
+    lacks(&p, 8, &["opacity-0"]);
+    has(&p, 7, &["opacity-20", "data-open:opacity-100"]);
+    let text = &p.report.untranslated.text_visibility;
+    assert_eq!(text.hidden_by_opacity, 0, "{text:?}");
+}
