@@ -35,18 +35,18 @@ export type Status = "met" | "known" | "missed";
 const TARGET = { pixels: 90, text: 95, controls: 90, components: 90, repeated: 0, lines: 300, classes: 90 };
 
 /** Can a copy match here at all? What differs on every visit is no measure. */
-const judged = (page: PageLook, view: View) =>
-    [view.itself, page.captured].every((share) => !share || (percent(share) ?? 100) >= TARGET.pixels);
+const judged = (view: View) =>
+    [view.itself, view.captured].every((share) => !share || (percent(share) ?? 100) >= TARGET.pixels);
 
 /** The view with the smallest share, over every page and width. */
 function worst(pages: PageLook[], share: (view: View) => Share) {
     const views = pages.flatMap((page) => page.views.map((view) => ({ page, view })));
     const measured = views.flatMap(({ page, view }) => {
-        const value = judged(page, view) ? percent(share(view)) : null;
+        const value = judged(view) ? percent(share(view)) : null;
         return value === null ? [] : [{ value, where: `${page.route} at ${page.width} px, ${view.y} px down` }];
     });
     const { value, where } = measured.sort((a, b) => a.value - b.value)[0] ?? { value: null, where: "no page" };
-    const left = views.filter(({ page, view }) => !judged(page, view)).length;
+    const left = views.filter(({ view }) => !judged(view)).length;
     return { value, detail: left ? `${where}; ${left} of ${views.length} places not judged` : where };
 }
 
@@ -171,11 +171,9 @@ export function report(title: string, measured: Measured, gaps?: KnownGaps): str
                 ...["Page", "Width", "Matching pixels", "In each place", "Text in place", "Text shown"],
                 ...["Height", "Itself", "As captured"],
             ],
-            measured.looks.map((page) => {
-                const { route, width, views, heights, captured } = page;
+            measured.looks.map(({ route, width, views, heights }) => {
                 const over = (share: (view: View) => Share) => shown(percent(sum(views.map(share))));
-                const place = (view: View) =>
-                    `${percent(view.pixels) ?? "–"}${judged(page, view) ? "" : " (not judged)"}`;
+                const place = (view: View) => `${percent(view.pixels) ?? "–"}${judged(view) ? "" : " (not judged)"}`;
                 return [
                     route,
                     width,
@@ -185,7 +183,7 @@ export function report(title: string, measured: Measured, gaps?: KnownGaps): str
                     over((view) => view.textShown),
                     `${heights.rebuilt} for ${heights.original}`,
                     over((view) => view.itself),
-                    captured ? shown(percent(captured)) : "–",
+                    views.some((view) => view.captured) ? over((view) => view.captured ?? { same: 0, of: 0 }) : "–",
                 ];
             }),
         ),

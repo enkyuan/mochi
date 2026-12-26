@@ -56,10 +56,11 @@ There is no overall score, and nothing to measure is a miss.
 **Itself** compares the original with a second visit to itself. A video or an animation differs on
 every visit; such a place says nothing about the copy and is not judged.
 
-**As captured** compares the texts of the original with those of the visit that the copy was made
-from. A site that shuffles its cards on every request, or tries two headlines, gave the capture's
-files another page than that visit. Below 90%, the page is not judged at that width. The report
-counts how many places were not judged for either reason.
+**As captured** compares the texts of the original, and where they stand, with those of the visit
+that the copy was made from. A site that shuffles its cards on every request, or tries two
+headlines, gave the capture's files another page than that visit. A place where less than 90% of
+the characters match is not judged. A place without text goes by those of the whole page. The
+report counts how many places were not judged for either reason.
 
 **Alike after it** is the look after a hover or a click, of the pixels that it changed. It is
 there to find what went wrong and decides nothing.

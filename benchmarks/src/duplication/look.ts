@@ -93,18 +93,6 @@ export function matchingTexts(original: ShownText[], rebuilt: ShownText[]) {
     return { shown, inPlace };
 }
 
-/** How many characters of `texts` another visit has too, in the same order. */
-export function inTheSameOrder(texts: string[], other: string[]): Share {
-    let best: number[] = Array(other.length + 1).fill(0);
-    for (const text of texts) {
-        const next = [0];
-        for (const [i, there] of other.entries())
-            next.push(Math.max(best[i + 1], next[i], there === text ? best[i] + text.length : 0));
-        best = next;
-    }
-    return { same: best[other.length], of: texts.reduce((n, text) => n + text.length, 0) };
-}
-
 /** What one viewport shows of a page. */
 export interface View {
     /** How far the page is scrolled. */
@@ -114,6 +102,8 @@ export interface View {
     textInPlace: Share;
     /** The original against a second visit to itself: what a perfect copy would get. */
     itself: Share;
+    /** The texts of the original here against the visit that the copy was made from, where there was one. */
+    captured: Share | null;
 }
 
 export interface PageLook {
@@ -122,8 +112,6 @@ export interface PageLook {
     /** From the top of the page to its bottom. */
     views: View[];
     heights: { original: number; rebuilt: number };
-    /** The original against the visit that the copy was made from, where there was one. */
-    captured: Share | null;
     /** Errors that the scripts of the rebuilt page raised. */
     errors: string[];
 }
@@ -142,7 +130,7 @@ export async function comparePage(
     );
     const heights = await Promise.all(pages.map((page) => page.height()));
     const captured = original.captured?.(route, viewport);
-    const texts = captured ? (await pages[0].texts(true)).map(({ text }) => text) : [];
+    const texts = captured ? await pages[0].texts(true) : [];
     const count = Math.min(MOST_VIEWS, Math.ceil(heights[0] / viewport.height));
     const furthest = Math.max(0, heights[0] - viewport.height);
     const views: View[] = [];
@@ -151,12 +139,15 @@ export async function comparePage(
         const [a, b, again] = await Promise.all(pages.map((page) => page.scrolledTo(y)));
         const [seenA, seenB] = await Promise.all([pages[0].texts(), pages[1].texts()]);
         const { shown, inPlace } = matchingTexts(seenA, seenB);
+        // A place without words of its own is judged by the words of the whole page.
+        const here = texts.filter((text) => text.y >= y && text.y < y + viewport.height);
         views.push({
             y,
             pixels: matchingPixels(a, b),
             textShown: shown,
             textInPlace: inPlace,
             itself: matchingPixels(a, again),
+            captured: captured ? matchingTexts(here.length ? here : texts, captured).inPlace : null,
         });
         keep(`at-${y}-original`, a);
         keep(`at-${y}-rebuilt`, b);
@@ -167,7 +158,6 @@ export async function comparePage(
         width: viewport.width,
         views,
         heights: { original: heights[0], rebuilt: heights[1] },
-        captured: captured ? inTheSameOrder(texts, captured) : null,
         errors: [...new Set(pages[1].errors)],
     };
 }

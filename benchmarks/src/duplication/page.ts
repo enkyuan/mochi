@@ -18,8 +18,8 @@ export interface Site {
     origin: string;
     /** Answers instead of the network, for the site itself and for other hosts. */
     answer?: (url: URL) => Answer | null;
-    /** The texts of a page as the visit found them that the copy was made from, in their order. */
-    captured?: (route: string, viewport: Viewport) => string[] | null;
+    /** The texts of a page as the visit found them that the copy was made from, and where. */
+    captured?: (route: string, viewport: Viewport) => ShownText[] | null;
 }
 
 /** Saves a picture for whoever reads the report. */
@@ -169,6 +169,13 @@ export function recordedAnswers(capture: string): Site["answer"] {
     };
 }
 
+interface CapturedNode {
+    kind: string;
+    parent: number;
+    value?: string;
+    bounds?: { x: number; y: number } | null;
+}
+
 /**
  * What the texts of a page were when it was captured. The files of a capture are downloaded after
  * the visits, and a site can shuffle its cards or try another headline on every request.
@@ -181,14 +188,17 @@ export function capturedTexts(capture: string): Site["captured"] {
         const page = pages.find(({ url }) => pathOf(url) === route.replace(/(.)\/$/, "$1"));
         const visit = page?.source_evidence?.find((file) => file.endsWith(`-${width}x${height}.json`));
         if (!visit) return null;
-        const texts = new Map<number, string>();
-        const nodes: { kind: string; parent: number; value?: string }[] = read(visit).nodes;
-        nodes.forEach(({ kind, parent, value }, i) => {
-            const text = texts.get(parent);
+        const texts = new Map<number, ShownText>();
+        const nodes: CapturedNode[] = read(visit).nodes;
+        nodes.forEach(({ kind, parent, value, bounds }, i) => {
+            const holder = texts.get(parent);
             // An element between two texts keeps them apart, as in the probe.
-            if (text !== undefined) texts.set(parent, text + (kind === "text" ? value : " "));
-            if (kind !== "text") texts.set(i, "");
+            if (holder) holder.text += kind === "text" ? value : " ";
+            const [x, y] = [bounds?.x ?? 0, bounds?.y ?? 0].map(Math.round);
+            if (kind !== "text") texts.set(i, { text: "", x, y });
         });
-        return [...texts.values()].map((text) => text.replace(/\s+/g, " ").trim()).filter(Boolean);
+        return [...texts.values()]
+            .map((shown) => ({ ...shown, text: shown.text.replace(/\s+/g, " ").trim() }))
+            .filter(({ text }) => text);
     };
 }

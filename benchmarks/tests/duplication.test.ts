@@ -7,12 +7,12 @@ import { compareControls, newItems, sameEffect, type Effect } from "../src/dupli
 import { measureLegibility, utilityOf } from "../src/duplication/legibility";
 import {
     comparePage,
-    inTheSameOrder,
     matchingChange,
     matchingPixels,
     matchingTexts,
     percent,
     sum,
+    type Share,
 } from "../src/duplication/look";
 import { capturedTexts, OpenPage, recordedAnswers, type Site } from "../src/duplication/page";
 import { checks, report, statusOf, type Measured } from "../src/duplication/verdict";
@@ -58,12 +58,6 @@ describe("look", () => {
         const { shown, inPlace } = matchingTexts(original, [at("four", 103), at("four", 40)]);
         expect(shown).toEqual({ same: 8, of: 13 });
         expect(inPlace).toEqual({ same: 4, of: 13 });
-    });
-    test("texts in another order are not the same page", () => {
-        expect(inTheSameOrder(["a", "bb", "cc"], ["a", "hidden", "bb", "cc"])).toEqual({ same: 5, of: 5 });
-        expect(inTheSameOrder(["a", "bb", "cc"], ["cc", "a", "bb"])).toEqual({ same: 3, of: 5 });
-        expect(inTheSameOrder(["a", "a"], ["a"])).toEqual({ same: 1, of: 2 });
-        expect(inTheSameOrder([], ["a"])).toEqual({ same: 0, of: 0 });
     });
     test("percentages are rounded down", () => {
         expect(percent({ same: 899_999, of: 1_000_000 })).toBe(89.9);
@@ -140,6 +134,7 @@ describe("verdict", () => {
         itself: share(itself),
         textShown: share(100),
         textInPlace: share(97),
+        captured: null as Share | null,
     });
     const measured = (change: Partial<Measured> = {}): Measured => ({
         looks: [
@@ -148,7 +143,6 @@ describe("verdict", () => {
                 width: 375,
                 views: [view(99), view(91, 100, 800)],
                 heights: { original: 1600, rebuilt: 1600 },
-                captured: null,
                 errors: [],
             },
         ],
@@ -181,13 +175,16 @@ describe("verdict", () => {
         expect(checks(moving)[0].detail).toContain("1 of 2 places not judged");
         expect(report("Copy", moving)).toContain("95 · 20 (not judged)");
     });
-    test("a page that the site answered differently when it was captured is not judged", () => {
+    test("a place that the site showed differently when it was captured is not judged", () => {
         const [look] = measured().looks;
-        const shuffled = { ...look, route: "/themes", views: [view(20)], captured: share(40) };
-        const all = measured({ looks: [{ ...look, captured: share(98) }, shuffled] });
-        expect(status("pixels", all)).toBe("met");
-        expect(checks(all)[0].detail).toContain("1 of 3 places not judged");
-        expect(status("pixels", measured({ looks: [shuffled] }))).toBe("missed");
+        const cards = { ...view(20), captured: share(40) };
+        const rest = { ...view(93, 100, 800), captured: share(98) };
+        const shuffled = measured({ looks: [{ ...look, views: [cards, rest] }] });
+        expect(checks(shuffled)[0]).toMatchObject({
+            value: 93,
+            detail: "/ at 375 px, 800 px down; 1 of 2 places not judged",
+        });
+        expect(status("pixels", measured({ looks: [{ ...look, views: [cards] }] }))).toBe("missed");
     });
     test("nothing to measure is a miss", () => {
         expect(status("pixels", measured({ looks: [] }))).toBe("missed");
@@ -236,12 +233,12 @@ test("the texts of a captured page are those of the visit at that size", () => {
         }),
         "pages/0-375x812.json": JSON.stringify({
             nodes: [
-                { parent: null, kind: "element", tag: "p" },
+                { parent: null, kind: "element", tag: "p", bounds: { x: 16, y: 120.4, width: 300, height: 24 } },
                 { parent: 0, kind: "text", value: "Red \n" },
-                { parent: 0, kind: "element", tag: "b" },
+                { parent: 0, kind: "element", tag: "b", bounds: { x: 47.6, y: 120.4, width: 30, height: 24 } },
                 { parent: 2, kind: "text", value: "only" },
                 { parent: 0, kind: "text", value: " caps" },
-                { parent: null, kind: "element", tag: "p" },
+                { parent: null, kind: "element", tag: "p", bounds: { x: 16, y: 900, width: 300, height: 24 } },
                 { parent: 5, kind: "text", value: "$" },
                 { parent: 5, kind: "text", value: "29" },
                 { parent: 5, kind: "text", value: "/month" },
@@ -249,7 +246,11 @@ test("the texts of a captured page are those of the visit at that size", () => {
         }),
     });
     const texts = capturedTexts(capture)!;
-    expect(texts("/caps", { width: 375, height: 812 })).toEqual(["Red caps", "only", "$29/month"]);
+    expect(texts("/caps", { width: 375, height: 812 })).toEqual([
+        { text: "Red caps", x: 16, y: 120 },
+        { text: "only", x: 48, y: 120 },
+        { text: "$29/month", x: 16, y: 900 },
+    ]);
     expect(texts("/caps", { width: 768, height: 1024 })).toBeNull();
     expect(texts("/", { width: 375, height: 812 })).toBeNull();
 });
@@ -325,14 +326,18 @@ describe("in a browser", async () => {
     t("a perfect copy matches from top to bottom, and a moved box is seen", async () => {
         if (!browser) throw new Error(reason);
         const kept: string[] = [];
+        // When it was captured the page had other words above, and the same last ones.
+        const shuffled = { ...original, captured: () => [{ text: "The end", x: 0, y: 1416 }] };
         const [same, moved] = await Promise.all([
-            comparePage(browser, original, copy, "/", viewport, (name) => kept.push(name)),
+            comparePage(browser, shuffled, copy, "/", viewport, (name) => kept.push(name)),
             comparePage(browser, original, worse, "/", viewport, () => {}),
         ]);
         // The box and the buttons, then empty page, then the last words.
         expect(same.views.map((view) => percent(view.pixels))).toEqual([100, null, 100]);
         expect(same.views.map((view) => percent(view.textInPlace))).toEqual([100, null, 100]);
         expect(same.views.map((view) => percent(view.itself))).toEqual([100, null, 100]);
+        // Of the words of the page, 7 of 24 characters; that is what the empty place goes by.
+        expect(same.views.map((view) => percent(view.captured!))).toEqual([0, 29.1, 100]);
         expect(kept).toContain("at-0-rebuilt");
         const [top] = moved.views;
         expect(percent(top.itself)).toBe(100);
