@@ -129,7 +129,8 @@ Keeping what you need:
     unreadable or on another filesystem is listed as `REFUSED` (so `--apply` exits non-zero) and
     its group is kept too.
   Without `--runs` these directories are never listed as rows, only counted in a note.
-  Hidden entries (`.DS_Store`), symlinks, evidence-named entries (`handoff`, `verification-*`, ...)
+  Hidden entries (`.DS_Store`; not `.mochi-clean-*`, see the safety rules), symlinks,
+  evidence-named entries (`handoff`, `verification-*`, ...)
   and anything with a capture layout or an evidence directory inside (for example the
   `calibration-natural-*/evidence/` subdirectories) are never candidates. `runs/verification*`
   is evidence by name and is not pruned. Only direct children are removed, never the two parent
@@ -197,9 +198,15 @@ Keeping what you need:
   with every removal, so they are not compared by time, and a file may have a new `st_ctime` after
   `clean` removed another hard link of it. Not detected are a change further down inside a candidate
   directory, a replacement made in the same clock tick (a few milliseconds) as the last change to
-  the original, and a file that takes the place of a planned log between the last check and the
-  removal (two consecutive system calls; no single one does both). A directory that takes the
-  place of a planned one at that moment is removed only if it is empty.
+  the original, and what a program that has a log open writes to it while it is being removed.
+- A file that takes the place of a planned log at the last moment is not removed either. No system
+  call checks and removes in one step, so `clean` first renames the log to
+  `.mochi-clean-<pid>-<name>` in the same directory, compares it again there, and then removes it or
+  gives it its name back. If that fails, for example because the name is in use again, the file
+  keeps the hidden one and its row says so. An interrupted run can leave a log under such a name
+  too; `--runs` lists these like any other log. Only when a full disk has no room for the second
+  name is the log removed without it. A directory that takes the place of a planned one at the last
+  moment is removed only if it is empty.
 - Evidence is never scanned or removed. Evidence directories are those named (ASCII
   case-insensitively) `provenance`, `source-packs`, `semantic-conversion`, `reconstruction`,
   `previous-projects`, `.git`, `handoff`, `references`, `qualification`, `evidence`, or starting

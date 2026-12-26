@@ -1473,19 +1473,24 @@ fn keep_runs_keeps_the_newest_groups_and_removes_older_ones() {
     assert!(again.removed.is_empty() && again.failed.is_empty());
 }
 
-// Value: protects=runs/logs files are pruned by age while evidence-named entries and hidden files in it are not; fails_when=`verification-*.log`, `handoff` or `.DS_Store` below runs/logs is removed; why_new=retention added for the layout; seam=library apply; no_claim=nothing
+// Value: protects=runs/logs files are pruned by age, also one with the longest possible name and one that an interrupted clean left under a hidden name, while evidence-named entries and other hidden files in it are not; fails_when=`verification-*.log`, `handoff` or `.DS_Store` below runs/logs is removed, or a log stays there for good because of its name; why_new=retention added for the layout; seam=library apply; no_claim=nothing
 #[test]
 fn runs_logs_prunes_files_but_not_evidence_named_entries() {
     let ws = workspace();
     let r = ws.path();
     let logs = r.join("runs/logs");
     write(logs.join("old.log"), "old");
+    write(logs.join(".mochi-clean-7-older.log"), "older");
+    let long = format!("{}.log", "l".repeat(251));
+    write(logs.join(&long), "old");
     write(logs.join("new.log"), "new");
     write(logs.join("verification-old.log"), "evidence by name");
     write(logs.join("handoff/note.md"), "evidence by name");
     write(logs.join(".DS_Store"), "hidden");
     for (n, age) in [
         ("old.log", 500),
+        (".mochi-clean-7-older.log", 600),
+        (&long, 500),
         ("new.log", 10),
         ("verification-old.log", 900),
     ] {
@@ -1501,16 +1506,14 @@ fn runs_logs_prunes_files_but_not_evidence_named_entries() {
         },
     )
     .unwrap();
-    assert_eq!(report.removed.len(), 1, "{report:?}");
-    assert!(!logs.join("old.log").exists());
-    for kept in [
-        "new.log",
-        "verification-old.log",
-        "handoff/note.md",
-        ".DS_Store",
-    ] {
-        assert!(logs.join(kept).exists(), "{kept}");
-    }
+    assert_eq!(report.removed.len(), 3, "{report:?}");
+    let left: BTreeSet<_> = fs::read_dir(&logs)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    let kept = ["new.log", "verification-old.log", "handoff", ".DS_Store"];
+    assert_eq!(left, kept.map(String::from).into());
+    assert!(logs.join("handoff/note.md").exists());
 }
 
 // Value: protects=a KEEP file pins a run group and does not use up one of the N places, and --keep protects a run directory; fails_when=a pinned or --keep'd run is removed, or a pin pushes a newer unpinned run out of the kept set; why_new=committed reports cite runs by name, so pruning needs a durable pin; seam=library apply; no_claim=nothing
@@ -1842,6 +1845,32 @@ fn candidates_changed_after_planning_are_left_in_place() {
     assert!(report.removed.is_empty(), "{report:?}");
     assert_eq!(report.failed.len(), 4, "{report:?}");
     assert_eq!(before, snapshot(r));
+}
+
+// Value: protects=a log is removed under a hidden name of its own, because another file can take its real name between the last check and the removal; fails_when=the log is unlinked by its real name again (that deleted such a file in 32 of 4000 attempts to hit this moment), or a file that already has the hidden name is overwritten; why_new=no system call checks and removes in one step; seam=library plan then apply with the hidden name in use, as the moment itself cannot be hit on purpose; no_claim=what happens to a file that did take the place, which the unit tests in src/clean.rs cover
+#[test]
+fn a_log_is_not_removed_by_its_real_name() {
+    let ws = workspace();
+    let logs = ws.path().join("runs/logs");
+    let hidden = logs.join(format!(".mochi-clean-{}-old.log", std::process::id()));
+    write(logs.join("old.log"), "old");
+    set_age(&logs.join("old.log"), 900);
+    write(&hidden, "new");
+    let plan = clean::plan(
+        ws.path(),
+        &Options {
+            runs: true,
+            keep_runs: Some(1),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let report = clean::apply(&plan, &mut Vec::new()).unwrap();
+    assert!(report.removed.is_empty(), "{report:?}");
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    assert!(report.failed[0].1.contains("in the way"), "{report:?}");
+    assert_eq!(fs::read_to_string(logs.join("old.log")).unwrap(), "old");
+    assert_eq!(fs::read_to_string(&hidden).unwrap(), "new");
 }
 
 // Value: protects=--keep-runs is validated and only valid with --runs; fails_when=`--keep-runs 0` is accepted (it would remove every unpinned run), or the flag is silently ignored without --runs; why_new=retention added for the layout; seam=real CLI; no_claim=nothing

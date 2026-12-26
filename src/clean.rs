@@ -8,9 +8,9 @@
 //!
 //! Every filesystem access after the workspace root is opened goes through a
 //! held directory descriptor (`openat` with `O_NOFOLLOW`, `fstatat` without
-//! following, `unlinkat`). A path component swapped for a symlink while a clean
-//! is running therefore cannot redirect a read or a deletion: the descriptors
-//! still name the directories that were verified.
+//! following, `renameat`, `unlinkat`). A path component swapped for a symlink while
+//! a clean is running therefore cannot redirect a read or a deletion: the
+//! descriptors still name the directories that were verified.
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -57,11 +57,14 @@ impl Meta {
     /// `unlinked` lists the files of which `clean` has removed a hard link: that gives the
     /// links that are left a new `st_ctime`.
     fn is_still(&self, planned: &Meta, unlinked: &BTreeSet<FileId>) -> bool {
-        self.id == planned.id
-            && self.kind == planned.kind
-            && self.size == planned.size
-            && self.modified == planned.modified
-            && (self.changed == planned.changed || unlinked.contains(&self.id))
+        self.is_same(planned) && (self.changed == planned.changed || unlinked.contains(&self.id))
+    }
+    /// Without `st_ctime`, because renaming an entry gives it a new one.
+    fn is_same(&self, other: &Meta) -> bool {
+        self.id == other.id
+            && self.kind == other.kind
+            && self.size == other.size
+            && self.modified == other.modified
     }
 }
 
@@ -94,6 +97,9 @@ const RUN_DIRS: &[&[&str]] = &[&["generated", "parity-runs"], &["runs", "logs"]]
 /// per line (`#` starts a comment), that pins those groups; it is the only way to pin a group
 /// that consists of files alone, and it is never itself a candidate.
 const RUN_PIN: &str = "KEEP";
+/// Prefix of the hidden name that a log gets while it is removed ([`set_aside`]). An
+/// interrupted run can leave one behind, so `--runs` lists these like any other log.
+const ASIDE: &str = ".mochi-clean-";
 /// Suffixes of runs derived from another run (`x-gate`, `x-rediff`, ...): they follow the
 /// pin of the run they are derived from.
 const DERIVED_SUFFIXES: &[&str] = &[
@@ -232,8 +238,8 @@ pub struct Report {
 mod sys {
     use super::{Kind, Meta};
     use rustix::fs::{
-        AtFlags, CWD, Dir as RawDir, FileType, FlockOperation, Mode, OFlags, flock, fstat, openat,
-        statat, unlinkat,
+        AtFlags, CWD, Dir as RawDir, FileType, FlockOperation, Mode, OFlags, RenameFlags, flock,
+        fstat, openat, renameat, renameat_with, statat, unlinkat,
     };
     use std::{
         ffi::{OsStr, OsString},
@@ -290,6 +296,21 @@ mod sys {
         pub fn child_meta(&self, name: &OsStr) -> io::Result<Meta> {
             Ok(meta_of(&statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)?))
         }
+        /// The same, with a handle that keeps the inode number from being given to another entry
+        /// when this one is deleted.
+        #[cfg(target_os = "linux")]
+        pub fn hold(&self, name: &OsStr) -> io::Result<(OwnedFd, Meta)> {
+            let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let fd = openat(&self.0, name, flags, Mode::empty())?;
+            let meta = meta_of(&fstat(&fd)?);
+            Ok((fd, meta))
+        }
+        /// The same. A handle would need permission to read the file here, and is not needed:
+        /// APFS takes inode numbers from a counter.
+        #[cfg(target_os = "macos")]
+        pub fn hold(&self, name: &OsStr) -> io::Result<((), Meta)> {
+            Ok(((), self.child_meta(name)?))
+        }
         pub fn names(&self) -> io::Result<Vec<OsString>> {
             let mut dir = RawDir::read_from(&self.0)?;
             let mut names = Vec::new();
@@ -317,6 +338,15 @@ mod sys {
             let mut text = String::new();
             file.take(max).read_to_string(&mut text).ok()?;
             Some(text)
+        }
+        pub fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+            Ok(renameat(&self.0, from, &self.0, to)?)
+        }
+        /// Rename an entry unless `to` exists. Fails on a filesystem that cannot do that in one
+        /// step, such as NFS.
+        pub fn rename_new(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+            let flags = RenameFlags::NOREPLACE;
+            Ok(renameat_with(&self.0, from, &self.0, to, flags)?)
         }
         pub fn unlink(&self, name: &OsStr) -> io::Result<()> {
             Ok(unlinkat(&self.0, name, AtFlags::empty())?)
@@ -373,11 +403,20 @@ mod sys {
         pub fn child_meta(&self, _: &OsStr) -> io::Result<Meta> {
             unsupported()
         }
+        pub fn hold(&self, _: &OsStr) -> io::Result<((), Meta)> {
+            unsupported()
+        }
         pub fn names(&self) -> io::Result<Vec<OsString>> {
             unsupported()
         }
         pub fn read_file(&self, _: &OsStr, _: u64) -> Option<String> {
             None
+        }
+        pub fn rename(&self, _: &OsStr, _: &OsStr) -> io::Result<()> {
+            unsupported()
+        }
+        pub fn rename_new(&self, _: &OsStr, _: &OsStr) -> io::Result<()> {
+            unsupported()
         }
         pub fn unlink(&self, _: &OsStr) -> io::Result<()> {
             unsupported()
@@ -1187,6 +1226,11 @@ fn run_stem(name: &str) -> &str {
     name
 }
 
+/// Hidden entries are no run output, except for a log that an interrupted run left [`ASIDE`].
+fn is_hidden(name: &str) -> bool {
+    name.starts_with('.') && !name.starts_with(ASIDE)
+}
+
 /// The run a derived stem (`x-gate`) is derived from.
 fn derived_base(stem: &str) -> Option<&str> {
     DERIVED_SUFFIXES
@@ -1262,7 +1306,7 @@ fn plan_runs(
         for name in names {
             let text = name.to_string_lossy().into_owned();
             let path = dir_path.join(&name);
-            if text.starts_with('.') || text == RUN_PIN {
+            if is_hidden(&text) || text == RUN_PIN {
                 continue;
             }
             let meta = match dir.child_meta(&name) {
@@ -1672,6 +1716,53 @@ fn descend(dir: &Dir, name: &OsStr, dev: u64, shown: &Path) -> Result<Dir> {
     Ok(next)
 }
 
+/// Give the file `name` in `dir` a hidden name that nothing else uses, and return that.
+///
+/// No system call removes a name only if it still belongs to a certain file, so removing a log
+/// by its own name could remove a file that took its place after the last check. Under the
+/// hidden name nothing can take its place while [`remove_aside`] compares it once more.
+fn set_aside(dir: &Dir, name: &OsStr) -> Result<OsString> {
+    use std::io::ErrorKind::{NotFound, QuotaExceeded, StorageFull};
+    // Shortened, to stay below the maximum length of a name.
+    let start: String = name.to_string_lossy().chars().take(50).collect();
+    let aside = OsString::from(format!("{ASIDE}{}-{start}", std::process::id()));
+    // Not every filesystem can rename without replacing. For a name that only `clean` uses,
+    // looking first is enough.
+    ensure!(
+        matches!(dir.child_meta(&aside), Err(e) if e.kind() == NotFound),
+        "{} is in the way",
+        aside.display()
+    );
+    match dir.rename(name, &aside) {
+        Ok(()) => Ok(aside),
+        // A full disk can have no room for another name, and cleaning has to work there too.
+        Err(e) if matches!(e.kind(), StorageFull | QuotaExceeded) => Ok(name.to_owned()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Remove the file that was `name` before [`set_aside`] made it `aside`, if it is the one that
+/// `checked` describes. Otherwise give it its name back.
+fn remove_aside(dir: &Dir, aside: &OsStr, name: &OsStr, checked: &Meta) -> Result<()> {
+    let remove = || -> Result<()> {
+        ensure!(
+            dir.child_meta(aside)?.is_same(checked),
+            "it was replaced or changed at the last moment"
+        );
+        Ok(dir.unlink(aside)?)
+    };
+    let Err(why) = remove() else { return Ok(()) };
+    if aside != name
+        && let Err(e) = dir.rename_new(aside, name)
+    {
+        bail!(
+            "{why:#}; it is now called {}, because renaming it back failed: {e}",
+            aside.display()
+        );
+    }
+    Err(why)
+}
+
 /// Re-verify a `--runs` candidate through held descriptors, then remove it. Only a
 /// direct child of an exact [`RUN_DIRS`] location qualifies: not hidden, not an evidence
 /// name, not pinned, no evidence inside, never a symlink.
@@ -1697,7 +1788,7 @@ fn remove_run_entry(plan: &Plan, c: &Candidate, unlinked: &mut BTreeSet<FileId>)
     let last = &below[2];
     let text = last.to_string_lossy();
     ensure!(
-        !text.starts_with('.') && text != RUN_PIN && !is_evidence_name(&text),
+        !is_hidden(&text) && text != RUN_PIN && !is_evidence_name(&text),
         "not a prunable run entry: {}",
         c.path.display()
     );
@@ -1719,7 +1810,8 @@ fn remove_run_entry(plan: &Plan, c: &Candidate, unlinked: &mut BTreeSet<FileId>)
         "{} is gone",
         c.path.display()
     );
-    let meta = parent.child_meta(last)?;
+    // Held until the end, so that a replacement cannot get the same inode number.
+    let (_held, meta) = parent.hold(last)?;
     ensure_planned(c, &meta, unlinked)?;
     ensure!(
         meta.id.0 == dev,
@@ -1728,8 +1820,8 @@ fn remove_run_entry(plan: &Plan, c: &Candidate, unlinked: &mut BTreeSet<FileId>)
     );
     match meta.kind {
         Kind::File => {
-            parent
-                .unlink(last)
+            set_aside(&parent, last)
+                .and_then(|aside| remove_aside(&parent, &aside, last, &meta))
                 .with_context(|| format!("removing {}", c.path.display()))?;
             if meta.links > 1 {
                 unlinked.insert(meta.id);
@@ -1758,14 +1850,14 @@ fn remove_run_entry(plan: &Plan, c: &Candidate, unlinked: &mut BTreeSet<FileId>)
             parent
                 .rmdir(last)
                 .with_context(|| format!("removing {}", c.path.display()))?;
+            ensure!(
+                matches!(parent.child_meta(last), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+                "{} is still present after removal",
+                c.path.display()
+            );
         }
         _ => bail!("{} is neither a file nor a directory", c.path.display()),
     }
-    ensure!(
-        matches!(parent.child_meta(last), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
-        "{} is still present after removal",
-        c.path.display()
-    );
     Ok(())
 }
 
@@ -1796,6 +1888,78 @@ mod toctou_tests {
             "a capture layout appearing at the candidate root must be refused"
         );
         assert!(survived, "the captured site must survive");
+    }
+
+    #[test]
+    fn what_takes_the_place_of_a_log_after_the_last_check_is_not_removed() {
+        fn put(path: &Path, text: &str) {
+            fs::write(path, text).unwrap();
+            let file = fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        }
+        type Change = fn(&Path);
+        // Each of the first three differs from the old log in one respect only.
+        let changes: [(&str, Change); 5] = [
+            ("another file", |log| {
+                put(&log.with_extension("new"), "new");
+                fs::rename(log.with_extension("new"), log).unwrap();
+            }),
+            ("a later time", |log| fs::write(log, "new").unwrap()),
+            ("another size", |log| put(log, "longer")),
+            ("a directory", |log| {
+                fs::remove_file(log).unwrap();
+                fs::create_dir(log).unwrap();
+            }),
+            ("a symlink", |log| {
+                fs::remove_file(log).unwrap();
+                std::os::unix::fs::symlink("elsewhere", log).unwrap();
+            }),
+        ];
+        let name = OsStr::new("old.log");
+        let replaced = "it was replaced or changed at the last moment";
+        for (what, change) in changes {
+            let tmp = tempfile::tempdir().unwrap();
+            let log = tmp.path().join(name);
+            put(&log, "old");
+            let dir = Dir::open(tmp.path()).unwrap();
+            let (_held, checked) = dir.hold(name).unwrap();
+            change(&log);
+            let new = dir.child_meta(name).unwrap();
+            let is_new = |name: &OsStr| dir.child_meta(name).unwrap().is_same(&new);
+
+            let aside = set_aside(&dir, name).unwrap();
+            let why = remove_aside(&dir, &aside, name, &checked).unwrap_err();
+            assert_eq!(why.to_string(), replaced, "{what}");
+            assert_eq!(dir.names().unwrap(), [name], "{what}");
+            assert!(is_new(name), "{what}");
+
+            // The same without another name, as on a full disk.
+            let why = remove_aside(&dir, name, name, &checked).unwrap_err();
+            assert_eq!(why.to_string(), replaced, "{what}");
+            assert!(is_new(name), "{what}");
+
+            // By the time it gets its name back, that is in use again: both stay.
+            let aside = set_aside(&dir, name).unwrap();
+            fs::write(&log, "newer").unwrap();
+            let why = remove_aside(&dir, &aside, name, &checked).unwrap_err();
+            assert!(why.to_string().contains(aside.to_str().unwrap()), "{why}");
+            assert!(is_new(&aside), "{what}");
+            assert_eq!(fs::read_to_string(&log).unwrap(), "newer", "{what}");
+        }
+    }
+
+    #[test]
+    fn the_inode_number_of_a_held_file_is_not_given_to_another() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("old.log"), "old").unwrap();
+        let dir = Dir::open(tmp.path()).unwrap();
+        let (_held, old) = dir.hold(OsStr::new("old.log")).unwrap();
+        fs::remove_file(tmp.path().join("old.log")).unwrap();
+        for n in 0..200 {
+            let name = format!("{n}.log");
+            fs::write(tmp.path().join(&name), "new").unwrap();
+            assert_ne!(dir.child_meta(OsStr::new(&name)).unwrap().id, old.id);
+        }
     }
 }
 
