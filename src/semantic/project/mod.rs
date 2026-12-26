@@ -1,8 +1,8 @@
 //! Whole-project assembly: every captured route becomes a TanStack Start file route whose page
 //! component renders the captured body with Base UI compositions and repeated-structure
-//! components in place; assets and fonts are copied with provenance; captured stylesheets
-//! come through the tokens pipeline as provisional styles. Missing pieces (final styles, behavior,
-//! motion, canvas/WebGL, scripts) stay explicit placeholders and gap entries in the report.
+//! components in place; assets and fonts are copied with provenance; the page's styles come
+//! translated, or as the captured stylesheets. Missing pieces (motion, canvas/WebGL, scripts and
+//! the behavior no composition has) stay explicit placeholders and gap entries in the report.
 //! Nothing here runs or embeds a recovered bundle.
 mod assets;
 pub(crate) mod head;
@@ -449,7 +449,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         });
     }
 
-    // Styles: tokens and the rewritten captured stylesheets, provisional until the class bridge lands.
+    // Styles: tokens with the translated classes or the rewritten captured stylesheets.
     let mut style_imports: Vec<String> = Vec::new();
     let mut styles = StylesReport {
         source: "none",
@@ -838,15 +838,21 @@ fn readme(r: &ProjectReport) -> String {
          This is an editable TanStack Start project: {} route(s), Base UI primitives only under `src/components/ui/`, \
          compositions and data modules per route under `src/components/<route>/` and `src/data/<route>/`, \
          assets under `public/` with provenance in `.mochi/provenance/assets.json`.\n\n\
-         It is **not** a finished conversion. {} Behavior, motion, \
-         canvas/WebGL and scripts are absent. Read `.mochi/semantic/project.report.md` for every recognized pattern, \
-         inventory count and gap before relying on it.\n\n```sh\nbun install --frozen-lockfile\nbun run check\nbun run build\nbun run dev   # http://127.0.0.1:3000\n```\n",
+         It is **not** a finished conversion. {} The controls in the compositions work. What else a script did \
+         on the original is absent: motion, canvas/WebGL, content it loads, and controls that stayed plain markup. \
+         Read `.mochi/semantic/project.report.md` for every recognized pattern, inventory count and gap before \
+         relying on it.\n\n```sh\nbun install --frozen-lockfile\nbun run check\nbun run build\nbun run dev   # http://127.0.0.1:3000\n```\n",
         r.capture,
         r.routes.len(),
         if r.styles.source == "none" {
             "No stylesheet is included, so pages render unstyled."
+        } else if r.styles.sheets.iter().any(|s| s.ends_with("/recipes.css")) {
+            "Styles are the original's, translated into Tailwind utilities and the shared recipes in \
+             `src/styles/recipes.css`; what could not be translated is in the reports under \
+             `.mochi/provenance/styles/`."
         } else {
-            "Styles are provisional rewritten captured stylesheets."
+            "Styles are the captured stylesheets with the original class names, so every control keeps the \
+             look it had at the capture."
         }
     )
 }
