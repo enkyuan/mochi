@@ -123,11 +123,12 @@ also holds the other one, so a tab shows its panel and a question its answer:
    of the page does it, those the style translation adds and reports (`closed_by_assumption`). One
    with `hidden="until-found"` is `hiddenUntilFound`.
 
-Measured in a browser on two captured sites (`/` and `/pay` of Natural, `/` of astro.build): the
-19 hovers and clicks whose content was in the capture but stayed hidden before now show the same
-text as the original. The 11 whose content a script fetches or builds on use still show nothing,
-because the capture operates no control. `--captured-css` keeps the captured class names and with
-them the captured state.
+Measured with [the comparison command](duplication.md) on three pages of each site: of the hovers
+and clicks that change the original, the copy does the same for 52 of 61 on Natural, 20 of 26 on
+astro.build and 0 of 4 on Infinite Garden. Before these steps existed it was 0, 1 and 0. The rest
+is mostly a menu, a list or a code sample that a script fetches or builds on use, which a capture
+does not have because it operates no control, and controls that are not placed as a component, such
+as a `radiogroup`. `--captured-css` keeps the captured class names and with them the captured state.
 
 `scripts/semantic/verify-project.sh <project> / /pay ...` runs the three commands and then
 server-renders each route.
@@ -234,9 +235,10 @@ reimplemented) and how the frame-time and scroll inputs are taken. Needs review 
 - Only React/JSX bundles yield script facts; hand-written DOM scripts do not.
 - Tabs without `tabpanel` keep panel content outside the component unless it is found by position.
 - Hover-menu dropdown bodies are rendered by script and absent from the capture.
-- Trigger icons that swap with state, pointer-intent timing: not recovered. Links inside
-  a nested accordion that close the dialog get an `onNavigate` prop; close handlers with no
-  linked element, or inside repeated-structure components, are listed as gaps.
+- Trigger icons that a script swaps with the state, pointer-intent timing: not recovered. Icons
+  that the page's CSS swaps are. Links inside a nested accordion that close the dialog get an
+  `onNavigate` prop; close handlers with no linked element, or inside repeated-structure
+  components, are listed as gaps.
 - Accordion without a heading emits no `Accordion.Header`; the runtime behavior
   of that arrangement is not exercised.
 - A control that is recognized but not placed as a component keeps the state the capture showed;
