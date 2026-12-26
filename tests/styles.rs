@@ -447,6 +447,45 @@ fn dropped_undecidable_properties_and_has_states_are_not_reported_as_verified() 
     );
 }
 
+/// A capture cannot tell when a container query holds. The value without it stays, and where the
+/// element has the value of the query in the capture, that one is written (`hidden @md:flex`). So
+/// is a size the query gave to a box that has none without it, captured as a length.
+#[test]
+fn an_undecidable_rule_does_not_take_the_decided_value_away() {
+    let rules = &[
+        ".x { display: none; padding: 4px; height: 80px; width: 0; grid-template-rows: 0fr }",
+        "@container (min-width: 400px) { .x { display: grid; height: auto; width: 25%; grid-template-rows: 1fr } }",
+    ];
+    let with = |display, width, rows| {
+        let computed = &[
+            ("font-size", "16px"),
+            ("display", display),
+            ("height", "80px"),
+            ("width", width),
+            ("grid-template-rows", rows),
+        ];
+        run(&[(Some(1), "div", "x")], computed, rules)
+    };
+    let sorted = |p: &StylePlan| {
+        let mut classes: Vec<&str> = p.classes[&2].split(' ').collect();
+        classes.sort_unstable();
+        classes.join(" ")
+    };
+    let closed = with("none", "0px", "0px");
+    assert_eq!(
+        sorted(&closed),
+        "[grid-template-rows:0fr] h-20 hidden p-1 w-0"
+    );
+    let p = with("grid", "250px", "200px");
+    assert_eq!(
+        sorted(&p),
+        "[grid-template-rows:1fr] [width:25%] grid h-20 p-1"
+    );
+    let undecidable = &p.report.untranslated.undecidable_properties;
+    assert_eq!(undecidable["display"], 1);
+    assert_eq!(p.report.status, "static_check_incomplete");
+}
+
 #[test]
 fn numbered_recipe_names_avoid_tailwind_utilities() {
     if tailwind::locate().is_none() || !tailwind::bun_available() {

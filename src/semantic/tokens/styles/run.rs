@@ -4,6 +4,7 @@
 use super::super::capture::{Corpus, Snapshot};
 use super::super::cascade::{Cascade, SheetInput};
 use super::super::css::{self, Item, Node, Sheet};
+use super::super::eval::Metrics;
 use super::super::inventory::semantic_class;
 use super::super::pipeline::{self, Output};
 use super::super::plan::{Options, TokenSet};
@@ -15,7 +16,7 @@ use super::closing::Closing;
 use super::emit::{GateLayers, apply_css, pseudo_css, recipe_css, render_classes};
 use super::layers::{
     AtWidth, ElementLayers, ForcedDom, Layer, Overlay, Settle, State, layer_for, layer_of, place,
-    place_gate, reveal_plan, scrolled_plan, settle_plan, width_breakpoints,
+    place_gate, reveal_plan, scrolled_plan, settle_plan, undecided_plan, width_breakpoints,
 };
 use super::par;
 use super::switches::{
@@ -326,7 +327,9 @@ impl Untranslated {
 
 #[derive(Debug, Default, Serialize)]
 pub struct Untranslated {
-    /// Property -> elements where an undecidable condition (container query, unknown pseudo-class) hides it.
+    /// Property -> elements for which a rule behind an undecidable condition (container query,
+    /// unknown pseudo-class) sets it. The output has what holds without that rule, or, where the
+    /// capture shows that it applied, its value.
     pub undecidable_properties: BTreeMap<String, usize>,
     pub important_flattened_elements: usize,
     /// Property -> elements where the capture holds an empty value (a `var()` shorthand artifact).
@@ -600,6 +603,19 @@ impl Resolver<'_> {
         }
         tick(&T_STATES, t_states);
         (rest, states)
+    }
+}
+
+/// To compare declared values of an element with its computed style.
+fn metrics(snap: &Snapshot, computed: &BTreeMap<String, String>) -> Metrics {
+    let px = |v: &String| v.strip_suffix("px")?.parse().ok();
+    let root = snap.root_font_size_px().unwrap_or(16.0);
+    Metrics {
+        font_size: computed.get("font-size").and_then(px).unwrap_or(root),
+        root_font_size: root,
+        vw: f64::from(snap.width),
+        vh: f64::from(snap.height),
+        layout_rounding: false,
     }
 }
 
@@ -1049,10 +1065,19 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 let captured = switch_plan.captured_look(w, &shown_other).map(Look::index);
                 let shows = switch_plan.shown_by.contains_key(&w);
                 let animated = other.animated.contains(&o);
-                let at_capture = match captured {
+                let mut at_capture = match captured {
                     Some(i) => looks[i].0.clone(),
                     None => layer_of(cascade, other, o, recover),
                 };
+                if let Some(c) = recover.filter(|_| !at_capture.undecided.is_empty()) {
+                    let plan = undecided_plan(&at_capture, c, &metrics(other, c));
+                    at_capture.apply_undecided(&plan);
+                    for (layer, states) in &mut looks {
+                        for l in std::iter::once(layer).chain(states.values_mut()) {
+                            l.apply_undecided(&plan);
+                        }
+                    }
+                }
                 let rests = looks.iter().map(|(l, _)| l);
                 let settles = settled_looks(rests, &at_capture, captured, shows);
                 let mut settle = Vec::new();
@@ -1181,6 +1206,15 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 Some(i) => looks[i].2.0[captured_ix].clone(),
                 None => layer_of(&cascades[captured_ix], snap, node, recover),
             };
+            if let Some(c) = recover.filter(|_| !at_capture.undecided.is_empty()) {
+                let plan = undecided_plan(&at_capture, c, &metrics(snap, c));
+                at_capture.apply_undecided(&plan);
+                for (.., (rest, states)) in &mut looks {
+                    for l in rest.iter_mut().chain(states.values_mut().flatten()) {
+                        l.apply_undecided(&plan);
+                    }
+                }
+            }
             let rests = looks.iter().map(|(.., (rest, _))| &rest[captured_ix]);
             let settles = settled_looks(rests, &at_capture, captured, shows.is_some());
             let settle: Vec<Settle> = match recover {
@@ -1388,10 +1422,10 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 }
             }
             tick(&T_PLACE, t_place);
-            for p in &rest
+            for p in looks
                 .iter()
-                .flat_map(|l| l.uncertain.iter())
-                .cloned()
+                .flat_map(|(.., (rest, states))| rest.iter().chain(states.values().flatten()))
+                .flat_map(|l| &l.uncertain)
                 .collect::<BTreeSet<_>>()
             {
                 *untranslated
@@ -1441,15 +1475,8 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             let tokens: Vec<&str> = classes_attr.split_ascii_whitespace().collect();
             let semantic = semantic_class(&tokens);
 
-            let uncertain = &placed.uncertain;
-            let usable: Vec<_> = placed
-                .placed
-                .iter()
-                .filter(|p| !uncertain.contains(&p.prop))
-                .cloned()
-                .collect();
             let rendered = if placed.overlapping.is_empty() {
-                render_classes(&usable, &theme)
+                render_classes(&placed.placed, &theme)
             } else {
                 None
             };
@@ -1465,7 +1492,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                     (Vec::new(), Some(((rest.clone(), states.clone()), gated)))
                 }
             };
-            for pl in &usable {
+            for pl in &placed.placed {
                 if pl.prop.starts_with("animation") || pl.prop.starts_with("transition") {
                     *untranslated
                         .animation_properties
@@ -2008,8 +2035,8 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         // A registered property (`@property --x`, carried in at-rules.css) has its initial value
         // (or the guaranteed-invalid value for syntax `*`) in the browser: nothing to define.
         defined.extend(names_after(&at_css, "@property --"));
-        // A conditionally defined custom property (behind a condition a capture cannot decide) is
-        // dropped from the output, so reading it, even with a fallback, is a real difference.
+        // A custom property only defined behind a condition a capture cannot decide is not in the
+        // output, so reading it, even with a fallback, is a real difference.
         for name in untranslated.undecidable_properties.keys() {
             if name.starts_with("--") && all_text.contains(&format!("var({name}")) {
                 used.insert(name.clone());
@@ -2179,7 +2206,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     }
     for (prop, count) in &untranslated.undecidable_properties {
         gaps.push(format!(
-            "{prop}: undecidable condition on {count} element(s); not translated."
+            "{prop}: a rule behind a condition a capture cannot decide sets it on {count} element(s); the condition is not translated, the value is the captured one or the one without that rule."
         ));
         if gaps.len() > 40 {
             break;
@@ -2198,7 +2225,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             .keys()
             .any(|p| !p.starts_with("--"))
     {
-        // Properties whose conditions a capture cannot decide are left out of the output.
+        // Rules whose conditions a capture cannot decide are left out of the output.
         "static_check_incomplete"
     } else if verification.compared == 0 {
         "static_check_vacuous"

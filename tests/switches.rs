@@ -1272,3 +1272,29 @@ fn what_a_script_showed_inside_two_open_controls_stays_visible() {
     let text = &p.report.untranslated.text_visibility;
     assert_eq!(text.hidden_by_opacity, 0, "{text:?}");
 }
+
+/// What a container query says about the open panel is not known. The closed panel stays closed
+/// all the same, and the open one gets what holds without the query.
+#[test]
+fn an_undecidable_open_rule_leaves_the_closed_look_alone() {
+    let nodes: &[El<'_>] = &[
+        (Some(1), "div", &[("class", "item")]),
+        (Some(2), "button", &[("aria-expanded", "false")]),
+        (Some(2), "div", &[("class", "panel")]),
+    ];
+    for undecidable in [
+        "@container (min-width: 400px) { .item.is-open .panel { max-height: 320px } }",
+        ".item.is-open .panel:lang(de) { max-height: 320px }",
+    ] {
+        let rules = &[
+            ".panel { max-height: 0; overflow: hidden; color: gray }",
+            ".item.is-open .panel { max-height: 200px; color: black }",
+            undecidable,
+        ];
+        let p = plan(&[page(nodes, rules)], vec![item(0, false, 2, 3, 4)]);
+        proven(&p);
+        has(&p, 4, &["max-h-0", "overflow-hidden", "data-open:max-h-50"]);
+        let undecidable = &p.report.untranslated.undecidable_properties;
+        assert_eq!(undecidable["max-height"], 1, "{undecidable:?}");
+    }
+}

@@ -157,6 +157,8 @@ pub struct Resolved {
     pub winners: BTreeMap<String, Winner>,
     /// Properties declared by a rule that might match this element but could not be decided.
     pub uncertain: BTreeSet<String>,
+    /// What those rules declare, custom properties left out.
+    pub undecided: Vec<(String, Vec<Component>)>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -1026,6 +1028,10 @@ impl Cascade {
                 Tri::Unknown => {
                     for d in rule.decls.iter() {
                         resolved.uncertain.insert(d.name.clone());
+                        if !d.is_custom() {
+                            let said = (d.name.clone(), d.value.clone());
+                            resolved.undecided.push(said);
+                        }
                         if expand.is_some() {
                             for covered in eval::opaque_of(&d.name) {
                                 resolved.uncertain.insert(covered.to_string());

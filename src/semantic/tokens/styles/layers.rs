@@ -9,7 +9,9 @@
 use super::super::cascade::{Cascade, Toggles, Winner, winner_cmp};
 use super::super::css::{self, Component, Item, Node, Sheet, Tok};
 use super::super::eval;
+use super::super::eval::Metrics;
 use super::super::selector::{Dom, Tri};
+use super::super::verify::signature;
 use super::switches::{Gate, Look};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -207,8 +209,10 @@ pub struct Layer {
     pub order: Vec<String>,
     /// Exact winners that write to the same longhand (`padding` and `padding-top`).
     pub conflicts: Vec<(String, String)>,
-    /// Properties that depend on a condition the capture cannot decide.
+    /// Properties that depend on a condition the capture cannot decide. `decls` has what holds
+    /// without the rules behind it, `undecided` what they say.
     pub uncertain: BTreeSet<String>,
+    pub undecided: Vec<(String, String)>,
     /// Count of `!important` winners flattened to plain declarations.
     pub important: usize,
     /// Declarations the capture serialized with an empty value (Chrome does this for some
@@ -601,7 +605,60 @@ pub fn reveal_plan(
     out
 }
 
+/// Which rules behind an undecidable condition (a container query, `:lang()`) applied in the
+/// capture: those whose value the element has while the decided declaration says another. A size
+/// is captured as the length it came to, which `25%`, `auto` or `1fr` cannot be compared with; of
+/// these a rule applied when the box has a size although it is 0 without the rule.
+pub fn undecided_plan(
+    at_capture: &Layer,
+    computed: &BTreeMap<String, String>,
+    metrics: &Metrics,
+) -> Vec<Settle> {
+    let lookup = |name: &str| computed.get(name).map(|v| css::parse_components(v));
+    // The two ways a signature writes one length.
+    let length = |s: &str| -> Option<f64> {
+        let px = s.strip_prefix("g:px:");
+        px.or_else(|| s.strip_prefix("c:")?.strip_suffix("px"))?
+            .parse()
+            .ok()
+    };
+    let mut out: Vec<Settle> = Vec::new();
+    for (prop, value) in &at_capture.undecided {
+        let (Some(author), Some(has)) = (at_capture.decls.get(prop), computed.get(prop)) else {
+            continue;
+        };
+        let of = |text: &str| {
+            let value = eval::substitute_vars(&css::parse_components(text), &lookup, 0)?;
+            Some(signature(prop, &value, metrics))
+        };
+        let (Some(decided), Some(said), Some(has)) = (of(author), of(value), of(has)) else {
+            continue;
+        };
+        let nothing = length(&decided) == Some(0.0) || matches!(&*decided, "g:0fr" | "g:0%");
+        let opened = nothing && length(&has).is_some_and(|l| l > 0.0) && length(&said).is_none();
+        if decided != has && (said == has || opened) {
+            out.push(Settle {
+                prop: prop.clone(),
+                author: author.clone(),
+                value: value.clone(),
+            });
+        }
+    }
+    out
+}
+
 impl Layer {
+    /// Take the values of [`undecided_plan`] where the same rule is in play over the same
+    /// declaration.
+    pub fn apply_undecided(&mut self, plan: &[Settle]) {
+        for s in plan {
+            let said = |(prop, value): &(String, String)| *prop == s.prop && *value == s.value;
+            if self.undecided.iter().any(said) && self.decls.get(&s.prop) == Some(&s.author) {
+                self.decls.insert(s.prop.clone(), s.value.clone());
+            }
+        }
+    }
+
     /// Replace the declarations a [`Settle`] names, where they still carry the author value;
     /// `revert` takes the declaration away.
     pub fn apply_settle(&mut self, plan: &[Settle]) {
@@ -794,6 +851,12 @@ pub fn layer_for<D: Dom + ?Sized>(
         uncertain: resolved.uncertain.clone(),
         ..Default::default()
     };
+    for (name, value) in &resolved.undecided {
+        let text = || vec![(name.clone(), css::to_css(&css::trim(value)))];
+        layer
+            .undecided
+            .extend(expand_box(name, value).unwrap_or_else(text));
+    }
     let mut ordered: Vec<(&String, &Winner)> = resolved.winners.iter().collect();
     ordered.sort_by(|a, b| winner_cmp(a.1, b.1).then(a.0.cmp(b.0)));
     for (i, (a, _)) in ordered.iter().enumerate() {
@@ -1100,7 +1163,6 @@ pub struct ElementLayers {
     pub placed: Vec<Placed>,
     /// Elements whose placed declarations cannot be ordered unambiguously by utilities.
     pub overlapping: Vec<(String, String)>,
-    pub uncertain: BTreeSet<String>,
     pub important: usize,
 }
 
@@ -1116,7 +1178,6 @@ pub fn place(
     let mut out = ElementLayers::default();
     let min_of = |i: usize| (i > 0).then(|| bounds[i]);
     for layer in rest {
-        out.uncertain.extend(layer.uncertain.iter().cloned());
         out.important = out.important.max(layer.important);
         out.overlapping.extend(layer.conflicts.iter().cloned());
     }
@@ -1144,7 +1205,6 @@ pub fn place(
             // `motion-reduce:` utilities wherever it differs from the layer.
             let mut applied: BTreeMap<String, String> = BTreeMap::new();
             for (i, layer) in layers.iter().enumerate() {
-                out.uncertain.extend(layer.uncertain.iter().cloned());
                 out.overlapping.extend(layer.conflicts.iter().cloned());
                 if i == 0 {
                     applied = rest[0].decls.clone();
@@ -1170,7 +1230,6 @@ pub fn place(
             continue;
         }
         for (i, layer) in layers.iter().enumerate() {
-            out.uncertain.extend(layer.uncertain.iter().cloned());
             out.overlapping.extend(layer.conflicts.iter().cloned());
             // What is in force when this state applies: the state it builds on (its full layer at
             // this interval) or the plain layer, plus what earlier intervals of this state carried.
@@ -1306,7 +1365,6 @@ pub fn place_gate(
     for (state, layers) in environments {
         let holding = implied(state);
         for (i, layer) in layers.iter().enumerate() {
-            out.uncertain.extend(layer.uncertain.iter().cloned());
             out.overlapping.extend(layer.conflicts.iter().cloned());
             let min = (i > 0).then(|| bounds[i]);
             let applied = in_force(&out.placed, bounds[i], &holding, gate);
