@@ -119,7 +119,9 @@ also holds the other one, so a tab shows its panel and a question its answer:
 4. The emitters leave out the captured state (`data-state`, `aria-hidden`, `--open`). A panel or
    popup that keeps its box while closed is not hidden by Base UI (`hidden={false}`), or it could
    not animate open; it stays `inert` where the original was, or where the original hid it from
-   screen readers. One with `hidden="until-found"` is `hiddenUntilFound`.
+   screen readers. Its closed classes take it out of sight instead: the author's, or, where no rule
+   of the page does it, those the style translation adds and reports (`closed_by_assumption`). One
+   with `hidden="until-found"` is `hiddenUntilFound`.
 
 Measured in a browser on two captured sites (`/` and `/pay` of Natural, `/` of astro.build): the
 19 hovers and clicks whose content was in the capture but stayed hidden before now show the same

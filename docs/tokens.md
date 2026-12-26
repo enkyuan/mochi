@@ -265,10 +265,13 @@ plain CSS need nothing.
    without being named). The original says "open" its own way: a class (`is-open`,
    `tab--active`), an attribute (`data-state`, `aria-expanded`, `inert`, `hidden`) or an inline
    style. What it changes is read from members of the same control captured in both states and
-   from the stylesheets (a rule for `.faq-item[data-open]` says what the open item carries). Each
-   element inside the control is then resolved with that edit applied, and the difference from
-   its resting look goes behind the new attribute: `data-open:`, `group-data-open/faq-item:` for
-   an element inside the part, `open:` and `group-open/details:` for `<details>`.
+   from the stylesheets (a rule for `.faq-item[data-open]` says what the open item carries). It
+   is read on the parts themselves, not on what is inside a panel, and not from what tells one
+   member from all others in either state (its icon, its place in the row). Each element inside
+   the control is then resolved with that edit applied and everything outside the control as
+   captured, and the difference from its resting look goes behind the new attribute:
+   `data-open:`, `group-data-open/faq-item:` for an element inside the part, `open:` and
+   `group-open/details:` for `<details>`.
 4. **Classes.** Each declaration becomes a named utility only when its Tailwind expansion is
    exactly that declaration (display, position, flex/align/justify keywords, overflow, text
    alignment/transform, cursor, spacing and sizing on the `--spacing` scale, token colors,
@@ -326,25 +329,44 @@ The check found real problems while it was built (Tailwind's `-z-1` is `calc(1 *
 
 ## Explicit gaps (also in every report)
 
-- Pseudo-elements other than `::before`/`::after`, and state selectors on an ancestor
-  (`.card:hover .title`) or on a pseudo-element, are not translated (counted, with examples).
+- Pseudo-elements other than `::before`/`::after` (`::placeholder`, `::marker`), and state
+  selectors on an ancestor (`.card:hover .title`), on a sibling (`.field:focus ~ .hint`) or on a
+  pseudo-element, are not translated (counted, with examples).
 - Only one pointer or focus state at a time is forced, on the element itself; combinations of two
   are not. Tailwind orders state variants in its own fixed order, not the author's source
   order, so when two states are on at once (pressed + hovered, focused + hovered) a property
   they both set can resolve differently from the original; the check cannot see it.
   `:has(<state>)` selectors are counted with the ancestor-state rules and not translated.
 - **Controls.** The other state of a control is worked out, not observed: nothing is operated
-  during capture. A control nobody named in `StyleOptions::switches` keeps the captured state,
-  and so does what a script puts into the page only on use (a menu fetched on hover). When neither
-  the stylesheets nor another member say how a hidden part looks when shown, what hides it is
-  dropped and the report lists the part (`shown_by_assumption`); a part for which nothing changes
-  is listed too (`without_a_second_look`). An element outside a control that depends on it (the
-  other questions dimmed by `:has(.item[data-open])`) keeps its resting look and is counted
-  (`changed_by_another_member`). Several nested controls that are on at once are taken to add up.
+  during capture. The check proves that such a look is translated as it was worked out, not that
+  the original looks so, because both sides of the comparison use the same reading of the control.
+  - A control nobody named in `StyleOptions::switches` keeps the captured state, and so does what a
+    script puts into the page only on use (a menu fetched on hover).
+  - When neither the stylesheets nor another member say how a hidden part looks when shown, what
+    hides it is dropped and the report lists the part (`shown_by_assumption`). A part for which
+    nothing changes is listed too (`without_a_second_look`).
+  - A closed panel that no rule takes out of sight (the page used `hidden="until-found"`, only
+    something around it clips it, or it was captured open and nothing tells how it looks closed)
+    gets what hides the other closed panels of its control, else `display: none`
+    (`closed_by_assumption`; `content-visibility: hidden` where its room has to stay). One that is
+    in sight in the capture, like a text cut after three lines, is left alone. Where the open panel
+    would move without the boxes of the closed ones before it, as in a row of slides, the control
+    stays as captured, and choosing another member does not bring its panel into view
+    (`closed_in_place`).
+  - A word that can mean something else (`.active`, `.show`) counts on the trigger of a closed item
+    only when its rule brings the panel into view or nothing else on the page fits the selector.
+    A trigger that shares such a class with the links of a menu keeps its closed look.
+  - A state class on an element around a tab (`<li class="active"><a role="tab">`) is not read, and
+    no field of the report says so: every tab keeps its captured look, whichever is selected.
+  - What a control does to elements that are not part of it (the prices next to a switch) is not
+    translated: they keep the captured look in both of its states. A member looks as if the others
+    were off (the other questions dimmed by `:has(.item[data-open])` are not dimmed). Where the
+    capture shows such an effect, the elements are counted (`changed_by_another_member`).
+  - Several nested controls that are on at once are taken to add up.
 - `hover:` utilities and hover recipe states are wrapped in `@media (hover: hover)`; the
   original's sticky `:hover` on touch devices is not reproduced.
-- Viewport height, orientation, resolution, color scheme other than the captured one and
-  container queries are not varied; properties behind undecidable conditions are skipped.
+- Viewport height, orientation, resolution and color scheme are those of the capture and are not
+  varied. Container queries are not evaluated (see *Undecidable conditions* below).
 - **Motion.** `@media (prefers-reduced-motion: reduce)` is translated as a state: every element is
   resolved under reduced motion at each width interval and the difference becomes `motion-reduce:`
   utilities (or an `@media` block in a plain-CSS recipe), checked like the hover states. Tailwind
@@ -413,10 +435,17 @@ The check found real problems while it was built (Tailwind's `-z-1` is `calc(1 *
   (`recovered_from_computed`, `recovered_in_states`) and **not counted as verified** (the output
   carries the same text, so equality would be a self-comparison; `recovered_unverified`).
   Without a computed value the declaration is listed and omitted.
-- Properties behind conditions a capture cannot decide (container queries, unknown
-  pseudo-classes) are removed from the output, including their unconditional value; the report
-  status is then `static_check_incomplete`. A custom property the site reads but never defines
-  is listed (`undefined_in_original`) and carried unchanged.
+- **Undecidable conditions.** Rules behind a condition a capture cannot decide (container queries,
+  `:lang()`, unknown pseudo-classes) are not translated. Their properties keep the value they have
+  without the rule. Where the capture shows that the rule applied, they get its value instead: the
+  element has that value, or it has a size although it has none without the rule. Either way the
+  look no longer changes with the container. Two cases are not recognized: a property that only
+  such a rule sets is not written, and the tracks of a grid (`grid-cols-1 @md:grid-cols-2`), which
+  are captured as lengths, stay those without the rule. The properties are listed
+  (`undecidable_properties`), the check skips them, and the report status is then
+  `static_check_incomplete`.
+- A custom property the site reads but never defines is listed (`undefined_in_original`) and
+  carried unchanged.
 - Properties that share a longhand with a shorthand, or are spelled `<shorthand>-…`
   (`background`/`background-position`, `font`/`font-variant-numeric`, `grid-row`/`grid-row-start`)
   stay in plain CSS in the author's order, because Tailwind sorts arbitrary properties by its own
