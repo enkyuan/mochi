@@ -625,6 +625,37 @@ fn group_components_replace_instances_and_typecheck_shape() {
 }
 
 #[test]
+fn repeated_components_keep_the_id_a_link_jumps_to() {
+    let section = |id: &str, title: &str, text: &str| {
+        format!(
+            r#"<section class="chapter" aria-labelledby="{id}"><h3 id="{id}">{title}</h3><p>{text}</p></section>"#
+        )
+    };
+    let html = format!(
+        r##"<body><nav><a href="#two">Two</a></nav><main>{}{}{}</main></body>"##,
+        section("one", "One", "First"),
+        section("two", "Two", "Second"),
+        section("three", "Three", "Third")
+    );
+    let a = PageAnalysis::from_parts("x", Doc::from_html(&html), Vec::new());
+    let options = EmitOptions {
+        page: true,
+        ..Default::default()
+    };
+    let e = emit::emit(&a, &options);
+    let g = &e.group_components[0];
+    assert_eq!(g.props, ["id", "title", "description"]);
+    let src = &e.files[&g.file];
+    assert!(
+        src.contains("aria-labelledby={id}") && src.contains("<h3 id={id}>"),
+        "{src}"
+    );
+    let page = &e.page.unwrap().jsx;
+    let call = "<Chapter id=\"two\" title=\"Two\" description=\"Second\" />";
+    assert!(page.contains(call), "{page}");
+}
+
+#[test]
 fn anonymous_repeats_are_reported_but_not_extracted() {
     let doc = Doc::from_html(
         r#"<div><div><span>a</span><b>1</b></div><div><span>b</span><b>2</b></div><div><span>c</span><b>3</b></div></div>"#,

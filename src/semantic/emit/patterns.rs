@@ -1916,6 +1916,56 @@ fn links_parts(
     }
 }
 
+/// An `id`, or a reference to one, that every instance of a repeated structure has its own of.
+struct IdProp {
+    path: Vec<usize>,
+    attr: &'static str,
+    /// Without one the component leaves the attribute out: an id is on a page once.
+    name: Option<String>,
+    /// One per instance; none for a reference to an id of the instance itself.
+    values: Vec<Option<String>>,
+}
+
+fn id_props(cx: &Cx<'_>, g: &crate::semantic::components::Group) -> Vec<IdProp> {
+    use crate::semantic::components::{differing, element_at};
+    let mut taken: BTreeSet<String> = g.slots.iter().filter_map(|s| s.name.clone()).collect();
+    let mut out: Vec<IdProp> = Vec::new();
+    for (path, values) in differing(cx.doc, &g.instances, "id") {
+        let node = cx.doc.node(element_at(cx.doc, g.instances[0], &path));
+        let kind = node.role().unwrap_or(&node.tag);
+        let names = ["id".to_owned(), format!("{kind}Id")];
+        let name = names.into_iter().find(|n| taken.insert(n.clone()));
+        out.push(IdProp {
+            path,
+            attr: "id",
+            name,
+            values,
+        });
+    }
+    for (attr, name) in [
+        ("aria-labelledby", "labelledBy"),
+        ("aria-controls", "controls"),
+    ] {
+        for (path, values) in differing(cx.doc, &g.instances, attr) {
+            let within = out.iter().find(|p| p.attr == "id" && p.values == values);
+            let (name, values) = match within {
+                Some(p) => (p.name.clone(), Vec::new()),
+                None => {
+                    let name = Some(name.to_owned()).filter(|n| taken.insert(n.clone()));
+                    (name, values)
+                }
+            };
+            out.push(IdProp {
+                path,
+                attr,
+                name,
+                values,
+            });
+        }
+    }
+    out
+}
+
 /// Components for repeated structures whose name and every varying slot are semantic.
 fn group_components(cx: &mut Cx<'_>, out: &mut Emitted) {
     let doc = cx.doc;
@@ -1941,6 +1991,7 @@ fn group_components(cx: &mut Cx<'_>, out: &mut Emitted) {
     struct Pending {
         name: String,
         group: usize,
+        ids: Vec<IdProp>,
     }
     let mut pending: Vec<Pending> = Vec::new();
     for (gi, g) in a.components.groups.iter().enumerate() {
@@ -1985,14 +2036,24 @@ fn group_components(cx: &mut Cx<'_>, out: &mut Emitted) {
             ));
             continue;
         }
-        pending.push(Pending { name, group: gi });
+        let ids = id_props(cx, g);
+        pending.push(Pending {
+            name,
+            group: gi,
+            ids,
+        });
     }
     // Calls first (the bodies render nested groups through them).
     for p in &pending {
         let g = &a.components.groups[p.group];
         let mapper = cx.jsx();
         for (ix, inst) in g.instances.iter().enumerate() {
-            let mut props = Vec::new();
+            let own = p.ids.iter().filter_map(|id| {
+                let value = id.values.get(ix)?.as_deref()?;
+                let name = id.name.as_deref()?;
+                Some(format!("{name}={}", super::jsx::attr_value(value)))
+            });
+            let mut props: Vec<String> = own.collect();
             for s in &g.slots {
                 let n = s.name.clone().unwrap();
                 // A prop that carries an asset URL goes through the same mapping as inline markup,
@@ -2027,6 +2088,23 @@ fn group_components(cx: &mut Cx<'_>, out: &mut Emitted) {
         let first = g.instances[0];
         let mut fields = Vec::new();
         let mut names = Vec::new();
+        for id in &p.ids {
+            let at = crate::semantic::components::element_at(doc, first, &id.path);
+            let slot = match &id.name {
+                Some(name) => format!("{}={{{name}}}", id.attr),
+                None => String::new(),
+            };
+            if doc.node(at).has_attr(id.attr) {
+                jsx.attr_slots.insert((at, id.attr.to_owned()), slot);
+            } else if !slot.is_empty() {
+                jsx.extra_attrs.entry(at).or_default().push(slot);
+            }
+            if let Some(name) = id.name.clone().filter(|_| !id.values.is_empty()) {
+                let optional = if id.values.contains(&None) { "?" } else { "" };
+                fields.push(format!("  {name}{optional}: string"));
+                names.push(name);
+            }
+        }
         for s in &g.slots {
             let n = s.name.clone().unwrap();
             let at = crate::semantic::components::element_at(doc, first, &s.path);
@@ -2053,7 +2131,7 @@ export interface {n}Props {{
 {fields}
 }}
 
-export function {n}({{ {names} }}: {n}Props) {{
+export function {n}({{ {list} }}: {n}Props) {{
   return (
 {body}  )
 }}
@@ -2062,7 +2140,7 @@ export function {n}({{ {names} }}: {n}Props) {{
             g.name_source.as_deref().unwrap_or(""),
             n = p.name,
             fields = fields.join("\n").replace("\\n", "\n"),
-            names = names.join(", "),
+            list = names.join(", "),
         );
         let file = cx.comp_path(&p.name);
         let source = add_imports(cx, &source, &used, &p.name);
@@ -2071,7 +2149,7 @@ export function {n}({{ {names} }}: {n}Props) {{
             name: p.name.clone(),
             file,
             instances: g.instances.clone(),
-            props: g.slots.iter().filter_map(|s| s.name.clone()).collect(),
+            props: names,
             name_source: g.name_source.clone().unwrap_or_default(),
         });
     }

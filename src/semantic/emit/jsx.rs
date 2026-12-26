@@ -66,7 +66,8 @@ pub struct Jsx<'a> {
     pub extra_attrs: HashMap<NodeId, Vec<String>>,
     /// Text nodes replaced by an expression (`{title}`) in a component body.
     pub text_slots: HashMap<NodeId, String>,
-    /// Attributes replaced by an expression: `(node, attribute name) -> full JSX attribute`.
+    /// Attributes replaced by an expression: `(node, attribute name) -> full JSX attribute`, an
+    /// empty one to leave the attribute out.
     pub attr_slots: HashMap<(NodeId, String), String>,
     /// Class tokens that encode a state the primitive now owns (dropped).
     pub state_classes: BTreeSet<String>,
@@ -1257,7 +1258,9 @@ impl<'a> Jsx<'a> {
             let own = Some(name.as_str())
                 .filter(|n| !n.contains('-') && !is_global_attr(n) && !GLOBAL_EXTRA.contains(n));
             if let Some(slot) = self.attr_slots.get(&(id, name.clone())) {
-                out.push((slot.clone(), own));
+                if !slot.is_empty() {
+                    out.push((slot.clone(), own));
+                }
                 continue;
             }
             let in_svg = n.tag == "svg" || self.in_svg(id);

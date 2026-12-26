@@ -413,6 +413,34 @@ fn walk(doc: &Doc, nodes: &[NodeId], path: &mut Vec<usize>, out: &mut Vec<Slot>)
     }
 }
 
+/// The values of an attribute that differ between instances, each with the path of its element.
+/// [`Slot`]s leave out what identifies an element instead of saying something.
+pub fn differing(
+    doc: &Doc,
+    instances: &[NodeId],
+    attr: &str,
+) -> Vec<(Vec<usize>, Vec<Option<String>>)> {
+    let mut out = Vec::new();
+    let mut open = vec![(Vec::new(), instances.to_vec())];
+    while let Some((path, nodes)) = open.pop() {
+        let values: Vec<Option<String>> = nodes
+            .iter()
+            .map(|n| doc.node(*n).attr(attr).map(str::to_owned))
+            .collect();
+        if values.iter().any(|v| v != &values[0]) {
+            out.push((path.clone(), values));
+        }
+        let kids: Vec<Vec<NodeId>> = nodes.iter().map(|n| aligned_children(doc, *n)).collect();
+        for i in (0..kids[0].len()).rev() {
+            let column: Vec<NodeId> = kids.iter().filter_map(|k| k.get(i).copied()).collect();
+            if column.len() == nodes.len() && path.len() < MAX_HASH_DEPTH {
+                open.push(([path.as_slice(), &[i]].concat(), column));
+            }
+        }
+    }
+    out
+}
+
 /// The children two subtrees of one shape have in common, in order: a run of text counts once,
 /// and blank text, scripts and styles not at all.
 pub fn aligned_children(doc: &Doc, id: NodeId) -> Vec<NodeId> {
