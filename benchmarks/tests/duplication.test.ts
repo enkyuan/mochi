@@ -14,7 +14,7 @@ import {
     percent,
     sum,
 } from "../src/duplication/look";
-import { capturedTexts, recordedAnswers, type Site } from "../src/duplication/page";
+import { capturedTexts, OpenPage, recordedAnswers, type Site } from "../src/duplication/page";
 import { checks, report, statusOf, type Measured } from "../src/duplication/verdict";
 import { findChromium, launch, loadPlaywright } from "../src/parity/driver";
 
@@ -241,11 +241,15 @@ test("the texts of a captured page are those of the visit at that size", () => {
                 { parent: 0, kind: "element", tag: "b" },
                 { parent: 2, kind: "text", value: "only" },
                 { parent: 0, kind: "text", value: " caps" },
+                { parent: null, kind: "element", tag: "p" },
+                { parent: 5, kind: "text", value: "$" },
+                { parent: 5, kind: "text", value: "29" },
+                { parent: 5, kind: "text", value: "/month" },
             ],
         }),
     });
     const texts = capturedTexts(capture)!;
-    expect(texts("/caps", { width: 375, height: 812 })).toEqual(["Red caps", "only"]);
+    expect(texts("/caps", { width: 375, height: 812 })).toEqual(["Red caps", "only", "$29/month"]);
     expect(texts("/caps", { width: 768, height: 1024 })).toBeNull();
     expect(texts("/", { width: 375, height: 812 })).toBeNull();
 });
@@ -302,6 +306,21 @@ describe("in a browser", async () => {
     }
     afterAll(() => browser?.close());
     const t = browser || process.env.MOCHI_REQUIRE_BROWSER === "1" ? test : test.skip;
+
+    t("what waits beside the page or in a closed box is not shown", async () => {
+        if (!browser) throw new Error(reason);
+        const waiting = `<!doctype html><p>$<!-- -->29<!-- -->/month</p>
+<details>Loose words<summary>Small print</summary><p>Every word</p></details>
+<nav style="position: fixed; left: 100%; width: 300px">Slides in</nav>
+<nav style="position: absolute; left: -300px; width: 200px">Slides in too</nav>
+<div style="position: fixed; top: 100%">Comes up</div>
+<p style="content-visibility: hidden">Skipped</p>
+<div style="content-visibility: auto; contain-intrinsic-size: auto 100px; margin-top: 5000px"><p>Far down</p></div>`;
+        const page = await OpenPage.open(browser, site("http://waiting.test", waiting), "/", viewport);
+        const shown = (await page.texts(true)).map(({ text }) => text);
+        await page.close();
+        expect(shown).toEqual(["$29/month", "Small print", "Far down"]);
+    }, 30_000);
 
     t("a perfect copy matches from top to bottom, and a moved box is seen", async () => {
         if (!browser) throw new Error(reason);

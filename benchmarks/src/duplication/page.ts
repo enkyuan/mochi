@@ -181,14 +181,14 @@ export function capturedTexts(capture: string): Site["captured"] {
         const page = pages.find(({ url }) => pathOf(url) === route.replace(/(.)\/$/, "$1"));
         const visit = page?.source_evidence?.find((file) => file.endsWith(`-${width}x${height}.json`));
         if (!visit) return null;
-        const texts = new Map<number, string[]>();
+        const texts = new Map<number, string>();
         const nodes: { kind: string; parent: number; value?: string }[] = read(visit).nodes;
-        nodes.forEach((node, i) => {
-            if (node.kind !== "text") texts.set(i, []);
-            else texts.get(node.parent)?.push(node.value ?? "");
+        nodes.forEach(({ kind, parent, value }, i) => {
+            const text = texts.get(parent);
+            // An element between two texts keeps them apart, as in the probe.
+            if (text !== undefined) texts.set(parent, text + (kind === "text" ? value : " "));
+            if (kind !== "text") texts.set(i, "");
         });
-        return [...texts.values()]
-            .map((parts) => parts.join(" ").replace(/\s+/g, " ").trim())
-            .filter(Boolean);
+        return [...texts.values()].map((text) => text.replace(/\s+/g, " ").trim()).filter(Boolean);
     };
 }

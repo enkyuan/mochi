@@ -46,6 +46,9 @@ from top to bottom, at every size, and each place has to reach the target. An av
 a long easy page hide a broken section. Empty background, in the original's most common colour,
 earns nothing.
 
+A text counts as shown when a visitor gets to it by scrolling down. What is transparent, cut off,
+in a closed `<details>` or waiting beside the page is not shown.
+
 There is no overall score, and nothing to measure is a miss.
 
 ## Reading the report

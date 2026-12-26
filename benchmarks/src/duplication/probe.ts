@@ -53,17 +53,21 @@ export function installProbe() {
             (root instanceof ShadowRoot ? root.host : null)
         );
     }
-    /** The part of an element that is neither hidden nor cut off by the boxes around it. */
+    /**
+     * The part of an element that is neither hidden nor cut off by the boxes around it, and that
+     * a visitor gets to by scrolling down: not a menu that waits beside the page.
+     */
     function visibleBox(element: Element) {
         const own = getComputedStyle(element);
         const rect = element.getBoundingClientRect();
-        if (own.visibility !== "visible" || own.display === "none" || Number(own.opacity) < 0.01)
+        // The browser knows what a closed `<details>` and `content-visibility` hide.
+        if (own.visibility !== "visible" || Number(own.opacity) < 0.01 || !element.checkVisibility())
             return null;
         let { left, top, right, bottom } = rect;
         let position = own.position;
         for (let box = parentOf(element); box; box = parentOf(box)) {
             const style = getComputedStyle(box);
-            if (style.display === "none" || Number(style.opacity) < 0.01) return null;
+            if (Number(style.opacity) < 0.01) return null;
             // The page's own overflow scrolls, it does not cut off.
             if (box === document.body || box === document.documentElement) continue;
             // A box placed by another one leaves everything between the two.
@@ -82,7 +86,20 @@ export function installProbe() {
             }
             position = style.position;
         }
-        return right - left > 1 && bottom - top > 1 ? { left, top, right, bottom } : null;
+        const beside = right <= 0 || left >= innerWidth;
+        const beyond = position === "fixed" ? bottom <= 0 || top >= innerHeight : bottom + scrollY <= 0;
+        if (beside || beyond || right - left <= 1 || bottom - top <= 1) return null;
+        return { left, top, right, bottom };
+    }
+    /** The text that stands in an element itself. What a script wrote in pieces is one text. */
+    function ownText(element: Element) {
+        const closed = element instanceof HTMLDetailsElement && !element.open;
+        if (closed || getComputedStyle(element).contentVisibility === "hidden") return "";
+        const parts = [...element.childNodes].map((node) => {
+            if (node.nodeType === Node.TEXT_NODE) return node.nodeValue;
+            return node.nodeType === Node.ELEMENT_NODE ? " " : "";
+        });
+        return squeeze(parts.join(""));
     }
     /** What a control is called: by itself, by its label, or by its words. */
     const nameOf = (element: Element, words: (of: Element) => string | null) => {
@@ -102,16 +119,10 @@ export function installProbe() {
             const shown: ShownText[] = [];
             for (const element of everyElement()) {
                 if (UNSEEN.has(element.localName)) continue;
-                const nodes = [...element.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE);
-                const text = squeeze(nodes.map((n) => n.nodeValue).join(" "));
+                const text = ownText(element);
                 const box = text && visibleBox(element);
                 if (!box) continue;
-                const inView =
-                    box.bottom > 0 &&
-                    box.right > 0 &&
-                    box.top < innerHeight &&
-                    box.left < innerWidth;
-                if (!everywhere && !inView) continue;
+                if (!everywhere && (box.bottom <= 0 || box.top >= innerHeight)) continue;
                 const { x, y } = element.getBoundingClientRect();
                 shown.push({ text, x: Math.round(x), y: Math.round(y) });
             }
