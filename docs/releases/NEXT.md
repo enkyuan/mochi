@@ -43,7 +43,8 @@ Additional unpublished changes:
   outside those types are passed on as captured. Before, a project with one failed its type check.
 - One command reports how close a copy is: [duplication](../duplication.md). It rebuilds a site,
   type-checks and builds the project, and holds matching pixels, text in place, what hovers and
-  clicks do, and the legibility of the source against targets. CI runs it on the test site.
+  clicks do, where links lead, and the legibility of the source against targets. CI runs it on the
+  test site.
 - Reconstruction benchmark suite with separate measurement categories, missing-case
   denominators, exact pixel differences, repeatability checks, and source/build hashes.
 - Calibrated regression fixtures, including one-pixel, typography, asset, SVG,

@@ -279,8 +279,8 @@ New exports use Bun, Base UI, Tailwind v4 and Motion. `components/ui` is reserve
 ### How close is a copy?
 
 One command clones a site, rebuilds it, and compares the two in a browser: matching pixels, text in
-place, what hovers and clicks do, and how legible the source is, each against a target. See
-[duplication](docs/duplication.md). CI runs it on the test site of this repository.
+place, what hovers and clicks do, where links lead, and how legible the source is, each against a
+target. See [duplication](docs/duplication.md). CI runs it on the test site of this repository.
 
 ### Reconstruction benchmarks
 
