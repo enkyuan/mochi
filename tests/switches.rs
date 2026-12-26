@@ -967,3 +967,48 @@ fn a_state_attribute_is_read_by_its_value() {
     proven(&p);
     has(&p, 2, &["data-checked:[background-color:green]"]);
 }
+
+/// `.nav-link.active` marks the current page, and a button that `:active` styles is pressed.
+/// Neither is how the trigger of a group looks while the group is open. `.question.active` is:
+/// only triggers have that class.
+#[test]
+fn a_rule_for_the_current_page_is_not_the_look_of_an_open_trigger() {
+    let nodes: &[El<'_>] = &[
+        (
+            Some(1),
+            "a",
+            &[("class", "nav-link active"), ("aria-current", "page")],
+        ),
+        (Some(1), "div", &[("class", "group-box")]),
+        (
+            Some(3),
+            "button",
+            &[("class", "nav-link more"), ("aria-expanded", "false")],
+        ),
+        (Some(3), "div", &[("class", "sub")]),
+        (Some(1), "div", &[("class", "entry")]),
+        (
+            Some(6),
+            "button",
+            &[("class", "question"), ("aria-expanded", "false")],
+        ),
+        (Some(6), "div", &[("class", "answer")]),
+    ];
+    let rules = &[
+        ".nav-link { color: black }",
+        ".nav-link.active { color: white; background-color: blue }",
+        ".more.show, .more:active { opacity: 0.5 }",
+        ".question { color: black }",
+        ".question.active { color: blue }",
+        ".sub, .answer { display: none }",
+        ".entry.active .answer { display: block }",
+    ];
+    let p = plan(
+        &[page(nodes, rules)],
+        vec![item(0, false, 3, 4, 5), item(1, false, 6, 7, 8)],
+    );
+    proven(&p);
+    lacks(&p, 4, &["data-panel-open"]);
+    has(&p, 7, &["data-panel-open:[color:blue]"]);
+    has(&p, 8, &["hidden", "data-open:block"]);
+}

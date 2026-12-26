@@ -26,6 +26,7 @@ use super::super::selector::{
 };
 use super::super::value::{self, Color};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwitchKind {
@@ -230,6 +231,9 @@ pub struct SwitchPlan {
 const OPEN: &[&str] = &[
     "open", "opened", "expanded", "unfolded", "shown", "show", "visible", "active", "on", "entered",
 ];
+/// So many of [`OPEN`] can only mean that something is open. The others mark the current page of
+/// a menu or a pressed button as well.
+const ONLY_OPEN: usize = 4;
 const SELECTED: &[&str] = &[
     "active", "selected", "current", "pressed", "checked", "on", "shown", "show", "visible",
     "open", "opened",
@@ -413,6 +417,10 @@ struct StateCompound {
     rule: usize,
     /// The compound without the state.
     bare: Compound,
+    /// The selector up to this compound, without the state.
+    names: Complex,
+    /// Answer of [`Finder::about_opening`], which several members ask for.
+    opening: std::cell::OnceCell<bool>,
     tokens: Vec<Token>,
     rank: usize,
     /// Other compounds of the selector name something.
@@ -457,6 +465,8 @@ fn token_of(simple: &Simple, list: &[&str]) -> Option<(usize, Token)> {
 fn state_compounds(cascade: &Cascade, list: &[&str]) -> Vec<StateCompound> {
     fn visit(
         compound: &Compound,
+        // The selector before the compound.
+        before: &Complex,
         rule: usize,
         placed: bool,
         list: &[&str],
@@ -489,7 +499,7 @@ fn state_compounds(cascade: &Cascade, list: &[&str]) -> Vec<StateCompound> {
                     for complex in &l.0 {
                         let placed = placed || complex.compounds.len() > 1;
                         for inner in &complex.compounds {
-                            visit(inner, rule, placed, list, out);
+                            visit(inner, &Complex::default(), rule, placed, list, out);
                         }
                     }
                 }
@@ -497,6 +507,8 @@ fn state_compounds(cascade: &Cascade, list: &[&str]) -> Vec<StateCompound> {
             }
             bare.simples.push(simple.clone());
         }
+        let mut names = before.clone();
+        names.compounds.push(bare.clone());
         // `:not(.is-open)` is evidence too: a rule that stops matching.
         let absent = absent.into_iter().map(|t| vec![t]);
         for tokens in std::iter::once(tokens).chain(absent) {
@@ -504,6 +516,8 @@ fn state_compounds(cascade: &Cascade, list: &[&str]) -> Vec<StateCompound> {
                 out.push(StateCompound {
                     rule,
                     bare: bare.clone(),
+                    names: names.clone(),
+                    opening: Default::default(),
                     tokens: tokens.into_iter().map(|(_, t)| t).collect(),
                     rank,
                     placed,
@@ -519,7 +533,12 @@ fn state_compounds(cascade: &Cascade, list: &[&str]) -> Vec<StateCompound> {
                 .iter()
                 .enumerate()
                 .any(|(j, c)| j != k && !c.simples.is_empty());
-            visit(compound, i, placed, list, &mut out);
+            let before = Complex {
+                leading: rule.complex.leading,
+                compounds: compounds[..k].to_vec(),
+                combinators: rule.complex.combinators[..k].to_vec(),
+            };
+            visit(compound, &before, i, placed, list, &mut out);
         }
     }
     out
@@ -1525,6 +1544,30 @@ impl<'a> Finder<'a> {
         }
     }
 
+    /// Is a rule for `active` or `show` about what opens? It is when nothing else on the page
+    /// fits its selector. `.nav-link.active` marks the current page in the menu the trigger
+    /// stands in, and a look that `:active` shares belongs to the pressed button.
+    fn about_opening(&self, asks: &StateCompound) -> bool {
+        let opens = |node: usize| {
+            let seats = self.seats.get(&node).into_iter().flatten();
+            seats.map(|s| s.switch).any(|s| {
+                self.switches[s].kind == SwitchKind::Open
+                    && (self.candidates(s).iter())
+                        .any(|&(n, place)| n == node && matches!(place, Place::Part | Place::Label))
+            })
+        };
+        let rule = &self.cascade.rules[asks.rule];
+        let presses = |c: &Complex| {
+            let mut simples = c.compounds.iter().flat_map(|c| &c.simples);
+            simples.any(|s| matches!(s, Simple::Pseudo(name) if name == "active"))
+        };
+        !(self.cascade.rules.iter())
+            .any(|r| Rc::ptr_eq(&r.decls, &rule.decls) && presses(&r.complex))
+            && (self.snap.elements())
+                .filter(|n| complex_match(&asks.names, self.snap, *n) != Tri::No)
+                .all(opens)
+    }
+
     /// State tokens the stylesheets ask for on the parts of a switch, for the state the capture
     /// does not show: `.faq-item[data-open]` of a closed item, `.faq-button:not(.collapsed)` of
     /// an open one.
@@ -1614,6 +1657,10 @@ impl<'a> Finder<'a> {
             all.extend(asks.tokens.iter().map(|t| edit(*node, t)));
         }
         let with = write(self.snap, &[(&all, !s.on)], Some);
+        let panel: Vec<usize> = (candidates.iter())
+            .filter(|(_, place)| matches!(place, Place::Panel | Place::Inner))
+            .map(|(n, _)| *n)
+            .collect();
         let mut counted: HashMap<usize, Vec<(usize, &StateCompound)>> = HashMap::new();
         for (node, asks) in &fitting {
             let without_it: Vec<Edit> = all
@@ -1633,10 +1680,22 @@ impl<'a> Finder<'a> {
                     n,
                 ) == Tri::Yes
             };
-            let changes = self.regions[switch]
-                .iter()
-                .any(|&n| matches(&with, n) != matches(&without, n));
-            if changes {
+            let mut changed = (self.regions[switch].iter().copied())
+                .filter(|&n| matches(&with, n) != matches(&without, n))
+                .peekable();
+            // On the panel itself any word for shown will do. Elsewhere `active` has to be about
+            // opening, or to bring the panel into view.
+            let clear = s.on
+                || s.kind == SwitchKind::Select
+                || asks.rank < ONLY_OPEN
+                || candidates.contains(&(*node, Place::Panel));
+            let shows = (self.cascade.rules[asks.rule].decls.iter())
+                .any(|d| shown_value(&d.name).is_some() && !hides(&d.name, &css::to_css(&d.value)));
+            let counts = changed.peek().is_some()
+                && (clear
+                    || shows && changed.any(|n| panel.contains(&n))
+                    || *asks.opening.get_or_init(|| self.about_opening(asks)));
+            if counts {
                 counted.entry(*node).or_default().push((asks.rank, asks));
             }
         }
