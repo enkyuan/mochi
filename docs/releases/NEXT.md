@@ -22,6 +22,10 @@ Additional unpublished changes:
 - Explicit Motion import policy and a stable shared preference context. Transitive
   upstream dependencies retain their package names; generated application imports
   use `motion`, `motion/react`, or `motion/react-m`.
+- `mochi clean` lists regenerable build output in a workspace and removes it with `--apply`;
+  `--runs` adds old parity runs and logs. An old run is removed whole, unless it holds the newest
+  build that `--keep-latest` keeps or a cargo target that a build is using. See
+  [workspace.md](../workspace.md).
 
 These checks expose unresolved regressions. They are not a whole-site accuracy
 claim and do not remove the publication hold.

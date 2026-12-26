@@ -1755,10 +1755,17 @@ fn a_keep_list_pins_file_groups_and_derived_runs() {
     write(runs.join("cited/run.json"), "{}");
     write(runs.join("cited-gate/check.json"), "{}");
     write(runs.join("cited-rediff/s.json"), "{}");
+    write(runs.join("cited-final-gate/check.json"), "{}");
     write(runs.join("cited-sem/other.json"), "{}");
     write(runs.join("fresh/run.json"), "{}");
     write(runs.join("KEEP"), "cited\n");
-    for n in ["cited", "cited-gate", "cited-rediff", "cited-sem"] {
+    for n in [
+        "cited",
+        "cited-gate",
+        "cited-rediff",
+        "cited-final-gate",
+        "cited-sem",
+    ] {
         set_age_all(&runs.join(n), 900);
     }
     let (_, report) = apply(
@@ -1787,6 +1794,7 @@ fn a_keep_list_pins_file_groups_and_derived_runs() {
         "generated/parity-runs/cited",
         "generated/parity-runs/cited-gate",
         "generated/parity-runs/cited-rediff",
+        "generated/parity-runs/cited-final-gate",
         "generated/parity-runs/fresh",
         "generated/parity-runs/KEEP",
     ] {
@@ -1955,39 +1963,67 @@ fn a_run_holding_the_newest_build_of_a_family_is_kept() {
     assert!(!r.join("exports/site/.output").exists());
 }
 
-// Value: protects=with --cargo a target that a build is using stays when it lies in an old run or is one; fails_when=it is shown as REFUSED and deleted with the run; why_new=runs were chosen without looking at the rows inside them; seam=library with a held flock; no_claim=--runs without --cargo, which does not look at build locks
+// Value: protects=a cargo target that a build is using stays when it lies in an old run or is one, whether or not --cargo is given and also when the build started after planning, and a build in a run that is kept anyway is no failure; fails_when=the run is deleted under the build, or a new run is REFUSED (non-zero exit) because something is being built in it; why_new=runs were planned and removed without looking at build locks; seam=library with a held flock; no_claim=a build that starts while the run is being emptied
 #[cfg(unix)]
 #[test]
-fn a_run_holding_a_cargo_target_in_use_is_refused() {
-    let ws = workspace();
-    let r = ws.path();
-    let runs = r.join("generated/parity-runs");
-    write(runs.join("old.log"), "log");
-    let mut locks = Vec::new();
-    for target in ["old/target", "target"] {
-        cargo_target(&runs.join(target));
-        let lock = fs::File::open(runs.join(target).join("debug/.cargo-lock")).unwrap();
-        lock.lock().unwrap();
-        locks.push(lock);
+fn an_old_run_holding_a_cargo_target_in_use_is_refused() {
+    for cargo in [false, true] {
+        let ws = workspace();
+        let r = ws.path();
+        let runs = r.join("generated/parity-runs");
+        let targets = ["old/target", "target", "new/target"];
+        for target in targets {
+            cargo_target(&runs.join(target));
+        }
+        for old in ["old", "target"] {
+            set_age_all(&runs.join(old), 900);
+        }
+        let options = || Options {
+            cargo,
+            runs: true,
+            keep_runs: Some(1),
+            ..Options::default()
+        };
+        let planned_before = clean::plan(r, &options()).unwrap();
+        assert_eq!(planned_before.refused(), 0, "{planned_before:?}");
+        let _locks = targets.map(|target| {
+            let lock = fs::File::open(runs.join(target).join("debug/.cargo-lock")).unwrap();
+            lock.lock().unwrap();
+            lock
+        });
+        let before = snapshot(r);
+        let report = clean::apply(&planned_before, &mut Vec::new()).unwrap();
+        assert!(report.removed.is_empty(), "{report:?}");
+        // `old` and `target`, and with --cargo the target in `new`.
+        assert_eq!(report.failed.len(), 2 + usize::from(cargo), "{report:?}");
+        for (_, why) in &report.failed {
+            assert!(why.contains("a cargo build is using"), "{why}");
+        }
+        assert_eq!(before, snapshot(r));
+
+        write(runs.join("old.log"), "log");
+        set_age(&runs.join("old.log"), 900);
+        let before = snapshot(r);
+        let plan = clean::plan(r, &options()).unwrap();
+        let status = |name: &str| {
+            let path = plan.root.join("generated/parity-runs").join(name);
+            let run = |c: &&clean::Candidate| c.class == Class::Runs && c.path == path;
+            &plan.candidates.iter().find(run).unwrap().status
+        };
+        for (name, target) in [
+            ("old", "old/target "),
+            ("old.log", "old/target "),
+            ("target", "parity-runs/target "),
+        ] {
+            assert!(
+                matches!(status(name), Status::Refused(why) if why.contains(target)),
+                "{name}: {:?}",
+                status(name)
+            );
+        }
+        assert_eq!(status("new"), &Status::KeptRecent);
+        let report = apply_lenient(r, options());
+        assert!(report.removed.is_empty(), "{report:?}");
+        assert_eq!(before, snapshot(r));
     }
-    set_age_all(&runs, 900);
-    write(runs.join("new/f"), "x");
-    let options = Options {
-        cargo: true,
-        runs: true,
-        keep_runs: Some(1),
-        ..Options::default()
-    };
-    let plan = clean::plan(r, &options).unwrap();
-    // Two targets and the two runs.
-    assert_eq!(plan.refused(), 4, "{:?}", plan.candidates);
-    let old = &find(&plan, "parity-runs/old").status;
-    assert!(
-        matches!(old, Status::Refused(why) if why.contains("old/target: a cargo build")),
-        "{old:?}"
-    );
-    let before = snapshot(r);
-    let report = apply_lenient(r, options);
-    assert!(report.removed.is_empty(), "{report:?}");
-    assert_eq!(before, snapshot(r));
 }

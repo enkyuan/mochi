@@ -122,13 +122,13 @@ Keeping what you need:
     `final-rust-tests.log`, `examples-results.json` or an `*-inventory.json` that runs record
     by hash (the `KEEP` list is never itself a candidate);
   - it is derived from a pinned run: `x-gate`, `x-final`, `x-rediff`, `x-rediff-aria`,
-    `x-rediff-aria2` follow `x`;
+    `x-rediff-aria2` follow `x`, and so does a run derived from one of them (`x-final-gate`);
   - `--keep` names its directory;
   - with `--keep-latest`, a directory in it holds the newest build of a site family;
   - one of its members is evidence (an evidence name, a capture layout, or evidence inside): that
     member is never a candidate and the rest of the group is kept with it. A member that is
-    unreadable, is on another filesystem or (with `--cargo`) holds a cargo target in use is
-    listed as `REFUSED` (so `--apply` exits non-zero) and its group is kept too.
+    unreadable or on another filesystem is listed as `REFUSED` (so `--apply` exits non-zero) and
+    its group is kept too.
   Without `--runs` these directories are never listed as rows, only counted in a note.
   Hidden entries (`.DS_Store`), symlinks, evidence-named entries (`handoff`, `verification-*`, ...)
   and anything with a capture layout or an evidence directory inside (for example the
@@ -137,7 +137,9 @@ Keeping what you need:
   directories. Committed reports cite runs by name: list each of them in `KEEP` before pruning.
   A run is removed whole and is one row: projects and cargo targets inside it get no rows of
   their own, whether or not `--deps` or `--cargo` is given. In a run that is kept they are
-  listed and cleaned as anywhere else; `--keep` protects them, a `KEEP` file does not.
+  listed and cleaned as anywhere else; `--keep` protects them, a `KEEP` file does not. An old
+  group is `REFUSED` as a whole while a build is using a cargo target in it, whether or not
+  `--cargo` is given.
 - `--keep-latest` keeps whole, for each *site family*, only the project whose newest build
   output is most recent, and removes the build outputs of older projects of that family. A
   project without any build output takes no part in the comparison (so it is not protected
@@ -208,7 +210,8 @@ Keeping what you need:
   that row fail instead of deleting elsewhere (covered by tests). Retention adds no path that
   can reach evidence.
 - Build/deps candidates must sit under a project root. A cargo `target` needs its marker file
-  and is refused while a build holds a `.cargo-lock` in it (checked with `flock`).
+  and is refused while a build holds a `.cargo-lock` in it, and so is a run holding that target
+  (checked with `flock` when planning and again right before removal).
 - An entry that cannot be read is reported and blocks removal of the directory containing it
   rather than being skipped.
 - Directories named `.mochi-export-*` (exports in progress) are not scanned.
