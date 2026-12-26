@@ -271,6 +271,14 @@ const PAIRS: &[(&str, &str)] = &[
     ("true", "false"),
 ];
 
+/// Do these two words name both sides of one thing (`open` and `close`)?
+fn opposites(a: &str, b: &str) -> bool {
+    PAIRS
+        .iter()
+        .chain(&[("open", "close"), ("show", "hide")])
+        .any(|&pair| pair == (a, b) || pair == (b, a))
+}
+
 fn pair_of(value: &str) -> Option<(&'static str, &'static str)> {
     PAIRS
         .iter()
@@ -576,6 +584,20 @@ pub fn native_details(snap: &Snapshot, first_control: usize) -> Vec<Switch> {
         .collect()
 }
 
+/// Where an element of a switch stands: what a word on it can mean depends on that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// The panel, or a wrapper around it that does not hold the trigger.
+    Panel,
+    /// The item, the trigger, or a wrapper between the two.
+    Part,
+    /// Inside the trigger.
+    Label,
+    /// The only element inside the panel, and the only one inside that. It is shown with the
+    /// panel, but its words are the content's own.
+    Inner,
+}
+
 /// A part of a switch an element sits in (or is).
 #[derive(Debug, Clone, Copy)]
 struct Seat {
@@ -594,6 +616,8 @@ struct Finder<'a> {
     seats: HashMap<usize, Vec<Seat>>,
     /// Elements below the parts of each switch, parts included.
     regions: Vec<Vec<usize>>,
+    /// The rules that name a class for the element they style.
+    named: HashMap<&'a str, Vec<usize>>,
 }
 
 fn depth(snap: &Snapshot, node: usize) -> usize {
@@ -662,12 +686,27 @@ impl<'a> Finder<'a> {
         for list in seats.values_mut() {
             list.sort_by_key(|s| (s.depth, s.own, s.switch));
         }
+        let mut named: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, rule) in cascade.rules.iter().enumerate() {
+            for simple in rule
+                .complex
+                .compounds
+                .last()
+                .iter()
+                .flat_map(|c| &c.simples)
+            {
+                if let Simple::Class(name) = simple {
+                    named.entry(name).or_default().push(i);
+                }
+            }
+        }
         Finder {
             snap,
             cascade,
             switches,
             seats,
             regions,
+            named,
         }
     }
 
@@ -714,44 +753,120 @@ impl<'a> Finder<'a> {
 
     /// What exists only to show the content: the parts themselves, wrappers around them that do
     /// not hold the control, and the only child inside them.
-    fn showing(&self, switch: usize) -> Vec<usize> {
+    fn showing(&self, switch: usize) -> Vec<(usize, Place)> {
         let controls: Vec<usize> = self.parts(switch, Role::Control).collect();
         let mut out = Vec::new();
         for content in self.parts(switch, Role::Content) {
-            out.push(content);
-            out.extend(self.wrappers(switch, content).into_iter().filter(|w| {
+            out.push((content, Place::Panel));
+            let around = self.wrappers(switch, content).into_iter().filter(|w| {
                 !controls
                     .iter()
                     .any(|c| c == w || ancestors(self.snap, *c).any(|a| a == *w))
-            }));
-            out.extend(self.only_children(content));
+            });
+            out.extend(around.map(|w| (w, Place::Panel)));
+            let inside = self.only_children(content).into_iter();
+            out.extend(inside.map(|n| (n, Place::Inner)));
         }
-        out.retain(|n| self.owner(*n) == Some(switch));
+        out.retain(|(n, _)| self.owner(*n) == Some(switch));
         out.dedup();
         out
     }
 
     /// Elements a state token may sit on, best place first.
-    fn candidates(&self, switch: usize) -> Vec<usize> {
-        let mut out: Vec<usize> = self.switches[switch]
-            .holders
-            .iter()
-            .map(|h| h.node)
+    fn candidates(&self, switch: usize) -> Vec<(usize, Place)> {
+        let holders = self.switches[switch].holders.iter();
+        let mut out: Vec<(usize, Place)> = holders
+            .map(|h| match h.role {
+                Role::Content => (h.node, Place::Panel),
+                Role::Root | Role::Control => (h.node, Place::Part),
+            })
             .collect();
         let mut more = self.showing(switch);
         for control in self.parts(switch, Role::Control) {
-            more.extend(self.wrappers(switch, control));
+            let around = self.wrappers(switch, control).into_iter();
+            more.extend(around.map(|n| (n, Place::Part)));
             let mut stack: Vec<usize> = self.snap.element_children(control).to_vec();
             while let Some(n) = stack.pop() {
-                more.push(n);
+                more.push((n, Place::Label));
                 stack.extend(self.snap.element_children(n));
             }
         }
-        more.retain(|n| self.owner(*n) == Some(switch));
+        more.retain(|(n, _)| self.owner(*n) == Some(switch));
         out.extend(more);
         let mut seen = HashSet::new();
-        out.retain(|n| seen.insert(*n));
+        out.retain(|(n, _)| seen.insert(*n));
         out
+    }
+
+    /// Does a class of an element say the state its switch was captured in? The word alone does
+    /// not: `visually-hidden` and `overflow-hidden` say what an element is, `icon-close` which
+    /// picture it holds. The class has to be nothing but the state (`collapsed`, `is-open`), a
+    /// variant of another class of the element (`tab tab--inactive`), or, on a panel, what puts
+    /// it out of sight or into view.
+    fn tells(&self, switch: usize, at: (usize, Place), token: &str) -> bool {
+        let s = &self.switches[switch];
+        let (node, place) = at;
+        if place == Place::Inner {
+            return false;
+        }
+        let (list, other) = match s.on {
+            true => (word_list(s.kind), OFF),
+            false => (OFF, word_list(s.kind)),
+        };
+        if place == Place::Panel && !s.on && HIDING_UTILITIES.contains(&token) {
+            return true;
+        }
+        let Some(class) = state_class(token, list) else {
+            return false;
+        };
+        let word = list[class.rank];
+        // Nobody can operate a trigger that is hidden: such a class is about the width of the
+        // screen. And `close` says what a button does.
+        if place != Place::Panel && matches!(word, "hidden" | "hide" | "invisible" | "close") {
+            return false;
+        }
+        let mut classes = self.tokens(node).into_iter().filter(|c| *c != token);
+        let own = match (&class.module, &class.stem) {
+            (_, None) => true,
+            (None, Some(stem)) => classes.any(|c| {
+                c == stem
+                    || !looks_like_utility(token)
+                        && c.strip_prefix(stem.as_str())
+                            .is_some_and(|rest| rest.starts_with(['-', '_']))
+            }),
+            (Some(module), Some(stem)) => classes
+                .filter_map(css_module)
+                .any(|(m, local)| m == module && local == stem),
+        };
+        if !own {
+            return place == Place::Panel && self.shows_or_hides(token, s.on);
+        }
+        // `icon-open` beside `icon-closed`: two pictures, each with a name of its own.
+        place != Place::Label
+            || !self.candidates(switch).iter().any(|&(n, p)| {
+                p == Place::Label
+                    && n != node
+                    && self.tokens(n).into_iter().any(|t| {
+                        state_class(t, other).is_some_and(|o| {
+                            (&o.module, &o.stem) == (&class.module, &class.stem)
+                                && opposites(word, other[o.rank])
+                        })
+                    })
+            })
+    }
+
+    /// Do the rules of a class put its element into view, or out of sight?
+    fn shows_or_hides(&self, token: &str, shows: bool) -> bool {
+        let rules = self.named.get(token).into_iter().flatten();
+        rules
+            .flat_map(|&r| self.cascade.rules[r].decls.iter())
+            .any(|d| {
+                let value = css::to_css(&css::trim(&d.value));
+                match shows {
+                    true => shown_value(&d.name).is_some() && !hides(&d.name, &value),
+                    false => hides(&d.name, &value) || clips(&d.name, &value),
+                }
+            })
     }
 
     fn tokens(&self, node: usize) -> Vec<&'a str> {
@@ -860,17 +975,25 @@ impl<'a> Finder<'a> {
 
     /// Tokens that say "off" and inline declarations that hide, on the parts of a switch captured
     /// off: both go away when it turns on.
-    fn hidden_edits(&self, switch: usize, out: &mut Vec<Edit>) {
-        if self.switches[switch].on {
+    fn hidden_edits(&self, switch: usize, siblings: &[usize], out: &mut Vec<Edit>) {
+        let s = &self.switches[switch];
+        if s.on {
             return;
         }
-        let showing = self.showing(switch);
-        for node in self.candidates(switch) {
-            let shows = showing.contains(&node);
+        for at in self.candidates(switch) {
+            let (node, place) = at;
+            // What the same part of a member captured on has as well does not say "off".
+            let part = s.holders.iter().position(|h| h.node == node);
+            let kept = |token: &str| {
+                siblings
+                    .iter()
+                    .map(|m| &self.switches[*m])
+                    .filter(|m| m.on)
+                    .filter_map(|m| m.holders.get(part?))
+                    .any(|h| self.tokens(h.node).contains(&token))
+            };
             for token in self.tokens(node) {
-                if state_class(token, OFF).is_some_and(|c| shows || c.stem.is_some())
-                    || (shows && HIDING_UTILITIES.contains(&token))
-                {
+                if self.tells(switch, at, token) && !kept(token) {
                     out.push(Edit {
                         node,
                         slot: Slot::Class(token.into()),
@@ -879,7 +1002,7 @@ impl<'a> Finder<'a> {
                     });
                 }
             }
-            if !shows {
+            if !matches!(place, Place::Panel | Place::Inner) {
                 continue;
             }
             for name in ["inert", "hidden"] {
@@ -913,9 +1036,10 @@ impl<'a> Finder<'a> {
             return;
         }
         let list = word_list(s.kind);
-        for node in self.candidates(switch) {
+        for at in self.candidates(switch) {
+            let (node, place) = at;
             for token in self.tokens(node) {
-                if state_class(token, list).is_some() {
+                if self.tells(switch, at, token) {
                     out.push(Edit {
                         node,
                         slot: Slot::Class(token.into()),
@@ -924,7 +1048,7 @@ impl<'a> Finder<'a> {
                     });
                 }
             }
-            let Some(element) = self.snap.element(node) else {
+            let Some(element) = self.snap.element(node).filter(|_| place != Place::Inner) else {
                 continue;
             };
             for (name, value) in &element.attributes {
@@ -1111,7 +1235,7 @@ impl<'a> Finder<'a> {
         let s = &self.switches[switch];
         // Everything that fits the elements of the control, whatever it does.
         let mut fitting: Vec<(usize, &StateCompound)> = Vec::new();
-        for node in self.candidates(switch) {
+        for (node, _) in self.candidates(switch) {
             let part = s.holders.iter().any(|h| h.node == node);
             let classes = self.tokens(node);
             for asks in asked {
@@ -1199,7 +1323,7 @@ impl<'a> Finder<'a> {
                 counted.entry(*node).or_default().push((asks.rank, asks));
             }
         }
-        for node in self.candidates(switch) {
+        for (node, _) in self.candidates(switch) {
             let Some(list) = counted.get(&node) else {
                 continue;
             };
@@ -1235,7 +1359,7 @@ impl<'a> Finder<'a> {
                 // `<details>` needs no script: its `open` is all there is.
                 let scripted = s.holders.iter().any(|h| h.attr != "open");
                 if scripted {
-                    self.hidden_edits(m, &mut edits);
+                    self.hidden_edits(m, members, &mut edits);
                 }
                 if scripted && !compared {
                     self.shown_edits(m, &mut edits);
@@ -1276,6 +1400,16 @@ pub fn hides(prop: &str, value: &str) -> bool {
         "height" | "max-height" | "block-size" | "max-block-size" => zero(),
         "grid-template-rows" => v == "0fr" || v == "minmax(0, 0fr)",
         "content-visibility" => v == "hidden",
+        _ => false,
+    }
+}
+
+/// Does this declaration cut its element away (`.visually-hidden`)?
+fn clips(prop: &str, value: &str) -> bool {
+    let v = value.trim();
+    match prop {
+        "clip" => v.starts_with("rect(0") || v.starts_with("rect(1px"),
+        "clip-path" => v == "inset(50%)" || v == "inset(100%)" || v == "circle(0)",
         _ => false,
     }
 }
@@ -1396,7 +1530,7 @@ impl SwitchPlan {
             if s.holders.iter().all(|h| h.role != Role::Content) {
                 continue;
             }
-            for node in finder.showing(i) {
+            for (node, _) in finder.showing(i) {
                 if let Some(at) = gates[&node].iter().position(|g| g.switch == i) {
                     shown_by.insert(node, at);
                 }

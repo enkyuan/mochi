@@ -137,6 +137,25 @@ fn has(plan: &StylePlan, node: usize, classes: &[&str]) {
     }
 }
 
+#[track_caller]
+fn lacks(plan: &StylePlan, node: usize, parts: &[&str]) {
+    let text = look(plan, node);
+    for p in parts {
+        assert!(!text.contains(p), "node {node} has `{p}`: {text}");
+    }
+}
+
+/// One page of 1000 x 800 without computed values.
+fn page<'a>(nodes: &'a [El<'a>], rules: &'a [&'a str]) -> Page<'a> {
+    Page {
+        viewport: (1000, 800),
+        nodes,
+        computed: &[],
+        own: &[],
+        rules,
+    }
+}
+
 const FAQ: &[&str] = &[
     ".faq-item { border-bottom: 1px solid gray }",
     ".faq-trigger { display: flex; color: black; cursor: pointer }",
@@ -628,4 +647,50 @@ fn nested_controls_have_names_of_their_own() {
     assert!(chevron.contains("group-data-open/item-2:"), "{chevron}");
     assert!(!chevron.contains("group-data-open/item:"), "{chevron}");
     has(&p, 5, &["group/item-2"]);
+}
+
+/// `visually-hidden`, `overflow-hidden`, `icon-close` and `hidden md:block` end in words that say
+/// "off" elsewhere. Here they say what the element is, so opening the item keeps them.
+#[test]
+fn a_word_in_a_class_name_is_no_state_of_the_control() {
+    let nodes: &[El<'_>] = &[
+        (Some(1), "div", &[("class", "item")]),
+        (
+            Some(2),
+            "button",
+            &[("class", "handle"), ("aria-expanded", "false")],
+        ),
+        (Some(3), "span", &[("class", "visually-hidden")]),
+        (Some(3), "svg", &[("class", "icon icon-open")]),
+        (Some(3), "svg", &[("class", "icon icon-close")]),
+        (
+            Some(2),
+            "div",
+            &[("class", "panel overflow-hidden"), ("hidden", "")],
+        ),
+        (Some(7), "div", &[("class", "hidden md:block")]),
+    ];
+    let rules = &[
+        ".visually-hidden { position: absolute; width: 1px; clip: rect(0px, 0px, 0px, 0px) }",
+        ".icon-close { display: none; color: red }",
+        ".handle[aria-expanded=\"true\"] .icon-open { display: none }",
+        ".handle[aria-expanded=\"true\"] .icon-close { display: block }",
+        ".panel[hidden] { display: none }",
+        ".overflow-hidden { overflow: hidden }",
+        ".hidden { display: none }",
+        "@media (min-width: 768px) { .md\\:block { display: block } }",
+    ];
+    let p = plan(&[page(nodes, rules)], vec![item(0, false, 2, 3, 7)]);
+    proven(&p);
+    has(&p, 4, &["absolute"]);
+    has(&p, 5, &["group-data-open/item:hidden"]);
+    has(&p, 6, &["hidden", "group-data-open/item:block"]);
+    lacks(&p, 6, &["group-data-open/item:[color"]);
+    has(&p, 7, &["hidden", "data-open:[display:revert]"]);
+    has(&p, 7, &["overflow-hidden"]);
+    lacks(&p, 7, &["overflow:revert"]);
+    has(&p, 8, &["hidden", "min-[768px]:block"]);
+    for node in [4, 8] {
+        lacks(&p, node, &["group-data-open"]);
+    }
 }
