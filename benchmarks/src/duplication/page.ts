@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PNG } from "pngjs";
 import { scrollTo } from "../parity/driver";
-import { installProbe, type Control, type ShownText } from "./probe";
+import { installProbe, type Control, type ShownLink, type ShownText } from "./probe";
 
 export interface Viewport {
     width: number;
@@ -32,6 +32,9 @@ export interface SitePage {
     /** The address that led there. A capture stores the page under this one. */
     asked: URL;
 }
+
+/** A link and where it leads: a path of the site, or a full address. */
+export type Link = Omit<ShownLink, "href"> & { to: string };
 
 /** Saves a picture for whoever reads the report. */
 export type Keep = (name: string, picture: PNG) => void;
@@ -145,6 +148,10 @@ export class OpenPage {
     texts(everywhere = false): Promise<ShownText[]> {
         return this.page.evaluate((all: boolean) => duplicationProbe.texts(all), everywhere);
     }
+    async links(): Promise<Link[]> {
+        const links: ShownLink[] = await this.page.evaluate(() => duplicationProbe.links());
+        return links.map(({ href, ...link }) => ({ ...link, to: this.destination(href) }));
+    }
     controls(): Promise<Control[]> {
         return this.page.evaluate(() => duplicationProbe.controls());
     }
@@ -165,6 +172,10 @@ export class OpenPage {
         if (url.origin !== this.site.origin && !this.site.own?.(url)) return url.origin + pathOf(url);
         const page = this.site.pages?.find(({ asked }) => placeOf(asked) === placeOf(url));
         return placeOf(page?.address ?? url);
+    }
+    private destination(href: string): string {
+        const url = URL.parse(href);
+        return url && /^https?:$/.test(url.protocol) ? this.place(url) + url.hash : href;
     }
     address(): string {
         return this.place(new URL(this.page.url()));

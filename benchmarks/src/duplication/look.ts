@@ -1,6 +1,6 @@
 // How much of what one page paints does the other paint too?
 import type { PNG } from "pngjs";
-import { OpenPage, type Keep, type Site, type Viewport } from "./page";
+import { OpenPage, type Keep, type Link, type Site, type Viewport } from "./page";
 import type { ShownText } from "./probe";
 
 /** A pixel differs when one of its channels is further off than this (of 255). */
@@ -93,6 +93,34 @@ export function matchingTexts(original: ShownText[], rebuilt: ShownText[]) {
     return { shown, inPlace };
 }
 
+/** The items of `next` that `before` did not have, counting repeated ones. */
+export function newItems<T>(before: T[], next: T[], id: (item: T) => unknown = (item) => item) {
+    const left = before.map((item) => id(item));
+    return next.filter((item) => {
+        const at = left.indexOf(id(item));
+        if (at >= 0) left.splice(at, 1);
+        return at < 0;
+    });
+}
+
+/** A link of the original that the rebuilt page lacks, and where those of its name lead instead. */
+export interface LostLink {
+    label: string;
+    to: string;
+    instead: string[];
+}
+const nameAndPlace = ({ key, to }: Link) => `${key} ${to}`;
+
+/** The links of the original that the rebuilt page has too, with the same name and destination. */
+export function matchingLinks(original: Link[], rebuilt: Link[]): { links: Share; lost: LostLink[] } {
+    const others = newItems(original, rebuilt, nameAndPlace);
+    const lost = newItems(rebuilt, original, nameAndPlace).map(({ key, label, to }) => {
+        const instead = others.filter((other) => other.key === key).map((other) => other.to);
+        return { label, to, instead: [...new Set(instead)] };
+    });
+    return { links: { same: original.length - lost.length, of: original.length }, lost };
+}
+
 /** What one viewport shows of a page. */
 export interface View {
     /** How far the page is scrolled. */
@@ -112,6 +140,8 @@ export interface PageLook {
     /** From the top of the page to its bottom. */
     views: View[];
     heights: { original: number; rebuilt: number };
+    links: Share;
+    lost: LostLink[];
     /** Errors that the scripts of the rebuilt page raised. */
     errors: string[];
 }
@@ -133,6 +163,8 @@ export async function comparePage(
     const captured = original.captured?.(route, viewport);
     const texts = captured ? await pages[0].texts(true) : [];
     const views: View[] = [];
+    // Some links show only once the page is scrolled to them, others only until then.
+    const links: Link[][] = [[], []];
     const lookAt = async (y: number) => {
         const [a, b, again] = await Promise.all(pages.map((page) => page.scrolledTo(y)));
         const [seenA, seenB] = await Promise.all([pages[0].texts(), pages[1].texts()]);
@@ -147,6 +179,8 @@ export async function comparePage(
             itself: matchingPixels(a, again),
             captured: captured ? matchingTexts(here.length ? here : texts, captured).inPlace : null,
         });
+        for (const [i, known] of links.entries())
+            known.push(...newItems(known, await pages[i].links(), nameAndPlace));
         keep(`at-${y}-original`, a);
         keep(`at-${y}-rebuilt`, b);
     };
@@ -163,6 +197,7 @@ export async function comparePage(
         width: viewport.width,
         views,
         heights: { original: end, rebuilt: other },
+        ...matchingLinks(links[0], links[1]),
         errors: [...new Set(pages[1].errors)],
     };
 }

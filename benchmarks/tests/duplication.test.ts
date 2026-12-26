@@ -3,13 +3,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PNG } from "pngjs";
-import { compareControls, newItems, sameEffect, type Effect } from "../src/duplication/controls";
+import { compareControls, sameEffect, type Effect } from "../src/duplication/controls";
 import { measureLegibility, utilityOf } from "../src/duplication/legibility";
 import {
     comparePage,
     matchingChange,
+    matchingLinks,
     matchingPixels,
     matchingTexts,
+    newItems,
     percent,
     sum,
     type Share,
@@ -59,6 +61,25 @@ describe("look", () => {
         expect(shown).toEqual({ same: 8, of: 13 });
         expect(inPlace).toEqual({ same: 4, of: 13 });
     });
+    test("a repeated text that appears once more is new", () => {
+        expect(newItems(["a", "b"], ["b", "a", "a"])).toEqual(["a"]);
+        expect(newItems(["a", "a"], ["a"])).toEqual([]);
+    });
+    test("a link is there when one of the same name leads to the same place", () => {
+        const link = (label: string, to: string) => ({ key: label.toLowerCase(), label, to });
+        const more = link("More", "/blog");
+        const original = [more, more, link("Pricing", "/pricing"), link("Log in", "https://app.test/login")];
+        expect(matchingLinks(original, original)).toEqual({ links: { same: 4, of: 4 }, lost: [] });
+        const rebuilt = [more, link("Pricing", "/"), link("Pricing", "/"), link("Terms", "https://app.test/login")];
+        expect(matchingLinks(original, rebuilt)).toEqual({
+            links: { same: 1, of: 4 },
+            lost: [
+                { label: "More", to: "/blog", instead: [] },
+                { label: "Pricing", to: "/pricing", instead: ["/"] },
+                { label: "Log in", to: "https://app.test/login", instead: [] },
+            ],
+        });
+    });
     test("percentages are rounded down", () => {
         expect(percent({ same: 899_999, of: 1_000_000 })).toBe(89.9);
         expect(percent(sum([{ same: 1, of: 2 }, { same: 2, of: 2 }]))).toBe(75);
@@ -86,10 +107,6 @@ describe("controls", () => {
         expect(sameEffect(opened, effect({ left: "/a" }))).toBe(false);
         expect(sameEffect(effect({ state: true }), effect({ found: false }))).toBe(false);
         expect(sameEffect(effect({ state: true }), effect())).toBe(false);
-    });
-    test("a repeated text that appears once more is new", () => {
-        expect(newItems(["a", "b"], ["b", "a", "a"])).toEqual(["a"]);
-        expect(newItems(["a", "a"], ["a"])).toEqual([]);
     });
 });
 
@@ -143,6 +160,8 @@ describe("verdict", () => {
                 width: 375,
                 views: [view(99), view(91, 100, 800)],
                 heights: { original: 1600, rebuilt: 1600 },
+                links: share(9, 10),
+                lost: [{ label: "Pricing", to: "/pricing", instead: ["/"] }],
                 errors: [],
             },
         ],
@@ -185,6 +204,18 @@ describe("verdict", () => {
             detail: "/ at 375 px, 800 px down; 1 of 2 places not judged",
         });
         expect(status("pixels", measured({ looks: [{ ...look, views: [cards] }] }))).toBe("missed");
+    });
+    test("the links of all pages count together, and a lost one is listed once", () => {
+        const [look] = measured().looks;
+        const wide = { ...look, width: 1440 };
+        const about = { ...look, route: "/about", links: share(2, 10), lost: [] };
+        expect(status("links", measured({ looks: [look, wide] }))).toBe("met");
+        const all = measured({ looks: [look, wide, about] });
+        expect(checks(all).find((check) => check.id === "links")).toMatchObject({ value: 66.6, detail: "20 of 30" });
+        expect(report("Copy", all)).toContain("| / | 375, 1440 | Pricing | /pricing | / |");
+        const none = { ...look, links: share(0, 0), lost: [] };
+        expect(status("links", measured({ looks: [none] }))).toBe("met");
+        expect(report("Copy", measured({ looks: [none] }))).not.toContain("Links that the copy lacks");
     });
     test("nothing to measure is a miss", () => {
         expect(status("pixels", measured({ looks: [] }))).toBe("missed");
@@ -263,13 +294,19 @@ test("the texts of a captured page are those of the visit at that size", () => {
     expect(pages.map(({ route, asked }) => [route, asked.pathname])).toEqual([["/caps", "/caps/"], ["/en", "/"]]);
 });
 
-test("the command explains itself when it does not know what to compare", () => {
+test("the command explains itself when its options make no sense", () => {
     const cli = join(import.meta.dir, "../src/duplication/cli.ts");
+    const shop = ["--site", "https://shop.test/", "--out", join(scratch, "unused")];
     for (const [args, problem] of [
         [["--out", join(scratch, "unused")], "Name one of --site, --capture and --project."],
         [["--site", "https://shop.test/"], "Name a new folder with --out."],
         [["--site", "https://shop.test/", "--out", scratch], "exists already"],
         [["--sites", "https://shop.test/"], "--sites"],
+        [[...shop, "--controls", "0"], '--controls is a number from 1 on, not "0".'],
+        [[...shop, "--controls", "12O"], "--controls"],
+        [[...shop, "--pages", ""], "--pages"],
+        [[...shop, "--jobs", "-1"], "--jobs"],
+        [[...shop, "--viewports", "375x812,1440"], "--viewports"],
     ] as const) {
         const { exitCode, stderr } = Bun.spawnSync([process.execPath, cli, ...args]);
         expect(exitCode).toBe(2);
@@ -329,6 +366,38 @@ describe("in a browser", async () => {
         const shown = (await page.texts(true)).map(({ text }) => text);
         await page.close();
         expect(shown).toEqual(["$29/month", "Small print", "Far down"]);
+    }, 30_000);
+
+    t("a link is known by its name and by where it leads", async () => {
+        if (!browser) throw new Error(reason);
+        const page = await OpenPage.open(
+            browser,
+            {
+                ...site(
+                    "http://links.test",
+                    `<!doctype html><base href="/shop/"><nav>
+<a href="caps?colour=red#sizes">Red <b>caps</b></a> <a href="https://www.shop.test/about/">About</a>
+<a href="/old">Moved</a> <a href="https://docs.test/a/">Docs</a> <a href="mailto:hi@shop.test">Write</a>
+<a href="/"><img alt="Shop" src="data:," width="20" height="20"></a> <a href="/cart" aria-label="Cart">2</a>
+<a href="javascript:void 0">Nowhere</a> <a>Nothing</a> <a href="/hidden" hidden>Hidden</a></nav>`,
+                ),
+                own: (url) => url.host === "www.shop.test",
+                pages: [{ route: "/new", address: new URL("https://shop.test/new/"), asked: new URL("https://shop.test/old") }],
+            },
+            "/",
+            viewport,
+        );
+        const links = (await page.links()).map(({ label, to }) => [label, to]);
+        await page.close();
+        expect(links).toEqual([
+            ["Red caps", "/shop/caps?colour=red#sizes"],
+            ["About", "/about"],
+            ["Moved", "/new"],
+            ["Docs", "https://docs.test/a/"],
+            ["Write", "mailto:hi@shop.test"],
+            ["Shop", "/"],
+            ["Cart", "/cart"],
+        ]);
     }, 30_000);
 
     t("a page that redirects is opened under the address that answered", async () => {

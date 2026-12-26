@@ -53,6 +53,11 @@ function readOptions() {
             usage("Name one of --site, --capture and --project.");
         if (!out) usage("Name a new folder with --out.");
         if (existsSync(out)) usage(`${out} exists already; name a new folder with --out.`);
+        const { pages, controls, jobs, viewports } = values;
+        for (const [name, value] of Object.entries({ pages, controls, jobs }))
+            if (!/^[1-9]\d*$/.test(value)) usage(`--${name} is a number from 1 on, not "${value}".`);
+        if (!viewports.split(",").every((size) => /^[1-9]\d*x[1-9]\d*$/.test(size)))
+            usage(`--viewports is a list of sizes such as 375x812,1440x900, not "${viewports}".`);
         return { ...values, out: resolve(out) };
     } catch (error) {
         return usage((error as Error).message);

@@ -16,8 +16,16 @@ export interface Control {
     role: string;
 }
 
+/** A link a visitor sees, and its full address. */
+export interface ShownLink {
+    key: string;
+    label: string;
+    href: string;
+}
+
 export interface Probe {
     texts(everywhere: boolean): ShownText[];
+    links(): ShownLink[];
     controls(): Control[];
     find(key: string, nth: number): Element | null;
     state(element: Element): string;
@@ -101,18 +109,27 @@ export function installProbe() {
         });
         return squeeze(parts.join(""));
     }
-    /** What a control is called: by itself, by its label, or by its words. */
+    /** What a control or a link is called: by itself, by its words, its label or its picture. */
     const nameOf = (element: Element, words: (of: Element) => string | null) => {
         const label = (element as HTMLInputElement).labels?.[0];
-        return element.getAttribute("aria-label") || words(element) || (label && words(label)) || "";
+        return (
+            element.getAttribute("aria-label") ||
+            squeeze(words(element) ?? "") ||
+            (label && words(label)) ||
+            element.querySelector("img[alt]:not([alt=''])")?.getAttribute("alt") ||
+            ""
+        );
     };
     const keyOf = (element: Element) =>
         nameOf(element, (of) => of.textContent)
             .replace(/\s+/g, "")
             .toLowerCase()
             .slice(0, 80);
-    const visibleControls = () =>
-        everyElement().filter((element) => element.matches(CONTROLS) && visibleBox(element));
+    const labelOf = (element: Element) =>
+        squeeze(nameOf(element, (of) => (of as HTMLElement).innerText ?? of.textContent)).slice(0, 60) ||
+        "(no name)";
+    const visible = (selector: string) =>
+        everyElement().filter((element) => element.matches(selector) && visibleBox(element));
 
     globalThis.duplicationProbe = {
         texts(everywhere) {
@@ -128,22 +145,23 @@ export function installProbe() {
             }
             return shown;
         },
+        links: () =>
+            visible("a[href]:not([href^='javascript:' i])").map((element) => {
+                const written = element.getAttribute("href")!;
+                const href = URL.parse(written, document.baseURI)?.href ?? written;
+                return { key: keyOf(element), label: labelOf(element), href };
+            }),
         controls() {
             const seen = new Map<string, number>();
-            return visibleControls().map((element) => {
+            return visible(CONTROLS).map((element) => {
                 const key = keyOf(element);
                 const nth = seen.get(key) ?? 0;
                 seen.set(key, nth + 1);
-                const name = nameOf(element, (of) => (of as HTMLElement).innerText ?? of.textContent);
-                return {
-                    key,
-                    nth,
-                    label: squeeze(name).slice(0, 60) || "(no name)",
-                    role: element.getAttribute("role") || element.localName,
-                };
+                const role = element.getAttribute("role") || element.localName;
+                return { key, nth, label: labelOf(element), role };
             });
         },
-        find: (key, nth) => visibleControls().filter((e) => keyOf(e) === key)[nth] ?? null,
+        find: (key, nth) => visible(CONTROLS).filter((element) => keyOf(element) === key)[nth] ?? null,
         state: (element) =>
             STATES.map((name) => element.getAttribute(name))
                 .concat(String((element as HTMLInputElement).checked))

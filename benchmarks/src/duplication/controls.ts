@@ -1,6 +1,6 @@
 // Does a control of the rebuilt site do what it does on the original?
 import type { PNG } from "pngjs";
-import { matchingChange, type Share } from "./look";
+import { matchingChange, newItems, type Share } from "./look";
 import { OpenPage, type Keep, type Site, type Viewport } from "./page";
 import type { Control } from "./probe";
 
@@ -33,16 +33,6 @@ export function sameEffect(original: Effect, rebuilt: Effect) {
     if (a.size === 0) return changesSomething(rebuilt);
     const shared = [...a].filter((text) => b.has(text)).length;
     return shared / Math.max(a.size, b.size) >= ALIKE;
-}
-
-/** The items of `next` that `before` did not have, counting repeated ones. */
-export function newItems(before: string[], next: string[]) {
-    const left = [...before];
-    return next.filter((item) => {
-        const at = left.indexOf(item);
-        if (at >= 0) left.splice(at, 1);
-        return at < 0;
-    });
 }
 
 export interface ControlResult {

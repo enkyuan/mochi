@@ -1,7 +1,7 @@
 # How close is a copy?
 
 One command takes a site, rebuilds it, and says how much of it the copy has: the look, what its
-controls do, and whether a person can work with the source.
+controls do, where its links lead, and whether a person can work with the source.
 
 ```sh
 bun install --cwd benchmarks --frozen-lockfile
@@ -35,7 +35,8 @@ The browser is the one that `playwright-core` installs, or the one that `MOCHI_C
 | --- | --- | --- |
 | Look: pixels | 90% | Of the pixels painted on either side, those within 24 of 255 in every channel |
 | Look: text | 95% | Of the characters the original shows, those within 4 px of their place |
-| Behaviour | 90% | Of the hovers and clicks that change the original, those that show, hide or lead to the same |
+| Behaviour: controls | 90% | Of the hovers and clicks that change the original, those that show, hide or lead to the same |
+| Behaviour: links | 90% | Of the links the original shows, those that the copy shows under the same name and that lead to the same place |
 | Legible: components | 90% | Of the HTML elements, those written in a named component instead of a page |
 | Legible: classes | 90% | Of the classes, those that are Tailwind utilities with a named value |
 | Legible: once | 0 | Headers, footers, navigations and components that are written again in another file |
@@ -53,6 +54,8 @@ in a closed `<details>` or waiting beside the page is not shown.
 
 While two pages are compared, no other host is asked for anything. A control that leads to another
 site or opens a tab is stopped there, and what counts is where it would have led.
+
+Links are read, not followed: at every place of a page, by their name and the address they lead to.
 
 There is no overall score, and nothing to measure is a miss.
 
@@ -84,6 +87,7 @@ change makes it better, record the new value.
 - Effects while scrolling, the keyboard, forms, and a second click on the same control. Only
   controls that are visible at first are tried, not those inside a menu that has to open.
 - A hover that changes a colour but no text.
+- What a link leads to, and links inside a menu that has to open.
 - WebGL scenes after their first three seconds. A software renderer needs the whole processor for
   them, on both sides.
 - What the capture misses, and pages that were not cloned. The original is the capture, not the

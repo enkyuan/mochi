@@ -1,7 +1,7 @@
 // Is the copy good enough? The targets, what was measured against them, and the report.
 import type { ControlResult } from "./controls";
 import type { Legibility } from "./legibility";
-import { percent, sum, type PageLook, type Share, type View } from "./look";
+import { percent, sum, type LostLink, type PageLook, type Share, type View } from "./look";
 
 export interface Measured {
     looks: PageLook[];
@@ -12,7 +12,17 @@ export interface Measured {
     source: Legibility;
 }
 
-export type CheckId = "pixels" | "text" | "controls" | "components" | "repeated" | "lines" | "classes";
+const TARGET = {
+    pixels: 90,
+    text: 95,
+    controls: 90,
+    links: 90,
+    components: 90,
+    classes: 90,
+    repeated: 0,
+    lines: 300,
+};
+export type CheckId = keyof typeof TARGET;
 export interface Check {
     id: CheckId;
     what: string;
@@ -32,8 +42,6 @@ export interface KnownGaps {
 }
 export type Status = "met" | "known" | "missed";
 
-const TARGET = { pixels: 90, text: 95, controls: 90, components: 90, repeated: 0, lines: 300, classes: 90 };
-
 /** Can a copy match here at all? What differs on every visit is no measure. */
 const judged = (view: View) =>
     [view.itself, view.captured].every((share) => !share || (percent(share) ?? 100) >= TARGET.pixels);
@@ -52,6 +60,7 @@ function worst(pages: PageLook[], share: (view: View) => Share) {
 
 export function checks({ looks, controls, tried, source }: Measured): Check[] {
     const same = controls.filter((result) => result.same).length;
+    const links = sum(looks.map((page) => page.links));
     const again = source.repeated.map((group) => `${group.name} in ${group.files.length} files`);
     const least = { limit: "least", unit: "%" } as const;
     const most = { limit: "most", unit: "" } as const;
@@ -78,6 +87,14 @@ export function checks({ looks, controls, tried, source }: Measured): Check[] {
             // Pages without controls have nothing to do; controls that do nothing need a look.
             value: tried ? percent({ same, of: controls.length }) : 100,
             detail: tried ? `${same} of ${controls.length}, from ${tried} controls` : "these pages have no controls",
+        },
+        {
+            ...least,
+            id: "links",
+            what: "Links that lead to the same place",
+            target: TARGET.links,
+            value: links.of ? percent(links) : 100,
+            detail: links.of ? `${links.same} of ${links.of}` : "these pages have no links",
         },
         {
             ...least,
@@ -139,6 +156,21 @@ function changeOf({ found, left, appeared, gone, state }: ControlResult["origina
     return parts.join(", ") || "nothing";
 }
 
+/** The links that the copy lacks, each with the widths at which the original shows it. */
+function lostLinks(looks: PageLook[]) {
+    const rows = new Map<string, { route: string; link: LostLink; widths: Set<number> }>();
+    for (const { route, width, lost } of looks)
+        for (const link of lost) {
+            const id = JSON.stringify([route, link]);
+            rows.set(id, rows.get(id) ?? { route, link, widths: new Set() });
+            rows.get(id)!.widths.add(width);
+        }
+    return [...rows.values()].map(({ route, link: { label, to, instead }, widths }) => [
+        ...[route, [...widths].join(", "), label, to],
+        instead.join(", ") || "no such link",
+    ]);
+}
+
 export function report(title: string, measured: Measured, gaps?: KnownGaps): string {
     const words = { met: "met", known: "missed, no worse than recorded", missed: "**missed**" };
     const all = checks(measured);
@@ -190,6 +222,14 @@ export function report(title: string, measured: Measured, gaps?: KnownGaps): str
         ...measured.looks.flatMap(({ route, width, errors }) =>
             errors.map((error) => `\nThe rebuilt ${route} raises an error at ${width} px: \`${error}\``),
         ),
+    );
+    const lost = lostLinks(measured.looks);
+    if (lost.length)
+        lines.push(
+            ...["", "## Links that the copy lacks", ""],
+            table(["Page", "Widths", "Link", "Original", "Rebuilt"], lost),
+        );
+    lines.push(
         "",
         "## Hovers and clicks that change the original",
         "",
