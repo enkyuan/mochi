@@ -12,7 +12,7 @@ use crate::{
         },
     },
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use headless_chrome::{
     Browser, Tab,
     protocol::cdp::{Browser as Downloads, Emulation, Page, Target},
@@ -25,10 +25,13 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, HashMap, HashSet},
     path::Path,
-    sync::Arc,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
-use url::{Position, Url};
+use url::{Host, Position, Url};
 
 mod line;
 
@@ -44,6 +47,8 @@ const ALIKE: usize = 2;
 const STEP: Duration = Duration::from_secs(5);
 /// Pages whose header and footer are remembered for the pages after them.
 const REMEMBERED: usize = 8;
+/// Pages of a site on this machine that are operated at the same time.
+const AT_ONCE: usize = 3;
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -73,20 +78,27 @@ pub struct Totals {
     pub incomplete: usize,
 }
 
+impl Totals {
+    fn count(&mut self, snapshot: &Operated) {
+        self.snapshots += 1;
+        self.states += snapshot.states.len();
+        self.skipped += snapshot.skipped.len();
+        self.incomplete += usize::from(!snapshot.issues.is_empty());
+    }
+}
+
 /// Where the pages are loaded from.
 pub(crate) enum Place {
-    Live,
+    /// The site itself, no faster than it wants.
+    Live(Pause),
     /// The copy of the site, served on this machine.
-    Replay {
-        server: Url,
-        site: Url,
-    },
+    Replay { server: Url, site: Url },
 }
 
 impl Place {
     fn address(&self, page: &Url) -> Result<Url> {
         Ok(match self {
-            Place::Live => page.clone(),
+            Place::Live(_) => page.clone(),
             Place::Replay { server, .. } => {
                 server.join(&page[Position::BeforePath..Position::AfterQuery])?
             }
@@ -113,8 +125,47 @@ pub(crate) struct Operator<'a> {
     pub options: &'a Options,
     pub place: Place,
     /// Is told every new tab, so that the files it loads are copied too.
-    pub listen: &'a dyn Fn(&Tab) -> Result<()>,
+    pub listen: &'a (dyn Fn(&Tab) -> Result<()> + Sync),
 }
+
+/// Between two pages of a site.
+pub(crate) enum Pause {
+    /// The site is on this machine: several pages at once do no harm.
+    None,
+    /// One after the other, and so much time in between.
+    Of(Duration, Mutex<Instant>),
+}
+
+impl Pause {
+    pub fn of(site: &Url, time: Duration) -> Pause {
+        let is_here = match site.host() {
+            Some(Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(Host::Ipv6(ip)) => ip.is_loopback(),
+            Some(Host::Domain(name)) => name == "localhost",
+            None => false,
+        };
+        match is_here && time.is_zero() {
+            true => Pause::None,
+            false => Pause::Of(time, Mutex::new(Instant::now())),
+        }
+    }
+
+    /// Wait for the next page; says for how long.
+    fn wait(&self) -> Duration {
+        let Pause::Of(time, last) = self else {
+            return Duration::ZERO;
+        };
+        let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
+        let wait = time.saturating_sub(last.elapsed());
+        std::thread::sleep(wait);
+        *last = Instant::now();
+        wait
+    }
+}
+
+/// A control in a header, a footer or a navigation: the size, that landmark, the key of the
+/// control and its place among equals.
+type Stands = (Viewport, String, String, usize);
 
 /// A page whose header and footer stand on others too.
 struct Remembered {
@@ -131,11 +182,36 @@ enum Known {
     Does(usize, usize),
 }
 
+/// What was seen on the pages so far.
 #[derive(Default)]
 struct Shared {
     pages: Vec<Remembered>,
-    /// By size, landmark, key and place among equals.
-    controls: HashMap<(Viewport, String, String, usize), Known>,
+    controls: HashMap<Stands, Known>,
+}
+
+/// A snapshot whose controls were operated.
+struct Done {
+    page: Remembered,
+    /// Its controls that other pages have as well, and whether they do anything.
+    controls: Vec<(Stands, usize, bool)>,
+}
+
+impl Shared {
+    fn remember(&mut self, done: Done) {
+        let size = &done.page.viewport;
+        if self.pages.iter().filter(|p| p.viewport == *size).count() >= REMEMBERED {
+            return;
+        }
+        let here = self.pages.len();
+        for (stands, control, does) in done.controls {
+            let known = match does {
+                true => Known::Does(here, control),
+                false => Known::Nothing,
+            };
+            self.controls.insert(stands, known);
+        }
+        self.pages.push(done.page);
+    }
 }
 
 impl Operator<'_> {
@@ -145,52 +221,92 @@ impl Operator<'_> {
         if self.options.controls == 0 {
             return Ok(totals);
         }
+        // Each page takes over what the headers and footers before it do. Several at a time know
+        // the first one's, so that what is recorded does not depend on which is done first.
+        let at_once = self.at_once();
+        let ahead = if at_once > 1 { 1 } else { pages.len() };
+        let (ahead, together) = pages.split_at(ahead.min(pages.len()));
         let mut shared = Shared::default();
-        for snapshots in pages {
-            let mut sizes = Vec::new();
-            for snapshot in snapshots {
-                let (capture, sha256) = evidence::load_with_digest(self.root, Path::new(snapshot))?;
-                sizes.push((snapshot, capture, sha256));
-            }
-            // What a control does at the largest size, it does at the others.
-            sizes.sort_by_key(|(_, capture, _)| Reverse(capture.viewport.width));
-            let mut wider = HashMap::new();
-            for (snapshot, capture, sha256) in sizes {
-                let same_size = shared
-                    .pages
-                    .iter()
-                    .filter(|p| p.viewport == capture.viewport);
-                let remember = same_size.count() < REMEMBERED;
-                let mut session = Session::new(self, snapshot, &capture, &sha256);
-                if let Err(error) = session.run(&mut wider, &mut shared, remember) {
-                    session.issue("operate_failed", &format!("{error:#}"));
-                }
-                session.close();
-                let out = session.out;
-                println!(
-                    "      {} states of the controls at {}x{}",
-                    out.states.len(),
-                    capture.viewport.width,
-                    capture.viewport.height
-                );
-                out.check(&capture, &sha256)
-                    .with_context(|| format!("states of {snapshot}"))?;
-                operated::write(self.root, Path::new(snapshot), &out)?;
-                totals.snapshots += 1;
-                totals.states += out.states.len();
-                totals.skipped += out.skipped.len();
-                totals.incomplete += usize::from(!out.issues.is_empty());
-                if remember {
-                    shared.pages.push(Remembered {
-                        snapshot: snapshot.clone(),
-                        viewport: capture.viewport.clone(),
-                        nodes: capture.nodes,
-                        out,
-                    });
-                }
+        for page in ahead {
+            for done in self.page(page, &shared)? {
+                totals.count(&done.page.out);
+                shared.remember(done);
             }
         }
-        Ok(totals)
+        let next = AtomicUsize::new(0);
+        let work = || -> Result<Totals> {
+            let mut totals = Totals::default();
+            while let Some(page) = together.get(next.fetch_add(1, Ordering::Relaxed)) {
+                for done in self.page(page, &shared)? {
+                    totals.count(&done.page.out);
+                }
+            }
+            Ok(totals)
+        };
+        std::thread::scope(|scope| {
+            let workers = (0..at_once.min(together.len())).map(|_| scope.spawn(work));
+            let workers: Vec<_> = workers.collect();
+            for worker in workers {
+                let stopped = |_| Err(anyhow!("a page stopped the recorder"));
+                let done = worker.join().unwrap_or_else(stopped)?;
+                totals.snapshots += done.snapshots;
+                totals.states += done.states;
+                totals.skipped += done.skipped;
+                totals.incomplete += done.incomplete;
+            }
+            Ok(totals)
+        })
+    }
+
+    /// How many pages are operated at the same time. A site elsewhere is asked for one after the
+    /// other.
+    fn at_once(&self) -> usize {
+        match &self.place {
+            Place::Live(Pause::Of(..)) => 1,
+            _ => AT_ONCE,
+        }
+    }
+
+    /// Operate the controls of one page at every size.
+    fn page(&self, snapshots: &[String], shared: &Shared) -> Result<Vec<Done>> {
+        let mut sizes = Vec::new();
+        for snapshot in snapshots {
+            let (capture, sha256) = evidence::load_with_digest(self.root, Path::new(snapshot))?;
+            sizes.push((snapshot, capture, sha256));
+        }
+        // What a control does at the largest size, it does at the others.
+        sizes.sort_by_key(|(_, capture, _)| Reverse(capture.viewport.width));
+        let mut wider = HashMap::new();
+        let mut done = Vec::new();
+        for (snapshot, capture, sha256) in sizes {
+            let mut session = Session::new(self, snapshot, &capture, &sha256);
+            if let Err(error) = session.run(&mut wider, shared) {
+                session.issue("operate_failed", &format!("{error:#}"));
+            }
+            session.close();
+            let (out, controls) = (session.out, session.controls);
+            out.check(&capture, &sha256)
+                .with_context(|| format!("states of {snapshot}"))?;
+            operated::write(self.root, Path::new(snapshot), &out)?;
+            done.push(Done {
+                page: Remembered {
+                    snapshot: snapshot.clone(),
+                    viewport: capture.viewport.clone(),
+                    nodes: capture.nodes,
+                    out,
+                },
+                controls,
+            });
+        }
+        if let Some(first) = done.first() {
+            let sizes = done.iter().map(|d| {
+                let (states, size) = (d.page.out.states.len(), &d.page.viewport);
+                format!("{states} at {}x{}", size.width, size.height)
+            });
+            let sizes: Vec<String> = sizes.collect();
+            println!("    {}: states {}", first.page.out.url, sizes.join(", "));
+        }
+        Ok(done)
     }
 }
 
@@ -475,6 +591,8 @@ struct Session<'a> {
     spoilt: bool,
     out: Operated,
     styles: HashMap<String, usize>,
+    /// The controls that were operated and stand on other pages as well; see [`Done`].
+    controls: Vec<(Stands, usize, bool)>,
 }
 
 impl<'a> Session<'a> {
@@ -498,7 +616,7 @@ impl<'a> Session<'a> {
                 viewport: capture.viewport.clone(),
                 snapshot_sha256: sha256.to_owned(),
                 source: match operator.place {
-                    Place::Live => Source::Live,
+                    Place::Live(_) => Source::Live,
                     Place::Replay { .. } => Source::Replay,
                 },
                 nodes: Vec::new(),
@@ -508,6 +626,7 @@ impl<'a> Session<'a> {
                 issues: Vec::new(),
             },
             styles: HashMap::new(),
+            controls: Vec::new(),
         }
     }
 
@@ -553,6 +672,9 @@ impl<'a> Session<'a> {
         );
         self.loads += 1;
         self.spoilt = false;
+        if let Place::Live(pause) = &self.operator.place {
+            self.end += pause.wait();
+        }
         let context = self.operator.browser.new_context()?;
         let tab = context.new_tab()?;
         self.page = Some(Open {
@@ -712,12 +834,7 @@ impl<'a> Session<'a> {
     }
 
     /// Operate the controls of the page that were not operated at a wider size.
-    fn run(
-        &mut self,
-        wider: &mut HashMap<(String, usize), SameAs>,
-        shared: &mut Shared,
-        remember: bool,
-    ) -> Result<()> {
+    fn run(&mut self, wider: &mut HashMap<(String, usize), SameAs>, shared: &Shared) -> Result<()> {
         self.load()?;
         let mut controls: Vec<Control> = self.ask("controls()")?;
         let visible: HashSet<usize> = controls.iter().map(|c| c.id).collect();
@@ -743,7 +860,9 @@ impl<'a> Session<'a> {
             } else if let Some(known) = landmark.as_ref().and_then(|l| shared.controls.get(l))
                 && self.take(control, known, &shared.pages)
             {
-                wider.insert(place, self.same_as(control));
+                if !control.is_link() || matches!(known, Known::Does(..)) {
+                    wider.insert(place, self.same_as(control));
+                }
             } else if !control.states && count(&silent) >= ALIKE {
                 if !control.is_link() {
                     self.skip(control.id, "others of its kind do nothing");
@@ -783,13 +902,9 @@ impl<'a> Session<'a> {
                 if !control.is_link() || self.out.states.len() > states {
                     wider.insert(place, self.same_as(control));
                 }
-                if let Some(landmark) = landmark.filter(|_| remember) {
-                    let known = if self.out.states.len() > states {
-                        Known::Does(shared.pages.len(), control.id)
-                    } else {
-                        Known::Nothing
-                    };
-                    shared.controls.insert(landmark, known);
+                if let Some(landmark) = landmark {
+                    let does = self.out.states.len() > states;
+                    self.controls.push((landmark, control.id, does));
                 }
                 if self.spoilt {
                     self.load()?;

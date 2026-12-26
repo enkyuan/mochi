@@ -51,6 +51,8 @@
     for (const name of Object.getOwnPropertyNames(prototype)) if (/^(draw|clear$)/.test(name)) blank(prototype, name);
   // Nothing asks whether to stay either: the page is never left.
   addEventListener('beforeunload', (event) => event.stopImmediatePropagation(), true);
+  let clicked = 0;
+  addEventListener('mousedown', () => (clicked = performance.now()), true);
 
   // ----- the page as the snapshot has it ------------------------------------------------------
 
@@ -137,6 +139,7 @@
       const attributes = {};
       for (const { name, value } of node.attributes) attributes[name] = value;
       if (node.popover) attributes[':popover-open'] = node.matches(':popover-open') ? '' : null;
+      if (node.localName === 'dialog') attributes[':modal'] = node.matches(':modal') ? '' : null;
       const checked = node.localName === 'input' && /^(radio|checkbox)$/.test(node.type) ? node.checked : null;
       const children = childrenOf(node);
       seen.set(node, { parent, after, attributes, checked, children });
@@ -442,9 +445,15 @@
     last.removed.forEach((root, i) => {
       if (!current(root)?.isConnected) stays.removed.push(i);
     });
-    last.attributes.forEach(([n, name, before], i) => {
+    // Off in a way of its own, neither as before nor as with the control on: `height: 0px` where
+    // nothing stood.
+    const otherwise = new Set();
+    last.attributes.forEach(([n, name, before, after], i) => {
       const is = now.get(current(n));
-      if (!is || !isBack(name, is.attributes[name] ?? null, before)) stays.changed.push(i);
+      const value = is?.attributes[name] ?? null;
+      if (is && isBack(name, value, before)) return;
+      stays.changed.push(i);
+      if (is && !isBack(name, value, after)) otherwise.add(i);
     });
     last.texts.forEach(([n, before], i) => {
       if (current(n)?.data !== before) stays.texts.push(i);
@@ -461,6 +470,7 @@
     const says = own.length > 0 || last.added.length > 0 || last.checked.some(([n]) => n === node);
     const count = Object.values(stays).reduce((sum, list) => sum + list.length, 0);
     const closed = !stays.added.length && !ownStays && (says || count === 0 || count * 2 < amount(last));
+    if (closed && says) stays.changed = stays.changed.filter((i) => !otherwise.has(i));
     return { closed, stays };
   }
 
@@ -690,7 +700,7 @@
     return { ...is, after };
   }
 
-  /** Does the page come back by itself? `took`: when the control did. */
+  /** Does the page come back by itself? `took`: when the control did, since it was clicked. */
   async function wait(level, id, milliseconds) {
     const start = performance.now();
     let is = remains(level, id);
@@ -698,9 +708,9 @@
     while (!(is.closed && all(is.stays)) && performance.now() - start < milliseconds + (took ?? 0)) {
       await new Promise((resolve) => setTimeout(resolve, 100));
       is = remains(level, id);
-      if (is.closed) took ??= Math.round(performance.now() - start);
+      if (is.closed) took ??= performance.now() - start;
     }
-    return { ...is, took: took ?? 0 };
+    return { ...is, took: Math.round(took === null ? 0 : took + start - clicked) };
   }
 
   /** Before a click that leads back: where, or `null`. */

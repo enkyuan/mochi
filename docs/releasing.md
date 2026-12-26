@@ -36,7 +36,7 @@ cargo fmt --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked
 cargo test --locked --test browser --test source_browser --test export_browser \
-  --test recover_browser --test authored_browser -- --ignored
+  --test recover_browser --test authored_browser --test operate_browser -- --ignored
 cargo publish --locked --dry-run
 ```
 

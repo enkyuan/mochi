@@ -68,6 +68,7 @@ example/
     manifests/page-00000.json
     pages/page-00000-375x812.json
     screens/page-00000-375x812.png
+    states/page-00000-375x812.json # what the controls of the page do when they are operated
     report.json           # offline validation and completeness summary
     project.json          # offline model, after model-project
 ```
@@ -120,8 +121,14 @@ descriptors, active `::before`/`::after` styles, resource observations, and view
 It captures the initial state at 375x812, 768x1024, and 1440x900; override with, for example,
 `--source-viewports 375x812,1440x900`. Sizes are CSS pixels with device scale 1; this changes
 viewport dimensions, not the browser's user agent or touch mode. The observed color scheme
-is recorded; themes and controls are not automatically toggled. Fonts get a bounded readiness
+is recorded; themes are not automatically toggled. Fonts get a bounded readiness
 wait. Screenshots are references, not proof that an application was reconstructed.
+
+After the snapshots, the capture opens the menus, tabs, dialogs and other controls of every page and
+records what each one does, up to 40 per page and size. It follows no links, sends no forms and lets
+only `GET`, `HEAD` and `OPTIONS` requests out. `--controls 0` turns it off, and
+`mochi operate <clone>` does the same later on the local copy: see
+[what the controls of a page do](docs/operate.md).
 
 `check-evidence <clone>` runs offline, validates the expected captures against per-page
 viewport manifests and the clone inventory, verifies screenshot hashes and dimensions,
@@ -142,10 +149,10 @@ capture rather than silently clipping content and claiming completeness.
 
 Blocked/unloaded stylesheets, missing images/fonts, open shadow roots, embedded frame/canvas/video
 content, and omitted sensitive control values are reported as issues. Closed shadow roots,
-other interaction states, animation timelines, and arbitrary-site fidelity are outside this
-capture scope. Font declarations and resource observations do not verify font binary metadata,
-licensing, or availability of every remote asset. Query variants remain distinct in source
-capture; the mirror retains its existing file-path collision reporting.
+states that operating single controls does not reach, animation timelines, and arbitrary-site
+fidelity are outside this capture scope. Font declarations and resource observations do not
+verify font binary metadata, licensing, or availability of every remote asset. Query variants
+remain distinct in source capture; the mirror retains its existing file-path collision reporting.
 
 `model-project <clone>` derives `reconstruction/project.json` offline from complete evidence.
 It preserves literal URLs/queries and full observations, pools styles by exact content hash,

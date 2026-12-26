@@ -626,7 +626,7 @@ fn clone_internal(
             browser: &browser,
             root: out,
             options: controls,
-            place: operate::Place::Live,
+            place: operate::Place::Live(operate::Pause::of(&base, delay)),
             listen: &listen,
         };
         let captured: Vec<Vec<String>> = metadata.iter().map(snapshots_of).collect();

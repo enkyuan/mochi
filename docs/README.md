@@ -37,6 +37,7 @@ a follow-up after those pull requests merge: `AGENT_SURFACE.md` to `agent-surfac
 | --- | --- | --- |
 | [export.md](export.md) | `mochi export`: TanStack Start source export, supported boundaries | implemented |
 | [authored-export.md](authored-export.md) | `mochi export --authored-spec`: typed source from a reviewed semantic specification | implemented (bounded) |
+| [operate.md](operate.md) | `mochi operate` and `clone --controls`: what the menus, tabs and dialogs of a captured page do, and how it is stored | implemented |
 | [semantic-conversion.md](semantic-conversion.md) | `mochi semantic`: Base UI pattern recognition, IR and emitters for one captured page | implemented |
 | [lift.md](lift.md) | `mochi lift`: typed TypeScript from closed functions of a recovered controller | implemented |
 | [tokens.md](tokens.md) | `mochi tokens`: central design-token styles for one capture | implemented, not run by default |

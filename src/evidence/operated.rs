@@ -101,8 +101,8 @@ pub struct Added {
     pub before: Option<usize>,
 }
 
-/// An attribute of an element, `None` where it is absent. `:popover-open` stands for what a page
-/// can only tell from the pseudo-class of that name.
+/// An attribute of an element, `None` where it is absent. `:popover-open` and `:modal` stand for
+/// what a page can only tell from the pseudo-classes of these names.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Changed {
@@ -141,7 +141,7 @@ pub enum Ends {
     By(usize),
     /// A click beside it.
     Outside,
-    /// By itself, after so many milliseconds.
+    /// By itself, so many milliseconds after the click.
     Itself(u64),
     /// It did not.
     Never,
@@ -483,6 +483,230 @@ impl Operated {
     }
 }
 
+/// What operating the controls of a page showed, in the numbers of one of its snapshots.
+#[derive(Debug, Default, Clone)]
+pub struct Recorded {
+    /// How many nodes the snapshot has: those of the page at rest.
+    pub at_rest: usize,
+    /// Nodes that exist only in a state, numbered on from the snapshot's.
+    pub nodes: Vec<Node>,
+    /// Their computed styles, numbered on from the snapshot's.
+    pub styles: Vec<BTreeMap<String, String>>,
+    pub states: Vec<State>,
+    /// By state: the width of the page it was seen at.
+    pub widths: Vec<u32>,
+    /// Were the controls of the page operated, at any size? None of them may have done anything.
+    pub operated: bool,
+    /// The children of every node that a state adds to or takes from, before it does.
+    around: BTreeMap<usize, Vec<usize>>,
+}
+
+/// The snapshot recorded states are told in the numbers of.
+pub struct Rest {
+    /// The parent of each node.
+    pub parents: Vec<Option<usize>>,
+    /// How many styles it has.
+    pub styles: usize,
+}
+
+impl Recorded {
+    /// Nothing, for a snapshot with so many nodes.
+    pub fn none(at_rest: usize) -> Recorded {
+        Recorded {
+            at_rest,
+            ..Default::default()
+        }
+    }
+
+    /// The states of a snapshot, and of each control that only another size of the page shows,
+    /// as far as what it touches is in this one too.
+    pub fn load(root: &Path, snapshot: &Path, capture: &Capture) -> Result<Recorded> {
+        let mut out = Recorded::none(capture.nodes.len());
+        let rest = Rest {
+            parents: capture.nodes.iter().map(|n| n.parent).collect(),
+            styles: capture.styles.len(),
+        };
+        let own = Operated::path(snapshot).context("snapshot file name")?;
+        let root = root.canonicalize()?;
+        let directory = util::checked_path(&root, &root.join("reconstruction/states"))?;
+        if !directory.is_dir() {
+            return Ok(out);
+        }
+        if util::checked_path(&root, &root.join(&own))?.is_file()
+            && let Some(operated) = load(&root, snapshot)?
+        {
+            out.operated = true;
+            out.append(
+                &rest,
+                (operated.nodes, operated.styles, operated.states),
+                operated.viewport.width,
+            );
+        }
+        // `page-00003-768x1024.json`: the page, then the size.
+        let page = |name: &Path| Some(name.file_stem()?.to_str()?.rsplit_once('-')?.0.to_owned());
+        let mut others = Vec::new();
+        let mut files = directory.read_dir()?.collect::<std::io::Result<Vec<_>>>()?;
+        files.sort_by_key(|file| file.file_name());
+        for file in files {
+            let path = file.path();
+            let name = path.file_name().map(Path::new).unwrap_or(&path);
+            if path.extension().is_some_and(|e| e == "json")
+                && own.file_name() != Some(name.as_os_str())
+                && page(name).is_some()
+                && page(name) == page(&own)
+            {
+                let snapshot = Path::new("reconstruction/pages").join(name);
+                if let Some(operated) = load(&root, &snapshot)? {
+                    out.operated = true;
+                    let (other, _) = load_with_digest(&root, &snapshot)?;
+                    if other.color_scheme == capture.color_scheme {
+                        others.push((operated, other));
+                    }
+                }
+            }
+        }
+        others.sort_by_key(|(operated, _)| std::cmp::Reverse(operated.viewport.width));
+        for (operated, other) in others {
+            let there = correspond(&other.nodes, &capture.nodes);
+            out.join(&rest, operated, &there);
+        }
+        Ok(out)
+    }
+
+    /// Take over what the controls did at another size of the page. `there`: which node of this
+    /// snapshot every node of that one is.
+    fn join(&mut self, rest: &Rest, operated: Operated, there: &[Option<usize>]) {
+        let mut known: BTreeSet<usize> = self.states.iter().map(|s| s.control).collect();
+        let (mut nodes, mut states) = (Vec::new(), Vec::new());
+        let place = |id: usize| there.get(id).copied().flatten();
+        for state in operated.states.iter().filter(|s| s.within.is_none()) {
+            let Some(control) = place(state.control).filter(|c| known.insert(*c)) else {
+                continue;
+            };
+            debug_assert!(control < self.at_rest);
+            let first = self.at_rest + self.nodes.len() + nodes.len();
+            if let Some((more, did)) = operated.of_control(there.len(), state.control, first, place)
+            {
+                let index = states.len();
+                nodes.extend(more);
+                states.extend(did.into_iter().map(|mut state| {
+                    state.within = state.within.map(|outer| index + outer);
+                    state
+                }));
+            }
+        }
+        if !states.is_empty() {
+            let width = operated.viewport.width;
+            self.append(rest, (nodes, operated.styles, states), width);
+        }
+    }
+
+    /// Add states whose nodes are numbered on from those there are. Their styles and what they
+    /// are `within` count from their own first one.
+    pub fn append(
+        &mut self,
+        rest: &Rest,
+        (nodes, styles, states): (Vec<Node>, Vec<BTreeMap<String, String>>, Vec<State>),
+        width: u32,
+    ) {
+        let first_style = rest.styles + self.styles.len();
+        let first_state = self.states.len();
+        self.nodes.extend(nodes.into_iter().map(|mut node| {
+            if let Content::Element { style, pseudo, .. } = &mut node.content {
+                *style += first_style;
+                pseudo.values_mut().for_each(|style| *style += first_style);
+            }
+            node
+        }));
+        self.styles.extend(styles);
+        self.widths.extend(states.iter().map(|_| width));
+        self.states.extend(states.into_iter().map(|mut state| {
+            state.within = state.within.map(|outer| first_state + outer);
+            state
+        }));
+        let roots: BTreeSet<usize> = self.roots().collect();
+        let parent = |id: usize| match id.checked_sub(self.at_rest) {
+            None => *rest.parents.get(id)?,
+            Some(own) => self.nodes.get(own)?.parent,
+        };
+        let touched: BTreeSet<usize> = (self.states.iter())
+            .flat_map(|s| s.added.iter().map(|a| a.node).chain(s.removed.clone()))
+            .filter_map(parent)
+            .collect();
+        let mut around: BTreeMap<usize, Vec<usize>> =
+            touched.into_iter().map(|id| (id, Vec::new())).collect();
+        for id in (0..self.at_rest + self.nodes.len()).filter(|id| !roots.contains(id)) {
+            if let Some(children) = parent(id).and_then(|p| around.get_mut(&p)) {
+                children.push(id);
+            }
+        }
+        self.around = around;
+    }
+
+    /// The outermost nodes the states add.
+    pub fn roots(&self) -> impl Iterator<Item = usize> + '_ {
+        let added = self.states.iter().flat_map(|s| &s.added);
+        added.map(|a| a.node)
+    }
+
+    /// By node after those at rest: the state that adds it.
+    pub fn state_of(&self) -> Vec<usize> {
+        let of_root: BTreeMap<usize, usize> = (self.states.iter().enumerate())
+            .flat_map(|(index, s)| s.added.iter().map(move |a| (a.node, index)))
+            .collect();
+        let mut out: Vec<usize> = Vec::with_capacity(self.nodes.len());
+        for (own, node) in self.nodes.iter().enumerate() {
+            let state = of_root.get(&(self.at_rest + own)).copied();
+            // A node that is no root comes after its parent.
+            let parent = node.parent.and_then(|p| p.checked_sub(self.at_rest));
+            out.push(state.or(parent.map(|p| out[p])).unwrap_or(0));
+        }
+        out
+    }
+
+    /// A state and those it is within, the outermost first.
+    pub fn chain(&self, state: usize) -> Vec<usize> {
+        let outer = |s: &usize| self.states[*s].within;
+        let mut out: Vec<usize> = std::iter::successors(Some(state), outer).collect();
+        out.reverse();
+        out
+    }
+
+    /// The children of every node that these states add to or take from, texts among them.
+    pub fn children(&self, states: &[usize]) -> BTreeMap<usize, Vec<usize>> {
+        let mut out: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        let parent = |id: usize| {
+            let holds = |(_, children): &(&usize, &Vec<usize>)| children.contains(&id);
+            match id.checked_sub(self.at_rest) {
+                Some(own) => self.nodes[own].parent,
+                None => self.around.iter().find(holds).map(|(parent, _)| *parent),
+            }
+        };
+        for state in states.iter().map(|s| &self.states[*s]) {
+            for id in &state.removed {
+                if let Some(parent) = parent(*id) {
+                    let list = out.entry(parent).or_insert_with(|| self.at(parent));
+                    list.retain(|child| child != id);
+                }
+            }
+            // Several that stand before the same one are in the order of the page.
+            for added in &state.added {
+                if let Some(parent) = parent(added.node) {
+                    let list = out.entry(parent).or_insert_with(|| self.at(parent));
+                    let next = |child: &usize| Some(*child) == added.before;
+                    let at = list.iter().position(next).unwrap_or(list.len());
+                    list.insert(at, added.node);
+                }
+            }
+        }
+        out
+    }
+
+    fn at(&self, parent: usize) -> Vec<usize> {
+        self.around.get(&parent).cloned().unwrap_or_default()
+    }
+}
+
 /// Read and check the states of a snapshot; `None` when its controls were not operated.
 pub fn load(root: &Path, snapshot: &Path) -> Result<Option<Operated>> {
     let root = root.canonicalize()?;
@@ -601,7 +825,7 @@ mod tests {
     fn capture(list: Vec<Value>) -> Capture {
         let capture = json!({"schema_version": 1, "url": "https://example.test/",
             "metadata": {"title": "", "base_url": "https://example.test/", "lang": "", "doctype": "html", "canonical": null, "meta": []},
-            "viewport": {"width": 100, "height": 100}, "color_scheme": "light", "state": "initial", "scope": "",
+            "viewport": {"width": 100, "height": 100}, "color_scheme": "light", "state": "initial", "scope": "light-dom-cssom-before-after",
             "nodes": list, "styles": [{}], "stylesheets": [], "fonts": [], "resources": [], "screenshot": null,
             "complete": true, "issues": []});
         serde_json::from_value(capture).unwrap()
@@ -708,5 +932,106 @@ mod tests {
         // The second state alone belongs to a control that the first one shows.
         let (_, states) = operated.of_control(5, 6, 20, there).unwrap();
         assert!(states.is_empty());
+    }
+
+    /// The page at two sizes. Its button shows a menu at both, and the narrow one has a second
+    /// button.
+    #[test]
+    fn a_page_has_the_states_of_what_only_another_size_of_it_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        for folder in ["pages", "states"] {
+            std::fs::create_dir_all(dir.path().join("reconstruction").join(folder)).unwrap();
+        }
+        let store = |width: u32, change: &dyn Fn(&mut Vec<Value>, &mut Operated)| {
+            let mut list = page();
+            list.push(element(Some(1), "button", json!({"class": "drawer"})));
+            let mut states = operated(&capture(list.clone()));
+            // The numbers go on after one more node.
+            let shift = |id: usize| if id < 5 { id } else { id + 1 };
+            for node in &mut states.nodes {
+                node.parent = node.parent.map(shift);
+            }
+            for state in &mut states.states {
+                state.nodes_mut().for_each(|id| *id = shift(*id));
+            }
+            change(&mut list, &mut states);
+            let mut capture = capture(list);
+            (capture.viewport.width, capture.viewport.height) = (width, 800);
+            states.viewport = capture.viewport.clone();
+            let snapshot = format!("reconstruction/pages/page-00000-{width}x800.json");
+            let bytes = serde_json::to_vec(&capture).unwrap();
+            states.snapshot_sha256 = fingerprint(&bytes);
+            std::fs::write(dir.path().join(&snapshot), bytes).unwrap();
+            let path = Operated::path(Path::new(&snapshot)).unwrap();
+            std::fs::write(dir.path().join(path), serde_json::to_vec(&states).unwrap()).unwrap();
+            (snapshot, capture)
+        };
+        let (wide, capture) = store(900, &|_, _| {});
+        store(400, &|_, states| {
+            let mut drawer = states.states[0].clone();
+            drawer.control = 5;
+            drawer.added.clear();
+            drawer.added.push(Added {
+                node: 10,
+                before: None,
+            });
+            drawer.changed[0].node = 5;
+            states.states.push(drawer);
+            let mut only_here = states.nodes[0].clone();
+            only_here.parent = Some(4);
+            states.nodes.push(only_here);
+        });
+        let recorded = Recorded::load(dir.path(), Path::new(&wide), &capture).unwrap();
+        assert!(recorded.operated);
+        assert_eq!((recorded.at_rest, recorded.nodes.len()), (6, 5));
+        assert_eq!(recorded.widths, [900, 900, 400]);
+        let controls: Vec<_> = recorded.states.iter().map(|s| s.control).collect();
+        assert_eq!(controls, [2, 7, 5]);
+        assert_eq!(recorded.states[2].added[0].node, 10);
+        assert_eq!(recorded.nodes[4].parent, Some(4));
+        assert_eq!(recorded.state_of(), [0, 0, 1, 1, 2]);
+        assert_eq!(recorded.chain(1), [0, 1]);
+        // Each keeps the styles of the size it was seen at.
+        let styles = recorded.nodes.iter().filter_map(|n| match &n.content {
+            Content::Element { style, .. } => Some(*style),
+            Content::Text { .. } => None,
+        });
+        assert_eq!(styles.collect::<Vec<_>>(), [1, 1, 1, 2]);
+        assert_eq!(recorded.styles.len(), 2);
+    }
+
+    #[test]
+    fn what_stands_in_a_node_while_a_control_is_operated() {
+        let rest = Rest {
+            parents: vec![None, Some(0), Some(1), Some(1), Some(1)],
+            styles: 1,
+        };
+        let item = |parent: usize| element(Some(parent), "li", json!({}));
+        let state = |added: Value, removed: Value, within: Value| -> State {
+            serde_json::from_value(json!({"control": 0, "action": "click", "bounds": bounds(),
+                "ends": "again", "added": added, "removed": removed, "within": within}))
+            .unwrap()
+        };
+        let mut recorded = Recorded::none(5);
+        recorded.append(
+            &rest,
+            (
+                nodes(vec![item(1), item(1), item(1), item(5)]),
+                vec![BTreeMap::new()],
+                vec![
+                    state(
+                        json!([{"node": 5, "before": 3}, {"node": 6, "before": 3}, {"node": 7, "before": null}]),
+                        json!([4]),
+                        json!(null),
+                    ),
+                    state(json!([{"node": 8, "before": null}]), json!([]), json!(0)),
+                ],
+            ),
+            800,
+        );
+        let children = recorded.children(&[0]);
+        assert_eq!(children[&1], [2, 5, 6, 3, 7]);
+        assert_eq!(recorded.children(&recorded.chain(1))[&5], [8]);
+        assert!(recorded.children(&[]).is_empty());
     }
 }
