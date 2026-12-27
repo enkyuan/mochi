@@ -7,6 +7,7 @@
 mod assets;
 pub(crate) mod head;
 mod inventory;
+mod outline;
 mod refs;
 mod routes;
 pub mod structure;
@@ -26,6 +27,7 @@ use url::Url;
 
 pub use assets::{AssetEntry, AssetSkip};
 pub use inventory::RouteInventory;
+pub use outline::MARK;
 pub use routes::{RoutePlan, RouteSkip};
 
 /// Where the project's styles come from.
@@ -133,6 +135,8 @@ pub struct ProjectReport {
     pub assets: AssetsReport,
     pub styles: StylesReport,
     pub ui_primitives: Vec<String>,
+    /// How the sources are laid out: what pages share, what repeats, what is a section.
+    pub layout: outline::Report,
     pub files: usize,
     /// Commands that check the project, in order.
     pub verify: Vec<&'static str>,
@@ -228,6 +232,9 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         })
         .collect::<Result<Vec<(Capture, PageAnalysis)>>>()?;
 
+    // For comparing the pages with and without.
+    let outlined = std::env::var_os("MOCHI_NO_OUTLINE").is_none();
+    let mut docs: Vec<Doc> = Vec::new();
     let operated: Vec<bool> = (pages.iter())
         .map(|(_, a)| a.doc.recorded.operated)
         .collect();
@@ -302,6 +309,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
                 namespace: &plan.ns,
                 page: true,
                 urls: Some(&rewrite),
+                marks: outlined.then_some(route_ix),
             },
         );
         // Head: the mirrored response carries icons and JSON-LD that the snapshot does not.
@@ -468,6 +476,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
             body: document.body,
             page,
         });
+        docs.push(analysis.doc);
     }
 
     // Styles: tokens with the translated classes or the rewritten captured stylesheets.
@@ -622,6 +631,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         gaps.push("styles: --no-tokens given; the project has no stylesheet".into());
     }
 
+    let mut layout = outline::Report::default();
     // The framework's files and facts. `supported` refused every other framework before any work.
     let (static_dir, verify, start, rendered_html, readme) = match opts.framework {
         Framework::TanstackStart => {
@@ -645,6 +655,23 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
                     &format!("src/pages/{}.tsx", plan.ns),
                     routes::page_file(plan, &s.page.jsx, &s.page.hooks, &s.page.imports),
                 );
+            }
+            if outlined {
+                let pages = plans.iter().zip(&docs).map(|(plan, doc)| outline::Page {
+                    ns: &plan.ns,
+                    path: &plan.path,
+                    component: &plan.component,
+                    doc,
+                });
+                match outline::outline(&mut files, &pages.collect::<Vec<_>>()) {
+                    Ok(report) => layout = report,
+                    Err(e) => {
+                        outline::without_marks(&mut files);
+                        gaps.push(format!(
+                            "layout: the pages are written out one by one, with what they share in each: {e:#}"
+                        ));
+                    }
+                }
             }
             if !custom.is_empty() {
                 let decls: String = custom
@@ -748,9 +775,29 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         "motion: entrance, scroll and state animations are not translated (milestone: src/semantic/motion)".into(),
         "graphics: canvas, WebGL and video elements are markup only, with no drawing code or shaders (milestone: src/semantic/graphics, `mochi lift`)".into(),
         "responsive: each route renders the DOM of one evidence viewport; DOM that differs between viewports is not merged".into(),
-        "layout: header, footer and other markup shared by routes is duplicated per route; no layout route is extracted".into(),
+        layout.said(),
         "text: copy is inline in the page and component sources; no content or translation layer".into(),
     ]);
+    if !layout.moved.is_empty() || layout.compared > 0 {
+        for r in &mut route_reports {
+            for file in &mut r.components {
+                if let Some(to) = layout.moved.get(file) {
+                    *file = to.clone();
+                }
+            }
+            let path = outline::path(&r.plan.path);
+            let own = layout.of_page.get(path).into_iter().flatten();
+            let more: Vec<String> = own.filter(|f| !r.components.contains(f)).cloned().collect();
+            r.repeated_components.extend(more);
+        }
+        for (r, inv) in route_reports.iter().zip(&mut inventories) {
+            if let Some(plain) = layout.plain.get(outline::path(&r.plan.path)) {
+                inv.plain_elements = (*plain).min(inv.body_elements);
+                inv.component_elements = inv.body_elements - inv.plain_elements;
+            }
+            inv.repeated_groups_extracted = r.repeated_components.len();
+        }
+    }
     let report = ProjectReport {
         schema_version: 2,
         framework: opts.framework,
@@ -770,6 +817,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         },
         styles,
         ui_primitives: ui.into_iter().collect(),
+        layout,
         files: files.len(),
         verify,
         start,
@@ -937,7 +985,7 @@ fn markdown(r: &ProjectReport) -> String {
     for (route, inv) in r.routes.iter().zip(&r.inventory) {
         let _ = writeln!(
             o,
-            "### `{}` ({})\n\n- evidence: `{}`\n- body elements {}: {} inside components, {} plain markup\n- controls {}: by primitive {:?}, {} native links, {} unrecognized\n- patterns recognized {:?}; not placed: {:?}\n- repeated structures {} ({} extracted), near-duplicate pairs {}\n- landmarks (total/in components): {}\n- graphics/embeds {:?}; forms {:?}; scripts omitted {}; custom elements {:?}\n- components: {} compositions, {} repeated-structure files\n",
+            "### `{}` ({})\n\n- evidence: `{}`\n- body elements {}: {} inside components, {} plain markup\n- controls {}: by primitive {:?}, {} native links, {} unrecognized\n- patterns recognized {:?}; not placed: {:?}\n- repeated structures {}, near-duplicate pairs {}; components made for blocks and sections {}\n- landmarks (total/in components): {}\n- graphics/embeds {:?}; forms {:?}; scripts omitted {}; custom elements {:?}\n- components: {} compositions, {} files for blocks and sections\n",
             route.plan.path,
             route.plan.component,
             route.plan.evidence,
@@ -951,8 +999,8 @@ fn markdown(r: &ProjectReport) -> String {
             inv.patterns_recognized,
             inv.patterns_not_placed,
             inv.repeated_groups,
-            inv.repeated_groups_extracted,
             inv.near_duplicate_pairs,
+            inv.repeated_groups_extracted,
             inv.landmarks
                 .iter()
                 .map(|(k, c)| format!("{k} {}/{}", c.total, c.mapped))

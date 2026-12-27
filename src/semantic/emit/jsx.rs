@@ -124,6 +124,8 @@ pub struct Jsx<'a> {
     pub style: &'a dyn StyleBridge,
     /// Rewrites asset URLs in `src`, `srcset` and `poster`.
     pub urls: Option<UrlMap<'a>>,
+    /// Say in an attribute which node of this page an element is.
+    pub marks: Option<usize>,
     /// Replace the whole node with this JSX.
     pub overrides: HashMap<NodeId, String>,
     /// Component name behind an override that is a component call.
@@ -559,7 +561,7 @@ fn entity_at(rest: &str) -> bool {
     end > 0 && body[end..].starts_with(';')
 }
 
-fn jsx_text(s: &str) -> String {
+pub fn jsx_text(s: &str) -> String {
     let mut out = String::new();
     for (i, c) in s.char_indices() {
         match c {
@@ -1398,6 +1400,7 @@ impl<'a> Jsx<'a> {
             doc,
             style,
             urls: None,
+            marks: None,
             overrides: HashMap::new(),
             override_component: HashMap::new(),
             extra_attrs: HashMap::new(),
@@ -2100,6 +2103,12 @@ impl<'a> Jsx<'a> {
             if !value.is_empty() {
                 attrs.push(format!("defaultValue={}", attr_value(&value)));
             }
+        }
+        if let Some(page) = self.marks {
+            attrs.push(prop(
+                crate::semantic::project::MARK,
+                &format!("{page}:{id}"),
+            ));
         }
         let open = if attrs.is_empty() {
             format!("<{tag}")

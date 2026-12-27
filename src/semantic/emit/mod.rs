@@ -23,11 +23,11 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use jsx::{
-    OriginalClasses, P_CLOSERS, StyleBridge, element_props, inline_style_props, is_script_hook,
-    paragraph_holds_block, ts_string as ts_string_lit,
+    OriginalClasses, P_CLOSERS, StyleBridge, attr_value, element_props, inline_style_props,
+    is_script_hook, jsx_text, paragraph_holds_block, ts_string as ts_string_lit,
 };
 pub use ts::kebab;
-pub use ui::wrapper_name;
+pub use ui::{is_wrapper_name as is_wrapper, wrapper_name};
 
 /// The attribute of a button that does something itself while that lasts.
 pub(crate) use choice::flag_attribute;
@@ -174,6 +174,10 @@ pub struct EmitOptions<'a> {
     /// Maps an asset URL as written in the capture (`src`, `srcset`, `poster`) to the path the
     /// assembled project serves it from; `None` keeps the value.
     pub urls: Option<jsx::UrlMap<'a>>,
+    /// The number of the page, when the project's sources are laid out afterwards
+    /// (`project::outline`): every element says which captured one it is, and blocks that the
+    /// page repeats are written out.
+    pub marks: Option<usize>,
 }
 
 impl Default for EmitOptions<'_> {
@@ -183,6 +187,7 @@ impl Default for EmitOptions<'_> {
             namespace: "",
             page: false,
             urls: None,
+            marks: None,
         }
     }
 }

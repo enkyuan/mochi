@@ -5,8 +5,6 @@ import { Toggle } from '@/components/ui/toggle'
 
 export function SoundToggle(props: ComponentProps<typeof Toggle>) {
   return (
-    <Toggle aria-label="Mute" defaultPressed={false} {...props}>
-      m
-    </Toggle>
+    <Toggle aria-label="Mute" defaultPressed={false} {...props}>m</Toggle>
   )
 }

@@ -2,7 +2,7 @@
 // Evidence and gaps: see the semantic report. Original class names are kept until the styles workstream replaces them.
 import type { ComponentProps } from 'react'
 import { TabsList, TabsPanel, TabsRoot, TabsTab } from '@/components/ui/tabs'
-import { latestModelsTabsItems, type LatestModelsTabsValue } from '@/data/home/latest-models-tabs'
+import { latestModelsTabsItems } from '@/data/home/latest-models-tabs'
 
 type Props = Omit<ComponentProps<typeof TabsRoot>, 'children'>
 
@@ -17,7 +17,7 @@ export function LatestModelsTabs({ defaultValue = 'alpha', ...props }: Props) {
               nativeButton={false}
               render={<a href={tab.href} />}
             >
-            {tab.label}
+              {tab.label}
             </TabsTab>
         ))}
       </TabsList>

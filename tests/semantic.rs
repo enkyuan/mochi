@@ -2531,6 +2531,7 @@ fn golden_emit(a: &PageAnalysis, style: &dyn emit::StyleBridge) -> (emit::Emitte
             namespace: "fx",
             page: true,
             urls: None,
+            marks: None,
         },
     );
     let mut files: Files = e

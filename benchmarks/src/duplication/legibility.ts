@@ -65,14 +65,22 @@ function* nodesIn(node: ts.Node): Generator<ts.Node> {
     for (const child of node.getChildren()) yield* nodesIn(child);
 }
 
-/** The words of every class attribute that is written out: `className`, `overlayClassName`. */
+const isWritten = (node: ts.Node): node is ts.LiteralLikeNode =>
+    ts.isStringLiteral(node) ||
+    ts.isNoSubstitutionTemplateLiteral(node) ||
+    ts.isTemplateHead(node) ||
+    ts.isTemplateMiddleOrTemplateTail(node);
+
+/**
+ * The words of every class attribute that is written out: `className`, `overlayClassName`, and in
+ * the code of one, as in `` className={`p-4 ${className}`} ``.
+ */
 function classesIn(source: ts.SourceFile) {
     return [...nodesIn(source)].flatMap((node) =>
-        ts.isJsxAttribute(node) &&
-        /className$/i.test(node.name.getText()) &&
-        node.initializer &&
-        ts.isStringLiteral(node.initializer)
-            ? node.initializer.text.split(/\s+/).filter(Boolean)
+        ts.isJsxAttribute(node) && /className\d*$/i.test(node.name.getText()) && node.initializer
+            ? [...nodesIn(node.initializer)]
+                  .filter(isWritten)
+                  .flatMap((part) => part.text.split(/\s+/).filter(Boolean))
             : [],
     );
 }

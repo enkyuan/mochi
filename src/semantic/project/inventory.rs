@@ -51,6 +51,7 @@ pub struct RouteInventory {
     pub patterns_without_composition: usize,
     pub patterns_not_placed: Vec<(usize, String)>,
     pub repeated_groups: usize,
+    /// Component files made for blocks that repeat and for parts of the page.
     pub repeated_groups_extracted: usize,
     pub near_duplicate_pairs: usize,
     /// Each body `canvas` and `video`, with the loaded chunk that draws it where one is found.

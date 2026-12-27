@@ -146,6 +146,7 @@ impl<'a> Cx<'a> {
         }
         j.stats = self.stats.clone();
         j.urls = self.opts.urls;
+        j.marks = self.opts.marks;
         // Class tokens the bundle adds or removes with state belong to the primitive's data attributes.
         j.state_classes = self.state_classes.clone();
         j
@@ -2561,7 +2562,9 @@ fn emit_without(
         let native = m.parts.iter().filter_map(|p| spokesman(doc, p.node));
         cx.moved.extend(native);
     }
-    group_components(&mut cx, &mut out);
+    if opts.marks.is_none() {
+        group_components(&mut cx, &mut out);
+    }
     // A pattern that needs no props can be rendered by name wherever another component's
     // content contains it (a tab set inside an accordion panel).
     let written: BTreeSet<usize> = cx.plans.keys().copied().collect();

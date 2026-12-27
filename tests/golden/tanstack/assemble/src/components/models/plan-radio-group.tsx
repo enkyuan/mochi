@@ -5,12 +5,8 @@ import { RadioGroup, RadioRoot } from '@/components/ui/radio-group'
 export function PlanRadioGroup() {
   return (
     <RadioGroup defaultValue="free" aria-label="Plan">
-      <RadioRoot value="free" render={<div />}>
-        Free
-      </RadioRoot>
-      <RadioRoot value="pro" render={<div />}>
-        Pro
-      </RadioRoot>
+      <RadioRoot value="free" render={<div />}>Free</RadioRoot>
+      <RadioRoot value="pro" render={<div />}>Pro</RadioRoot>
     </RadioGroup>
   )
 }

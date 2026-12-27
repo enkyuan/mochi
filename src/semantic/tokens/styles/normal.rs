@@ -583,11 +583,17 @@ impl Normal {
         self.moving(a) == self.moving(b)
     }
 
+    /// `translate`, `scale` and `rotate` go with `transform`: a transition of that alone is from
+    /// before a browser knew the others.
     fn moving<'a>(&self, names: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
-        names
+        let mut moving: BTreeSet<String> = names
             .map(|n| unprefixed(n.trim()).to_owned())
             .filter(|n| moves(n, &self.declared))
-            .collect()
+            .collect();
+        if moving.contains("transform") {
+            moving.retain(|n| !matches!(n.as_str(), "translate" | "scale" | "rotate"));
+        }
+        moving
     }
 
     /// The layer of an element (or, with `::before`, of a pseudo-element) in normal form.

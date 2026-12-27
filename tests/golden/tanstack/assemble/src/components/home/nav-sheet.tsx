@@ -26,22 +26,14 @@ export function NavSheet({ pathname }: Props) {
     <DialogRoot
       open={open}
       onOpenChange={(next) => {
-      setOpen(next)
-    }}
+        setOpen(next)
+      }}
       modal={true}
     >
-      <DialogTrigger
-        className="nav-trigger"
-        aria-label={open ? 'Close menu' : 'Open menu'}
-      />
+      <DialogTrigger className="nav-trigger" aria-label={open ? 'Close menu' : 'Open menu'} />
       <DialogPortal keepMounted>
-        <DialogPopup
-          className="nav-sheet"
-          aria-label="Navigation"
-          hidden={false}
-          inert={!open}
-        >
-            <p>Links</p>
+        <DialogPopup className="nav-sheet" aria-label="Navigation" hidden={false} inert={!open}>
+          <p>Links</p>
         </DialogPopup>
       </DialogPortal>
     </DialogRoot>
