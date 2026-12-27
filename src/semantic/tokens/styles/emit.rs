@@ -2,6 +2,7 @@
 //! unambiguously (overlapping shorthands, pseudo-elements, unsafe values).
 
 use super::super::css;
+use super::base::Floor;
 use super::classes::{self, Theme};
 use super::layers::{Layer, Placed, REVERT, State, Widths, implied, overlaps};
 use super::switches::Gate;
@@ -183,16 +184,6 @@ fn delta(
     out
 }
 
-fn ordered(layer: &Layer, previous: Option<&Layer>) -> Vec<(String, String)> {
-    let none = BTreeMap::new();
-    delta(
-        &layer.order,
-        &layer.decls,
-        previous.map_or(&none, |p| &p.decls),
-        previous.map_or(&[][..], |p| &p.order),
-    )
-}
-
 fn wrap(condition: &str, inner: &str) -> String {
     let indented: String = inner.lines().map(|l| format!("  {l}\n")).collect();
     format!("@media {condition} {{\n{indented}}}\n")
@@ -259,12 +250,14 @@ impl Block {
 
 /// The declarations that the blocks give an element at one width, in one state, while `gate`
 /// holds, and their order: the winners by specificity, then by source order. One that something
-/// written later took a part of is empty here: it has to be written again.
+/// written later took a part of is empty here: it has to be written again. The base layer comes
+/// before all of them.
 fn in_force(
     written: &[Block],
     width: u32,
     states: &[State],
     gate: Option<&Gate>,
+    floor: Option<&Layer>,
 ) -> (BTreeMap<String, String>, Vec<String>) {
     let applies = |b: &&Block| {
         b.widths.hold(width)
@@ -273,8 +266,8 @@ fn in_force(
     };
     let mut applied: Vec<&Block> = written.iter().filter(applies).collect();
     applied.sort_by_key(|b| b.strength());
-    let mut now: BTreeMap<String, String> = BTreeMap::new();
-    let mut order: Vec<String> = Vec::new();
+    let mut now = floor.map(|f| f.decls.clone()).unwrap_or_default();
+    let mut order = floor.map(|f| f.order.clone()).unwrap_or_default();
     for (p, v) in applied.iter().flat_map(|b| &b.decls) {
         order.retain(|q| q != p);
         if v != REVERT {
@@ -294,6 +287,7 @@ fn in_force(
 /// written, for the widths at which it does ([`super::layers::place`] says why).
 fn state_blocks(
     bounds: &[u32],
+    floor: &Floor,
     written: &mut Vec<Block>,
     state: Option<State>,
     gate: Option<&Gate>,
@@ -302,10 +296,11 @@ fn state_blocks(
     let holding = implied(state);
     type Declared = (String, String);
     // By interval, what is to be written on top of the blocks so far.
-    let needed: Vec<Vec<Declared>> = (bounds.iter().zip(layers))
-        .map(|(&width, layer)| {
-            let (now, order) = in_force(written, width, &holding, gate);
-            delta(&layer.order, &layer.decls, &now, &order)
+    let needed: Vec<Vec<Declared>> = (bounds.iter().zip(layers).enumerate())
+        .map(|(i, (&width, layer))| {
+            let floor = floor.at(i, state);
+            let (now, order) = in_force(written, width, &holding, gate, floor);
+            free(delta(&layer.order, &layer.decls, &now, &order), floor)
         })
         .collect();
     // Declarations that write to the same longhand stay together, in their order.
@@ -380,16 +375,24 @@ fn state_blocks(
     }
 }
 
+/// Without the declarations that an `!important` one of the base layer decides.
+fn free(decls: Vec<(String, String)>, floor: Option<&Layer>) -> Vec<(String, String)> {
+    let mut decls = decls;
+    decls.retain(|(p, _)| floor.is_none_or(|f| !f.forced.contains(p)));
+    decls
+}
+
 /// Plain CSS for an element whose declarations cannot be ordered as utilities.
 pub fn recipe_css(
     name: &str,
     bounds: &[u32],
+    floor: &Floor,
     rest: &[Layer],
     states: &BTreeMap<State, Vec<Layer>>,
     gates: &[GateLayers],
 ) -> String {
     written(
-        &blocks(bounds, rest, states, gates),
+        &blocks(bounds, floor, rest, states, gates),
         &format!(".{name}"),
         "",
     )
@@ -401,10 +404,11 @@ pub fn pseudo_css(
     name: &str,
     pseudo: &str,
     bounds: &[u32],
+    floor: &Floor,
     layers: &[Layer],
     gates: &[GateLayers],
 ) -> String {
-    let blocks = blocks(bounds, layers, &BTreeMap::new(), gates);
+    let blocks = blocks(bounds, floor, layers, &BTreeMap::new(), gates);
     written(&blocks, &format!(".{name}"), &format!("::{pseudo}"))
 }
 
@@ -418,13 +422,16 @@ fn in_order(states: &BTreeMap<State, Vec<Layer>>) -> impl Iterator<Item = (State
 /// state as those that differ from the look at rest, then the same for the look behind each gate.
 fn blocks(
     bounds: &[u32],
+    floor: &Floor,
     rest: &[Layer],
     states: &BTreeMap<State, Vec<Layer>>,
     gates: &[GateLayers],
 ) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
     for (i, layer) in rest.iter().enumerate() {
-        let decls = ordered(layer, if i == 0 { None } else { Some(&rest[i - 1]) });
+        let floor = floor.at(i, None);
+        let (now, order) = in_force(&blocks, bounds[i], &[], None, floor);
+        let decls = free(delta(&layer.order, &layer.decls, &now, &order), floor);
         if !decls.is_empty() {
             blocks.push(Block {
                 widths: Widths {
@@ -444,7 +451,7 @@ fn blocks(
         looks.map(|(state, layers)| (Some(&g.gate), state, layers))
     });
     for (gate, state, layers) in ungated.chain(gated) {
-        state_blocks(bounds, &mut blocks, state, gate, layers);
+        state_blocks(bounds, floor, &mut blocks, state, gate, layers);
     }
     blocks
 }
@@ -518,7 +525,7 @@ mod tests {
                 ]),
             ],
         );
-        let placed = place(&[0, 600], &rest, &states).placed;
+        let placed = place(&[0, 600], &Floor::default(), &rest, &states).placed;
         let classes = render_classes(&placed, &theme()).unwrap();
         assert!(classes.contains(&"p-4".to_string()), "{classes:?}");
         assert!(classes.contains(&"hidden".to_string()));
@@ -551,7 +558,14 @@ mod tests {
             layer(&[("background", "red"), ("background-color", "blue")]),
             layer(&[("background", "green")]),
         ];
-        let css = recipe_css("hero", &[0, 600], &rest, &BTreeMap::new(), &[]);
+        let css = recipe_css(
+            "hero",
+            &[0, 600],
+            &Floor::default(),
+            &rest,
+            &BTreeMap::new(),
+            &[],
+        );
         assert!(
             css.starts_with(".hero {\n  background: red;\n  background-color: blue;\n}"),
             "{css}"
@@ -606,7 +620,14 @@ mod tests {
                 ],
             )]),
         };
-        let css = recipe_css("hero", &[0, 600], &rest, &states, &[open]);
+        let css = recipe_css(
+            "hero",
+            &[0, 600],
+            &Floor::default(),
+            &rest,
+            &states,
+            &[open],
+        );
         let expected = r"
 .hero {
   background: red;
@@ -652,6 +673,7 @@ mod tests {
                 "icon",
                 "after",
                 &[0],
+                &Floor::default(),
                 &[layer(&[("content", "'+'")])],
                 &[own]
             ),
@@ -672,6 +694,7 @@ mod tests {
         let css = recipe_css(
             "tab",
             &[0],
+            &Floor::default(),
             &one(&[("border-left", "6px solid"), ("border-left-width", "1px")]),
             &BTreeMap::new(),
             &[open(
@@ -697,6 +720,7 @@ mod tests {
         let css = recipe_css(
             "tab",
             &bounds,
+            &Floor::default(),
             &[plain(), plain(), plain()],
             &BTreeMap::new(),
             &[open(

@@ -123,7 +123,7 @@ pub struct Breakpoint {
     pub basis: Basis,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct TokenSet {
     pub tokens: Vec<Token>,
     by_key: HashMap<(Category, String), usize>,

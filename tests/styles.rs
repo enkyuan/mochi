@@ -170,7 +170,11 @@ fn theme_host_selector_is_not_undecidable_and_variables_are_defined() {
         p.report.untranslated
     );
     assert!(p.report.untranslated.unresolved_variables.is_empty());
-    assert!(p.classes[&0].contains("[--c:red]"), "{}", p.classes[&0]);
+    assert!(
+        p.files["src/styles/base.css"].contains("--c: red;"),
+        "{}",
+        p.files["src/styles/base.css"]
+    );
     assert_eq!(p.report.check.skipped_uncertain, 0);
 }
 
@@ -760,11 +764,91 @@ fn a_universal_reduced_motion_reset_is_proven() {
         ],
     );
     verified(&p);
+    // Once, for every element, and not among the classes of any.
+    let base = &p.files["src/styles/base.css"];
     assert!(
-        p.classes[&0].contains("motion-reduce:"),
-        "{}",
-        p.classes[&0]
+        base.contains("@media (prefers-reduced-motion: reduce)"),
+        "{base}"
     );
+    assert!(
+        base.contains("animation-duration: 0.01ms !important"),
+        "{base}"
+    );
+    assert_eq!(p.classes[&0], "");
+    assert!(
+        !p.classes[&2].contains("motion-reduce:"),
+        "{}",
+        p.classes[&2]
+    );
+}
+
+#[test]
+fn rules_for_kinds_of_elements_are_written_once_and_classes_say_what_differs() {
+    let p = run(
+        &[
+            (Some(1), "a", ""),
+            (Some(1), "a", "quiet"),
+            (Some(1), "p", "note"),
+        ],
+        FONT,
+        &[
+            "@layer reset, site;",
+            "@layer site { a { color: red } }",
+            "@layer reset { a, p { color: blue; margin: 0 } }",
+            "@media (min-width: 600px) { a:hover { opacity: 0.5 } }",
+            ".quiet { color: green }",
+            ".note a { color: gray }",
+        ],
+    );
+    verified(&p);
+    let base = &p.files["src/styles/base.css"];
+    // In the order of the site's layers, whatever the order of the source.
+    let (reset, site) = (base.find("blue").unwrap(), base.find("red").unwrap());
+    assert!(reset < site, "{base}");
+    assert!(base.contains("a,\n  p {"), "{base}");
+    assert!(base.contains("@media (min-width: 600px)"), "{base}");
+    assert!(!base.contains("gray") && !base.contains("green"), "{base}");
+    assert_eq!(p.classes[&2], "");
+    assert!(
+        p.classes[&3].contains("green") && p.classes[&3].split(' ').count() == 1,
+        "{}",
+        p.classes[&3]
+    );
+    assert_eq!(p.classes[&4], "");
+}
+
+#[test]
+fn an_important_general_rule_stays_with_the_elements_when_another_one_beats_it() {
+    let p = run(
+        &[(Some(1), "a", ""), (Some(1), "a", "loud")],
+        FONT,
+        &[
+            "a { color: red !important; opacity: 0.5 !important }",
+            ".loud { color: green !important }",
+        ],
+    );
+    verified(&p);
+    let base = &p.files["src/styles/base.css"];
+    assert!(base.contains("opacity: 0.5 !important"), "{base}");
+    assert!(!base.contains("red"), "{base}");
+    assert!(p.classes[&2].contains("red"), "{}", p.classes[&2]);
+    assert!(p.classes[&3].contains("green"), "{}", p.classes[&3]);
+}
+
+#[test]
+fn a_class_takes_back_what_the_base_layer_gives() {
+    let p = run(
+        &[(Some(1), "a", "plain"), (Some(1), "a", "")],
+        FONT,
+        &[
+            "a { color: red; padding: 4px }",
+            ".plain { all: revert; margin: 1px }",
+        ],
+    );
+    verified(&p);
+    let own = format!("{} {}", p.classes[&2], p.files["src/styles/recipes.css"]);
+    assert!(own.contains("revert"), "{own}");
+    assert_eq!(p.classes[&3], "");
 }
 
 #[test]

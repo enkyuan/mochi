@@ -12,6 +12,7 @@ use super::super::eval;
 use super::super::eval::Metrics;
 use super::super::selector::{Dom, Tri};
 use super::super::verify::signature;
+use super::base::Floor;
 use super::switches::{Gate, Look};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -215,6 +216,8 @@ pub struct Layer {
     pub undecided: Vec<(String, String)>,
     /// Count of `!important` winners flattened to plain declarations.
     pub important: usize,
+    /// Properties whose winner is `!important`.
+    pub forced: BTreeSet<String>,
     /// Declarations the capture serialized with an empty value (Chrome does this for some
     /// shorthands that contain `var()`); they cannot be recovered and are skipped.
     pub empty: Vec<String>,
@@ -706,6 +709,25 @@ impl Layer {
         out
     }
 
+    /// `revert` where there is nothing to take back is no declaration at all (`all: revert` comes
+    /// as one for every property there is).
+    fn drop_reverts(&mut self) {
+        let idle: BTreeSet<String> = (self.order.iter().enumerate())
+            .filter(|(_, p)| self.decls.get(*p).is_some_and(|v| v == REVERT))
+            .filter(|(i, p)| {
+                let mut weaker = self.order[..*i].iter();
+                !weaker.any(|q| overlaps(q, p) && self.decls.get(q).is_some_and(|v| v != REVERT))
+            })
+            .map(|(_, p)| p.clone())
+            .collect();
+        if !idle.is_empty() {
+            self.decls.retain(|p, _| !idle.contains(p));
+            self.order.retain(|p| !idle.contains(p));
+            self.conflicts
+                .retain(|(a, b)| !idle.contains(a) && !idle.contains(b));
+        }
+    }
+
     /// Write declarations over what the layer says.
     pub fn declare(&mut self, decls: &[(String, String)]) {
         const AXES: [&str; 2] = ["overflow-x", "overflow-y"];
@@ -924,16 +946,23 @@ pub fn layer_for<D: Dom + ?Sized>(
         match expand_box(name, &value) {
             Some(list) => {
                 for (prop, value) in list {
+                    if w.important {
+                        layer.forced.insert(prop.clone());
+                    }
                     layer.order.push(prop.clone());
                     layer.decls.insert(prop, value);
                 }
             }
             None => {
+                if w.important {
+                    layer.forced.insert(name.clone());
+                }
                 layer.order.push(name.clone());
                 layer.decls.insert(name.clone(), text);
             }
         }
     }
+    layer.drop_reverts();
     layer
 }
 
@@ -1239,29 +1268,39 @@ pub struct ElementLayers {
 ///
 /// `rest[i]` is the layer at interval `i` (lower bound `bounds[i]`, `bounds[0] == 0`);
 /// `states[s][i]` the layer with state `s` forced.
+///
+/// `floor` is what the element has without any class ([`super::base`]).
 pub fn place(
     bounds: &[u32],
+    floor: &Floor,
     rest: &[Layer],
     states: &BTreeMap<State, Vec<Layer>>,
 ) -> ElementLayers {
     let mut out = ElementLayers::default();
-    for layer in rest {
-        out.important = out.important.max(layer.important);
-        out.overlapping.extend(layer.conflicts.iter().cloned());
-    }
     // Rest chain.
     for (i, layer) in rest.iter().enumerate() {
-        let none = BTreeMap::new();
-        let before = if i == 0 { &none } else { &rest[i - 1].decls };
+        out.important = out.important.max(layer.important);
         let min = Widths {
             min: (i > 0).then(|| bounds[i]),
             max: None,
         };
-        delta(before, &layer.decls, min, &mut out.placed);
+        let needed = missing(layer, &out.placed, bounds[i], &[], None, floor.at(i, None));
+        let added = needed.into_iter().map(|(prop, value)| Placed {
+            widths: min,
+            state: None,
+            gate: None,
+            prop,
+            value,
+        });
+        let added: Vec<Placed> = added.collect();
+        out.overlapping.extend(taken_from(layer, &added));
+        out.placed.extend(added);
+        let found = clashes(layer, &out.placed, bounds[i], &[], None, floor.at(i, None));
+        out.overlapping.extend(found);
     }
     for state in State::ALL {
         if let Some(layers) = states.get(&state) {
-            place_state(bounds, &mut out, Some(state), None, layers);
+            place_state(bounds, &mut out, Some(state), None, layers, floor);
         }
     }
     // Declarations in one variant may not overlap: utilities in the same media/state have no
@@ -1372,13 +1411,14 @@ pub fn place_gate(
     bounds: &[u32],
     out: &mut ElementLayers,
     gate: &Gate,
+    floor: &Floor,
     rest: &[Layer],
     states: &BTreeMap<State, Vec<Layer>>,
 ) {
-    place_state(bounds, out, None, Some(gate), rest);
+    place_state(bounds, out, None, Some(gate), rest, floor);
     for state in State::ALL {
         if let Some(layers) = states.get(&state) {
-            place_state(bounds, out, Some(state), Some(gate), layers);
+            place_state(bounds, out, Some(state), Some(gate), layers, floor);
         }
     }
 }
@@ -1392,23 +1432,14 @@ fn place_state(
     state: Option<State>,
     gate: Option<&Gate>,
     layers: &[Layer],
+    floor: &Floor,
 ) {
     let holding = implied(state);
     // By interval, what is missing or too much (`None`) without the placements added here.
-    let needed: Vec<BTreeMap<String, Option<String>>> = (bounds.iter().zip(layers))
-        .map(|(&width, layer)| {
-            let applied = in_force(&out.placed, width, &holding, gate);
-            let missing = layer.decls.iter().filter(|(prop, value)| {
-                let now = applied.get(prop.as_str());
-                now.is_none_or(|now| now.as_ref() != Some(value))
-            });
-            let missing = missing.map(|(prop, value)| (prop.clone(), Some(value.clone())));
-            let extra = applied
-                .iter()
-                .filter(|(prop, value)| value.is_some() && !layer.decls.contains_key(**prop));
-            missing
-                .chain(extra.map(|(prop, _)| ((*prop).to_string(), None)))
-                .collect()
+    let needed: Vec<BTreeMap<String, Option<String>>> = (bounds.iter().zip(layers).enumerate())
+        .map(|(i, (&width, layer))| {
+            let floor = floor.at(i, state);
+            missing(layer, &out.placed, width, &holding, gate, floor)
         })
         .collect();
     // A value that an interval has anyway may as well go on through it.
@@ -1421,7 +1452,6 @@ fn place_state(
     // The value a property has from an interval before, and where that ends.
     let mut carried: BTreeMap<&str, (&Option<String>, usize)> = BTreeMap::new();
     for (i, layer) in layers.iter().enumerate() {
-        out.overlapping.extend(layer.conflicts.iter().cloned());
         carried.retain(|_, (_, end)| *end > i);
         let mut now: Vec<Placed> = Vec::new();
         for (prop, value) in &needed[i] {
@@ -1465,37 +1495,85 @@ fn place_state(
                 },
             );
         }
-        // A declaration that writes to the same longhand as another one still in force cannot be
-        // told apart by property name: the element needs a plain-CSS recipe.
-        for a in now.iter().filter(|a| gate.is_some() || a.value.is_none()) {
-            for q in layer.decls.keys().filter(|q| **q != a.prop) {
-                if overlaps(&a.prop, q) {
-                    out.overlapping.push((a.prop.clone(), q.clone()));
-                }
-            }
-        }
+        out.overlapping.extend(taken_from(layer, &now));
         added.extend(now);
+        let floor = floor.at(i, state);
+        let all = || out.placed.iter().chain(&added);
+        let found = clashes(layer, all(), bounds[i], &holding, gate, floor);
+        out.overlapping.extend(found);
     }
     out.placed.extend(added);
 }
 
-fn delta(
-    before: &BTreeMap<String, String>,
-    after: &BTreeMap<String, String>,
-    widths: Widths,
-    out: &mut Vec<Placed>,
-) {
-    let at = |prop: &String, value: Option<String>| Placed {
-        widths,
-        state: None,
-        gate: None,
-        prop: prop.clone(),
-        value,
+/// What a layer declares that neither the placements nor the base layer give, and what they give
+/// that it does not declare (`None`). An `!important` declaration of the base layer is beyond
+/// what a class can change, and such a rule is only carried over when no element needs that.
+fn missing<'p>(
+    layer: &Layer,
+    placed: impl IntoIterator<Item = &'p Placed>,
+    width: u32,
+    states: &[State],
+    gate: Option<&Gate>,
+    floor: Option<&Layer>,
+) -> BTreeMap<String, Option<String>> {
+    let applied = in_force(placed, width, states, gate);
+    let given = |prop: &str| floor.and_then(|f| f.decls.get(prop));
+    let free = |prop: &str| floor.is_none_or(|f| !f.forced.contains(prop));
+    let now = |prop: &str| match applied.get(prop) {
+        Some(value) => value.as_ref(),
+        None => given(prop),
     };
-    let changed = after.iter().filter(|(p, v)| before.get(*p) != Some(v));
-    out.extend(changed.map(|(prop, value)| at(prop, Some(value.clone()))));
-    let gone = before.keys().filter(|p| !after.contains_key(*p));
-    out.extend(gone.map(|prop| at(prop, None)));
+    let wanted = (layer.decls.iter())
+        .filter(|(prop, value)| now(prop) != Some(value) && free(prop))
+        .map(|(prop, value)| (prop.clone(), Some(value.clone())));
+    let present = (applied.iter())
+        .filter(|(_, value)| value.is_some())
+        .map(|(prop, _)| *prop);
+    let of_floor = (floor.iter().flat_map(|f| f.decls.keys()))
+        .map(String::as_str)
+        .filter(|prop| !applied.contains_key(prop));
+    let extra = present
+        .chain(of_floor)
+        .filter(|prop| !layer.decls.contains_key(*prop) && free(prop))
+        .map(|prop| (prop.to_string(), None));
+    wanted.chain(extra).collect()
+}
+
+/// Declarations taken back (`revert`) that write to the same longhand as one that stays: only
+/// plain CSS can say the second one again after the first.
+fn taken_from(layer: &Layer, added: &[Placed]) -> Vec<(String, String)> {
+    let back = added.iter().filter(|a| a.value.is_none());
+    back.flat_map(|a| {
+        let hit = (layer.decls.keys()).filter(|q| **q != a.prop && overlaps(&a.prop, q));
+        hit.map(|q| (a.prop.clone(), q.clone()))
+    })
+    .collect()
+}
+
+/// Declarations of a layer that write to the same longhand and whose order the classes do not
+/// say. The base layer comes before every class, so a declaration it gives may be the weaker one.
+fn clashes<'p>(
+    layer: &Layer,
+    placed: impl IntoIterator<Item = &'p Placed>,
+    width: u32,
+    states: &[State],
+    gate: Option<&Gate>,
+    floor: Option<&Layer>,
+) -> Vec<(String, String)> {
+    if layer.conflicts.is_empty() {
+        return Vec::new();
+    }
+    let applied = in_force(placed, width, states, gate);
+    let in_class = |prop: &String| applied.get(prop.as_str()).is_some_and(|v| v.is_some());
+    let place = |prop: &String| floor?.order.iter().position(|p| p == prop);
+    let forced = |prop: &String| floor.is_some_and(|f| f.forced.contains(prop));
+    let clash = |(a, b): &&(String, String)| match (in_class(a), in_class(b)) {
+        _ if forced(b) => false,
+        (false, true) => false,
+        (false, false) => place(a) > place(b),
+        (true, _) => true,
+    };
+    layer.conflicts.iter().filter(clash).cloned().collect()
 }
 
 #[cfg(test)]
@@ -1519,7 +1597,7 @@ mod tests {
             layer(&[("padding-top", "8px")]),
             layer(&[("padding-top", "8px")]),
         ];
-        let placed = place(&[0, 600, 900], &rest, &BTreeMap::new()).placed;
+        let placed = place(&[0, 600, 900], &Floor::default(), &rest, &BTreeMap::new()).placed;
         let find = |min: Option<u32>, prop: &str| {
             placed
                 .iter()
@@ -1569,7 +1647,7 @@ mod tests {
         let rest = colors(["red", "red", "blue", "white"]);
         let hover = |all: [&str; 4]| {
             let states = BTreeMap::from([(State::Hover, colors(all))]);
-            let placed = place(&bounds, &rest, &states).placed;
+            let placed = place(&bounds, &Floor::default(), &rest, &states).placed;
             written(placed.iter().filter(|p| p.state.is_some()))
         };
         assert_eq!(
@@ -1609,12 +1687,24 @@ mod tests {
         let none = || layer(&[("color", "red")]);
         let blue = || layer(&[("color", "red"), ("background", "blue")]);
         let gold = || layer(&[("color", "red"), ("background", "gold")]);
-        let mut out = place(&bounds, &[none(), none()], &BTreeMap::new());
+        let mut out = place(
+            &bounds,
+            &Floor::default(),
+            &[none(), none()],
+            &BTreeMap::new(),
+        );
         for (variant, layers) in [
             ("group-data-open/a", [gold(), gold()]),
             ("group-data-pressed/b", [blue(), none()]),
         ] {
-            place_gate(&bounds, &mut out, &gate(variant), &layers, &BTreeMap::new());
+            place_gate(
+                &bounds,
+                &mut out,
+                &gate(variant),
+                &Floor::default(),
+                &layers,
+                &BTreeMap::new(),
+            );
         }
         assert_eq!(
             written(out.placed.iter().filter(|p| p.gate.is_some())),
@@ -1638,13 +1728,20 @@ mod tests {
             .to_vec()
         };
         let rest = moves([None, None, None]);
-        let mut out = place(&bounds, &rest, &BTreeMap::new());
+        let mut out = place(&bounds, &Floor::default(), &rest, &BTreeMap::new());
         let open = moves([None, Some("slow"), None]);
         let states = BTreeMap::from([(
             State::ReducedMotion,
             moves([Some("none"), Some("none"), Some("none")]),
         )]);
-        place_gate(&bounds, &mut out, &gate("data-open"), &open, &states);
+        place_gate(
+            &bounds,
+            &mut out,
+            &gate("data-open"),
+            &Floor::default(),
+            &open,
+            &states,
+        );
         assert_eq!(
             written(&out.placed),
             [
@@ -1660,7 +1757,7 @@ mod tests {
                 moves([None, Some("fast"), Some("fast")]),
             ),
         ]);
-        let placed = place(&bounds, &rest, &states).placed;
+        let placed = place(&bounds, &Floor::default(), &rest, &states).placed;
         assert_eq!(
             written(&placed),
             [
@@ -1687,7 +1784,7 @@ mod tests {
                 ("opacity", "1"),
             ])],
         );
-        let placed = place(&[0], &rest, &states).placed;
+        let placed = place(&[0], &Floor::default(), &rest, &states).placed;
         assert!(
             placed
                 .iter()
@@ -1709,7 +1806,7 @@ mod tests {
             ("background", "red"),
             ("background-color", "blue"),
         ])];
-        let result = place(&[0], &rest, &BTreeMap::new());
+        let result = place(&[0], &Floor::default(), &rest, &BTreeMap::new());
         assert_eq!(
             result.overlapping.len(),
             1,
@@ -1727,7 +1824,7 @@ mod tests {
             layer(&[("opacity", "0"), ("color", "red"), ("display", "grid")]),
             layer(&[("opacity", "0"), ("color", "blue"), ("display", "grid")]),
         ];
-        let mut out = place(&[0, 600], &rest, &BTreeMap::new());
+        let mut out = place(&[0, 600], &Floor::default(), &rest, &BTreeMap::new());
         let on = vec![
             layer(&[("opacity", "1"), ("color", "red"), ("display", "grid")]),
             layer(&[("opacity", "1"), ("color", "blue")]),
@@ -1736,6 +1833,7 @@ mod tests {
             &[0, 600],
             &mut out,
             &gate("data-open"),
+            &Floor::default(),
             &on,
             &BTreeMap::new(),
         );
@@ -1758,8 +1856,15 @@ mod tests {
         let on = vec![layer(&[("color", "blue")])];
         let on_states = BTreeMap::from([(State::Hover, vec![layer(&[("color", "green")])])]);
         let gated = |variant: &str, on_states: &BTreeMap<State, Vec<Layer>>| {
-            let mut out = place(&[0], &rest, &states);
-            place_gate(&[0], &mut out, &gate(variant), &on, on_states);
+            let mut out = place(&[0], &Floor::default(), &rest, &states);
+            place_gate(
+                &[0],
+                &mut out,
+                &gate(variant),
+                &Floor::default(),
+                &on,
+                on_states,
+            );
             out.placed
                 .into_iter()
                 .filter(|p| p.gate.is_some())
@@ -1793,12 +1898,22 @@ mod tests {
     #[test]
     fn a_gated_longhand_beside_its_shorthand_is_not_left_to_utilities() {
         let rest = vec![layer(&[("background", "red")])];
-        let mut out = place(&[0], &rest, &BTreeMap::new());
-        let on = vec![layer(&[
-            ("background", "red"),
-            ("background-color", "blue"),
-        ])];
-        place_gate(&[0], &mut out, &gate("data-open"), &on, &BTreeMap::new());
+        let mut out = place(&[0], &Floor::default(), &rest, &BTreeMap::new());
+        let on = layer(&[("background", "red"), ("background-color", "blue")]);
+        let pair = ("background".to_string(), "background-color".to_string());
+        let on = vec![Layer {
+            order: vec![pair.0.clone(), pair.1.clone()],
+            conflicts: vec![pair],
+            ..on
+        }];
+        place_gate(
+            &[0],
+            &mut out,
+            &gate("data-open"),
+            &Floor::default(),
+            &on,
+            &BTreeMap::new(),
+        );
         assert!(!out.overlapping.is_empty());
     }
 

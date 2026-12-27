@@ -6,7 +6,7 @@
 use super::routes::RoutePlan;
 use crate::evidence::operated::Recorded;
 use crate::semantic::tokens::css;
-use crate::semantic::tokens::styles::run::{StyleOptions, StylePlan, translate};
+use crate::semantic::tokens::styles::run::{Source, StyleOptions, StylePlan, translate_page};
 use crate::semantic::tokens::styles::switches::Controls;
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +18,8 @@ pub struct Translation {
     /// One plan per route, in route order (class strings are keyed by capture node index).
     pub plans: Vec<StylePlan>,
     pub tokens_css: String,
+    /// The site's rules for every element and for kinds of elements, in `@layer base`.
+    pub base_css: String,
     pub at_rules_css: String,
     pub recipes_css: String,
     /// Statuses of the per-route static equality checks.
@@ -49,10 +51,15 @@ pub fn translate_routes(
     let mut at_rules: Vec<String> = Vec::new();
     let mut at_seen: BTreeSet<String> = BTreeSet::new();
     let mut recipes_css = String::new();
+    let options = StyleOptions::standard();
+    let mut source = Source::load(capture_dir, &options.tokens)?;
+    let pages: Vec<&Path> = plans.iter().map(|p| Path::new(&p.evidence)).collect();
+    let base = source.base(&pages)?;
     for (plan, rebuilt) in plans.iter().zip(rebuilt) {
         let page = Path::new(&plan.evidence);
-        let styles = translate(
-            capture_dir,
+        let styles = translate_page(
+            &mut source,
+            &base,
             page,
             &StyleOptions {
                 tailwind_dir: tailwind_dir.clone(),
@@ -91,6 +98,7 @@ pub fn translate_routes(
     Ok(Translation {
         plans: out,
         tokens_css: tokens_css.unwrap_or_default(),
+        base_css: base.css,
         at_rules_css: at_rules.join("\n"),
         recipes_css,
         statuses,

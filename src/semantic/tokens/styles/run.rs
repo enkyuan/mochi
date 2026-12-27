@@ -11,6 +11,7 @@ use super::super::plan::{Options, TokenSet};
 use super::super::selector::{Dom, Simple};
 use super::super::verify::{environment, theme_as_root_sheet, theme_definitions};
 use super::align;
+use super::base::{Base, Floor, PageSheets};
 use super::classes::Theme;
 use super::closing::Closing;
 use super::emit::{GateLayers, apply_css, pseudo_css, recipe_css, render_classes};
@@ -37,6 +38,7 @@ pub struct StyleOptions {
     /// A Tailwind package directory; `None` locates one (see [`tailwind::locate`]).
     pub tailwind_dir: Option<PathBuf>,
     /// A group of elements with identical utilities becomes a named recipe from this size on.
+    /// Off by default: what repeats is a component, and a class list says more than a name.
     pub min_share: usize,
     /// Recipe names already in use by other pages of the same project: this page's recipes take
     /// other names, so one stylesheet can carry the recipes of several pages.
@@ -57,7 +59,7 @@ impl StyleOptions {
         StyleOptions {
             tokens: Options::default(),
             tailwind_dir: None,
-            min_share: 2,
+            min_share: usize::MAX,
             reserved_names: BTreeSet::new(),
             viewport_overlays: true,
             controls: Controls::default(),
@@ -138,6 +140,9 @@ pub struct RecipeStats {
     /// Recipes whose name needed a numeric suffix to stay unique (last resort).
     pub numbered_names: usize,
     pub overlap_examples: Vec<String>,
+    /// What kept elements out of utilities: pairs of properties that write to the same
+    /// longhand, and how many elements have them.
+    pub overlaps: BTreeMap<String, usize>,
 }
 
 /// `f` on the cascade of each width, computed once per group of widths with the same rules.
@@ -567,6 +572,8 @@ struct Resolver<'a> {
     /// First width interval with the same active rules, per interval.
     rep_of: &'a [usize],
     states: &'a BTreeSet<State>,
+    /// The classes the elements have instead of their own, and of their inline styles.
+    classes: Option<&'a HashMap<usize, String>>,
 }
 
 impl Resolver<'_> {
@@ -576,9 +583,14 @@ impl Resolver<'_> {
             inner: self.snap,
             overrides,
         };
+        let plain = ForcedDom {
+            inner: &edited,
+            forced: None,
+            classes: self.classes,
+        };
         let t_rest = std::time::Instant::now();
         let rest: Vec<Layer> = per_width(self.rep_of, self.cascades, |_, c| {
-            layer_of(c, &edited, node, recover)
+            layer_of(c, &plain, node, recover)
         });
         tick(&T_REST, t_rest);
         let t_states = std::time::Instant::now();
@@ -591,7 +603,7 @@ impl Resolver<'_> {
                     if self.reduced[i].fingerprint() == c.fingerprint() {
                         rest[i].clone()
                     } else {
-                        layer_of(&self.reduced[i], &edited, node, recover)
+                        layer_of(&self.reduced[i], &plain, node, recover)
                     }
                 });
                 states.insert(state, layers);
@@ -600,7 +612,7 @@ impl Resolver<'_> {
             let dom = ForcedDom {
                 inner: &edited,
                 forced: Some((node, state)),
-                classes: None,
+                classes: self.classes,
             };
             // A state no rule can react to on this element leaves its layer as it rests.
             let layers: Vec<Layer> = per_width(self.rep_of, self.cascades, |i, c| {
@@ -754,6 +766,9 @@ fn tick(counter: &std::sync::atomic::AtomicU64, since: std::time::Instant) {
     );
 }
 
+/// Stands for the name of a recipe until it has one.
+const HOOK: &str = "recipe-to-be-named";
+
 struct NodeOut {
     part: Parts,
     /// `(from, to, plan)`: the reveal of the width intervals `from..to` (0 = unbounded).
@@ -767,15 +782,16 @@ struct NodeOut {
     sensitive: bool,
     untranslated: Untranslated,
     overlap_example: Option<String>,
+    overlaps: BTreeSet<String>,
 }
 
 struct Parts {
     node: usize,
     utilities: Vec<String>,
-    /// Layers for a plain-CSS recipe when the declarations cannot be ordered as utilities.
-    fallback: Option<(Layers, Vec<GateLayers>)>,
-    /// `before`/`after`: at rest and behind the gates that change it.
-    pseudo: Vec<(String, Vec<Layer>, Vec<GateLayers>)>,
+    /// Plain CSS for [`HOOK`] when the declarations cannot be ordered as utilities.
+    fallback: Option<String>,
+    /// `before`/`after`, with the plain CSS of [`HOOK`] for it.
+    pseudo: Vec<(String, String)>,
     semantic: Option<String>,
 }
 
@@ -794,7 +810,94 @@ fn valid_recipe_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// A capture with its styles tokenized: what the translations of its pages start from.
+pub struct Source {
+    out: Output,
+    corpus: Corpus,
+    /// Tokenized sheets by corpus index, and the central file as a `:root` rule.
+    rewritten: Vec<Sheet>,
+    tokens_plain: Sheet,
+    central_text: String,
+    central_sheet: Sheet,
+}
+
+impl Source {
+    pub fn load(capture_dir: &Path, options: &Options) -> Result<Source> {
+        let out = pipeline::run(capture_dir, options)?;
+        let corpus = Corpus::load(capture_dir)?;
+        let central_text = out
+            .files
+            .get("src/styles/tokens.css")
+            .context("tokens.css missing")?
+            .clone();
+        let central_sheet = css::parse_sheet(&central_text);
+        let mut rewritten: Vec<Sheet> = vec![Sheet::default(); corpus.sheets.len()];
+        for (index, sheet) in &out.styles_input {
+            rewritten[*index] = sheet.clone();
+        }
+        Ok(Source {
+            tokens_plain: theme_as_root_sheet(&central_sheet),
+            out,
+            corpus,
+            rewritten,
+            central_text,
+            central_sheet,
+        })
+    }
+
+    fn position(&self, page: &Path) -> Result<usize> {
+        let file_name = page.file_name().context("page path has no file name")?;
+        (self.corpus.snapshots.iter())
+            .position(|s| s.file.file_name() == Some(file_name))
+            .with_context(|| format!("no snapshot {} in the capture", page.display()))
+    }
+
+    /// The stylesheets of a snapshot in cascade order, the tokens first.
+    fn inputs(&self, snap: &Snapshot) -> Vec<SheetInput<'_>> {
+        let tokens = SheetInput {
+            sheet: &self.tokens_plain,
+            index: usize::MAX,
+            media: "",
+        };
+        let own = (snap.sheets.iter())
+            .filter(|s| !s.disabled)
+            .map(|s| SheetInput {
+                sheet: &self.rewritten[s.sheet],
+                index: s.sheet,
+                media: "",
+            });
+        std::iter::once(tokens).chain(own).collect()
+    }
+
+    /// The base layer that these pages share.
+    pub fn base(&self, pages: &[&Path]) -> Result<Base> {
+        let mut snapshots = Vec::new();
+        for page in pages {
+            let snapshot = &self.corpus.snapshots[self.position(page)?];
+            snapshots.push((snapshot, self.inputs(snapshot)));
+        }
+        let pages = snapshots.iter().map(|(snapshot, inputs)| PageSheets {
+            snapshot,
+            inputs: inputs.as_slice(),
+        });
+        Ok(Base::of(&pages.collect::<Vec<_>>()))
+    }
+}
+
+/// Translate one page on its own.
 pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result<StylePlan> {
+    let mut source = Source::load(capture_dir, &opts.tokens)?;
+    let base = source.base(&[page])?;
+    translate_page(&mut source, &base, page, opts)
+}
+
+/// Translate one page of a project whose pages share a base layer.
+pub fn translate_page(
+    source: &mut Source,
+    base: &Base,
+    page: &Path,
+    opts: &StyleOptions,
+) -> Result<StylePlan> {
     let t0 = std::time::Instant::now();
     for t in [&T_REST, &T_STATES, &T_PLACE, &T_PSEUDO] {
         t.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -804,41 +907,26 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             eprintln!("[{:>7.2}s] {what}", t0.elapsed().as_secs_f64());
         }
     };
-    let out: Output = pipeline::run(capture_dir, &opts.tokens)?;
-    let mut corpus = Corpus::load(capture_dir)?;
-    let file_name = page.file_name().context("page path has no file name")?;
-    let at = (corpus.snapshots.iter())
-        .position(|s| s.file.file_name() == Some(file_name))
-        .with_context(|| format!("no snapshot {} in the capture", page.display()))?;
-    corpus.snapshots[at].attach_recorded(opts.recorded.clone());
+    let at = source.position(page)?;
+    source.corpus.snapshots[at].attach_recorded(opts.recorded.clone());
+    let source: &Source = source;
+    let Source {
+        out,
+        corpus,
+        central_text,
+        central_sheet,
+        ..
+    } = source;
     let snap: &Snapshot = &corpus.snapshots[at];
-
-    let central_text = out
-        .files
-        .get("src/styles/tokens.css")
-        .context("tokens.css missing")?;
-    let central_sheet = css::parse_sheet(central_text);
-    let tokens_plain = theme_as_root_sheet(&central_sheet);
-    let definitions = theme_definitions(&central_sheet);
-    let mut rewritten: Vec<Sheet> = vec![Sheet::default(); corpus.sheets.len()];
-    for (index, sheet) in &out.styles_input {
-        rewritten[*index] = sheet.clone();
-    }
-    let mut inputs: Vec<SheetInput<'_>> = vec![SheetInput {
-        sheet: &tokens_plain,
-        index: usize::MAX,
+    let definitions = theme_definitions(central_sheet);
+    let inputs = source.inputs(snap);
+    let base_sheet = base.sheet();
+    let bare: HashMap<usize, String> = HashMap::new();
+    let base_input = [SheetInput {
+        sheet: &base_sheet,
+        index: 0,
         media: "",
     }];
-    inputs.extend(
-        snap.sheets
-            .iter()
-            .filter(|s| !s.disabled)
-            .map(|s| SheetInput {
-                sheet: &rewritten[s.sheet],
-                index: s.sheet,
-                media: "",
-            }),
-    );
     let sheet_refs: Vec<&Sheet> = inputs.iter().map(|i| i.sheet).collect();
 
     let theme = Theme::from_definitions(
@@ -975,7 +1063,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     let mut overlay_report_of: Vec<usize> = Vec::new();
     let siblings =
         if opts.viewport_overlays && std::env::var_os("MOCHI_TOKENS_NO_OVERLAYS").is_none() {
-            sibling_snapshots(&corpus, snap)
+            sibling_snapshots(corpus, snap)
         } else {
             Vec::new()
         };
@@ -1010,22 +1098,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             overlay_reports.push(report);
             continue;
         }
-        let mut inputs_other: Vec<SheetInput<'_>> = vec![SheetInput {
-            sheet: &tokens_plain,
-            index: usize::MAX,
-            media: "",
-        }];
-        inputs_other.extend(
-            other
-                .sheets
-                .iter()
-                .filter(|s| !s.disabled)
-                .map(|s| SheetInput {
-                    sheet: &rewritten[s.sheet],
-                    index: s.sheet,
-                    media: "",
-                }),
-        );
+        let inputs_other = source.inputs(other);
         let other_points = width_breakpoints(
             &inputs_other
                 .iter()
@@ -1134,6 +1207,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                         reduced,
                         rep_of: &[0],
                         states: &states_in_play,
+                        classes: None,
                     };
                     let layers = |on: &[usize]| resolver.layers(pages.at(&switch_plan, w, on), w);
                     let (from, to) = (layers(&switch_plan.looks(w)[0].1), layers(on));
@@ -1237,24 +1311,26 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     let outs: Vec<NodeOut> = par::map_with(
         &nodes,
         || {
-            let build = |reduced: bool| -> Vec<Cascade> {
+            let build = |inputs: &[SheetInput<'_>], reduced: bool| -> Vec<Cascade> {
                 reps.iter()
                     .map(|&w| {
                         let mut env = environment(snap);
                         env.width = f64::from(w);
                         env.reduced_motion = reduced;
-                        Cascade::build(&inputs, &env)
+                        Cascade::build(inputs, &env)
                     })
                     .collect()
             };
-            let reduced = if states_in_play.contains(&State::ReducedMotion) {
-                build(true)
-            } else {
-                Vec::new()
+            let both = |inputs: &[SheetInput<'_>]| {
+                let reduced = match states_in_play.contains(&State::ReducedMotion) {
+                    true => build(inputs, true),
+                    false => Vec::new(),
+                };
+                (build(inputs, false), reduced)
             };
-            (build(false), reduced)
+            (both(&inputs), both(&base_input))
         },
-        |(cascades, reduced), &node| {
+        |((cascades, reduced), (base_cascades, base_reduced)), &node| {
             let mut untranslated = Untranslated::default();
             let element = snap.element(node).expect("element");
             if element.tag == "canvas" {
@@ -1270,6 +1346,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 reduced,
                 rep_of: &rep_of,
                 states: &states_in_play,
+                classes: None,
             };
             // The element at rest, then as it looks behind each of its gates.
             let gates = switch_plan.gates(node);
@@ -1492,8 +1569,21 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                     .any(|layers| layers.iter().zip(rest).any(|(s, r)| s.decls != r.decls))
             });
             let t_place = std::time::Instant::now();
+            // What it has without any class.
+            let floor = {
+                let resolver = Resolver {
+                    snap,
+                    cascades: base_cascades,
+                    reduced: base_reduced,
+                    rep_of: &rep_of,
+                    states: &states_in_play,
+                    classes: Some(&bare),
+                };
+                let (rest, states) = resolver.layers(looks[0].1, node);
+                Floor { rest, states }
+            };
             let (rest, states) = &looks[0].2;
-            let mut placed: ElementLayers = place(&bounds, rest, states);
+            let mut placed: ElementLayers = place(&bounds, &floor, rest, states);
             let mut gated: Vec<GateLayers> = Vec::new();
             let mut used_gates: BTreeSet<usize> = BTreeSet::new();
             for (at, g) in gates.iter().enumerate() {
@@ -1504,7 +1594,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                     states: states_on.clone(),
                 };
                 if !same_look((rest, states), &layers) {
-                    place_gate(&bounds, &mut placed, &g.gate, rest_on, states_on);
+                    place_gate(&bounds, &mut placed, &g.gate, &floor, rest_on, states_on);
                     used_gates.insert(at);
                     gated.push(layers);
                 }
@@ -1569,6 +1659,8 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 None
             };
             let mut overlap_example: Option<String> = None;
+            let pairs = placed.overlapping.iter();
+            let overlaps: BTreeSet<String> = pairs.map(|(a, b)| format!("{a} {b}")).collect();
             let (utilities, fallback) = match rendered {
                 Some(u) => (u, None),
                 None => {
@@ -1577,7 +1669,10 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                         |(a, b)| format!("{a} and {b} in one variant"),
                     );
                     overlap_example = Some(format!("node {node} ({}): {why}", element.tag));
-                    (Vec::new(), Some(((rest.clone(), states.clone()), gated)))
+                    {
+                        let css = recipe_css(HOOK, &bounds, &floor, rest, states, &gated);
+                        (Vec::new(), Some(css))
+                    }
                 }
             };
             for pl in &placed.placed {
@@ -1622,6 +1717,12 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                     })
                 });
                 let rest: Vec<Layer> = layers.next().unwrap_or_default();
+                let floor = Floor {
+                    rest: per_width(&rep_of, base_cascades, |_, c| {
+                        layer_for(c, snap, node, Some(key), None)
+                    }),
+                    states: BTreeMap::new(),
+                };
                 let mut gated: Vec<(usize, GateLayers)> = layers
                     .enumerate()
                     .map(|(at, rest)| {
@@ -1648,10 +1749,12 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 {
                     continue;
                 }
-                if rest.iter().any(|l| !l.decls.is_empty()) || !gated.is_empty() {
-                    used_gates.extend(gated.iter().map(|(at, _)| *at));
-                    let gated = gated.into_iter().map(|(_, g)| g).collect();
-                    pseudo.push((key.to_string(), rest, gated));
+                let used = gated.iter().map(|(at, _)| *at).collect::<Vec<_>>();
+                let gated: Vec<GateLayers> = gated.into_iter().map(|(_, g)| g).collect();
+                let css = pseudo_css(HOOK, key, &bounds, &floor, &rest, &gated);
+                if !css.is_empty() {
+                    used_gates.extend(used);
+                    pseudo.push((key.to_string(), css));
                 }
             }
             tick(&T_PSEUDO, t_pseudo);
@@ -1673,6 +1776,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 sensitive,
                 untranslated,
                 overlap_example,
+                overlaps,
             }
         },
     );
@@ -1706,6 +1810,9 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         }
         if out.sensitive {
             state_sensitive.insert(out.part.node);
+        }
+        for pair in out.overlaps {
+            *recipes.overlaps.entry(pair).or_default() += 1;
         }
         if let Some(example) = out.overlap_example
             && recipes.overlap_examples.len() < 8
@@ -1909,14 +2016,14 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                         }
                     }
                     let mut plain_part = String::new();
-                    if let Some(((rest, states), gates)) = &first.fallback {
-                        plain_part.push_str(&recipe_css(name, &bounds, rest, states, gates));
+                    if let Some(css) = &first.fallback {
+                        plain_part.push_str(&css.replace(HOOK, name));
                         recipes.fallback_hooks += 1;
                     } else if members.len() >= opts.min_share.max(2) && first.pseudo.is_empty() {
                         recipes.shared += 1;
                     }
-                    for (pseudo, layers, gates) in &first.pseudo {
-                        plain_part.push_str(&pseudo_css(name, pseudo, &bounds, layers, gates));
+                    for (_, css) in &first.pseudo {
+                        plain_part.push_str(&css.replace(HOOK, name));
                         recipes.pseudo_element_hooks += 1;
                     }
                     recipes_css.push_str(&plain_part);
@@ -1952,13 +2059,14 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     lap("recipes css");
     // The CSS the generated project would produce.
     let candidates: Vec<String> = inline.iter().cloned().collect();
+    let base_css = &base.css;
     let tailwind_dir =
         tailwind_dir.filter(|d| tailwind::bun_available() && d.join("dist/lib.mjs").is_file());
     let (after_sheet, oracle) = match &tailwind_dir {
         Some(dir) => {
             // A project imports Tailwind's own theme too, whose spacing unit makes `p-0` exist.
             let input = format!(
-                "@theme default {{ --spacing: 0.25rem; }}\n{central_text}\n{recipes_css}\n@tailwind utilities;\n"
+                "@theme default {{ --spacing: 0.25rem; }}\n{base_css}\n{central_text}\n{recipes_css}\n@tailwind utilities;\n"
             );
             let compiled = tailwind::compile(dir, &input, &candidates)?;
             (
@@ -1975,8 +2083,8 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             let model = tailwind::modelled(&uses, &theme, "")
                 .context("a class has no model expansion; install Tailwind (MOCHI_TAILWIND_DIR) to compile it")?;
             let text = format!(
-                "{}\n{model}\n{plain_recipe_css}",
-                css::parse_sheet(central_text).to_css()
+                "{base_css}\n{}\n{model}\n{plain_recipe_css}",
+                central_sheet.to_css()
             );
             let sheet = css::parse_sheet(&text);
             (
@@ -1999,6 +2107,12 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         .filter(|p| !p.pseudo.is_empty())
         .map(|p| (p.node, p.pseudo.iter().map(|(k, ..)| k.clone()).collect()))
         .collect();
+    // For work on the emitters only: the check is most of the run.
+    let unchecked = std::env::var_os("MOCHI_TOKENS_NO_CHECK").is_some();
+    let (verify_nodes, pseudo_nodes) = match unchecked {
+        true => (Vec::new(), Vec::new()),
+        false => (verify_nodes, pseudo_nodes),
+    };
     let verification = check(
         snap,
         &inputs,
@@ -2131,9 +2245,11 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             }
             out
         }
-        let all_text: String =
-            classes.values().cloned().collect::<Vec<_>>().join(" ") + "\n" + &recipes_css;
-        let mut used = names_after(&all_text, "var(--");
+        let all_text: String = classes.values().cloned().collect::<Vec<_>>().join(" ")
+            + "\n"
+            + &recipes_css
+            + base_css;
+        let mut used = names_after(&all_text, "(--");
         let mut defined: BTreeSet<String> = definitions.keys().cloned().collect();
         // A registered property (`@property --x`, carried in at-rules.css) has its initial value
         // (or the guaranteed-invalid value for syntax `*`) in the browser: nothing to define.
@@ -2147,7 +2263,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         }
         defined.extend(names_after(&all_text, "[--"));
         // `--x:` inside plain-CSS recipes and `@apply`ed arbitrary properties.
-        for line in recipes_css.lines() {
+        for line in recipes_css.lines().chain(base_css.lines()) {
             let t = line.trim_start();
             if t.starts_with("--")
                 && let Some((n, _)) = t.split_once(':')
@@ -2322,6 +2438,8 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         // The comparison's "before" side is the tokenized sheets: if those are not proven equal to
         // the original, neither is this translation.
         "tokens_check_failed"
+    } else if verification.compared == 0 {
+        "static_check_vacuous"
     } else if !untranslated.unresolved_variables.is_empty()
         || untranslated
             .undecidable_properties
@@ -2330,8 +2448,6 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     {
         // Rules whose conditions a capture cannot decide are left out of the output.
         "static_check_incomplete"
-    } else if verification.compared == 0 {
-        "static_check_vacuous"
     } else {
         "static_checks_only_not_browser_verified"
     };
@@ -2353,6 +2469,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     };
 
     let mut files = out.files.clone();
+    files.insert("src/styles/base.css".into(), base.css.clone());
     files.insert("src/styles/recipes.css".into(), recipes_css);
     files.insert("src/styles/at-rules.css".into(), at_css);
     let mut map: BTreeMap<usize, &String> = BTreeMap::new();
@@ -2372,7 +2489,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         classes,
         files,
         report,
-        tokens: out.tokens,
+        tokens: out.tokens.clone(),
         signs: switch_plan.signs(&used_gates),
         recipe_names: (recipe_of.into_values())
             .chain(switch_plan.called(&used_gates).into_values())
@@ -2492,6 +2609,7 @@ mod tests {
         let mut opts = StyleOptions::standard();
         opts.tailwind_dir =
             tailwind.or_else(|| std::env::var("MOCHI_TAILWIND_DIR").ok().map(PathBuf::from));
+        opts.min_share = 2;
         translate(
             dir.path(),
             Path::new("reconstruction/pages/page-00000-1000x800.json"),

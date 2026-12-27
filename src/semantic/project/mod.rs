@@ -257,6 +257,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
     if let Some(t) = &mut translation {
         for (name, text) in [
             ("tokens.css", &mut t.tokens_css),
+            ("base.css", &mut t.base_css),
             ("at-rules.css", &mut t.at_rules_css),
             ("recipes.css", &mut t.recipes_css),
         ] {
@@ -481,6 +482,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         // One Tailwind compilation sees tokens, carried at-rules and every route's recipes.
         for (name, text) in [
             ("tokens.css", &t.tokens_css),
+            ("base.css", &t.base_css),
             ("at-rules.css", &t.at_rules_css),
             ("recipes.css", &t.recipes_css),
         ] {
@@ -496,6 +498,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         styles.tokens = t.plans.first().map_or(0, |p| p.tokens.tokens.len());
         styles.sheets = vec![
             "src/styles/tokens.css".into(),
+            "src/styles/base.css".into(),
             "src/styles/at-rules.css".into(),
             "src/styles/recipes.css".into(),
         ];

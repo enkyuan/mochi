@@ -71,7 +71,7 @@ impl LayerTree {
 /// `None` = unlayered.
 type LayerRank = Option<Vec<usize>>;
 
-fn layer_cmp(a: &LayerRank, b: &LayerRank) -> Ordering {
+pub fn layer_cmp(a: &LayerRank, b: &LayerRank) -> Ordering {
     match (a, b) {
         (None, None) => Ordering::Equal,
         (None, Some(_)) => Ordering::Greater,
