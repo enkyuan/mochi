@@ -91,10 +91,11 @@ pub enum Value {
     Nodes(Vec<Node>),
     /// This text while the page that the element's `href` names is shown, else nothing.
     Current(String),
-    /// Classes, and one more while that page is shown.
+    /// Classes, with these while that page is shown and those while another one is.
     CurrentClass {
         base: String,
         said: String,
+        other: String,
     },
 }
 

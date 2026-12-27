@@ -86,6 +86,15 @@ fn translate_page(
     computed: &[(&str, &str)],
     rules: &[&str],
 ) -> StylePlan {
+    translate_with(nodes, computed, rules, &StyleOptions::standard())
+}
+
+fn translate_with(
+    nodes: &[(Option<usize>, &str, &str)],
+    computed: &[(&str, &str)],
+    rules: &[&str],
+    options: &StyleOptions,
+) -> StylePlan {
     let dir = tempfile::tempdir().unwrap();
     let pages = dir.path().join("reconstruction").join("pages");
     std::fs::create_dir_all(&pages).unwrap();
@@ -113,7 +122,7 @@ fn translate_page(
     translate(
         dir.path(),
         Path::new("reconstruction/pages/page-00000-1000x800.json"),
-        &StyleOptions::standard(),
+        options,
     )
     .unwrap()
 }
@@ -278,6 +287,36 @@ fn recipe_names_that_tailwind_generates_css_for_are_not_used() {
         p.classes[&2], "collapse",
         "Tailwind's `collapse` is visibility: collapse"
     );
+}
+
+/// What two pages show the same way has one name, or they could not share the component.
+#[test]
+fn a_page_uses_the_recipes_of_another_one_that_say_the_same() {
+    let nodes = [
+        (None, "html", ""),
+        (Some(0), "body", ""),
+        (Some(1), "div", "mark"),
+        (Some(1), "div", "other"),
+    ];
+    let mark = ".mark { background: url(\"a b.png\") no-repeat }";
+    let one = translate_page(&nodes, FONT, &[mark]);
+    let options = StyleOptions {
+        reserved_names: one.recipe_names.clone(),
+        known_recipes: one.recipes.clone(),
+        ..StyleOptions::standard()
+    };
+    let other = ".other { background: url(\"c d.png\") no-repeat }";
+    let two = translate_with(&nodes, FONT, &[mark, other], &options);
+    verified(&two);
+    assert_eq!(one.classes[&2], two.classes[&2]);
+    assert_ne!(two.classes[&2], two.classes[&3]);
+    // Without knowing that recipe the page takes another name, as the first one is in use.
+    let unknown = StyleOptions {
+        known_recipes: Default::default(),
+        ..options
+    };
+    let three = translate_with(&nodes, FONT, &[mark], &unknown);
+    assert_ne!(one.classes[&2], three.classes[&2]);
 }
 
 #[test]

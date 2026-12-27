@@ -160,6 +160,17 @@ describe("legibility", () => {
         "src/styles/recipes.css": ".tw-main { color: red; }\n",
         "src/routes/index.tsx": `export const Route = () => <div />\n`,
     });
+    test("classes handed on or put together in code are counted, words elsewhere are not", () => {
+        const root = write("classes-in-code", {
+            "src/components/home/card.tsx": `export const Card = ({ className, isWide }) => (
+  <a className={\`p-4 \${className} [margin:3px]\`} title="not a class">
+    <Icon iconClassName2={isWide ? 'w-8' : "w-4"} label={\`p-9 \${className}\`} />
+  </a>
+)
+`,
+        });
+        expect(measureLegibility(root).named).toEqual({ same: 3, of: 4 });
+    });
     test("elements, classes, repeats and lines are counted in the files of the project", () => {
         const measured = measureLegibility(project);
         // A page has <header>, two links, <main> and <p>; the component <nav> and a link.

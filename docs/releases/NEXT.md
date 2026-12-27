@@ -14,6 +14,11 @@ Additional unpublished changes:
 - `mochi semantic --assemble` rebuilds both states of a control: accordion and disclosure panels,
   tab panels, pressed toggles, dialogs and `<details>` show their content when operated, also where
   only its position ties the content to its buttons. Translating a page is 4 to 10 times faster.
+- A rebuilt project is laid out to be read. What pages share, such as the header, menus and footer,
+  is one component under `src/components/shared/`; blocks that repeat are components with props;
+  pages are lists of named sections; no file is longer than 300 lines. Every component is put back
+  in its place and compared with the markup as first written, so the pages show the same. See
+  [How the source is laid out](../semantic-conversion.md#how-the-source-is-laid-out).
 - `mochi clone --source-evidence` also opens the menus, tabs, dialogs and other controls of every
   page, up to 40 per page and size, and records what each one shows and changes. It takes longer
   for that; `--controls 0` turns it off. `mochi operate <capture>` does it for a capture that

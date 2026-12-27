@@ -43,6 +43,8 @@ pub struct StyleOptions {
     /// Recipe names already in use by other pages of the same project: this page's recipes take
     /// other names, so one stylesheet can carry the recipes of several pages.
     pub reserved_names: BTreeSet<String>,
+    /// The recipes of these pages ([`StylePlan::recipes`]): one that says the same keeps its name.
+    pub known_recipes: BTreeMap<String, String>,
     /// Also use the other captured viewports of the same page (`page-00000-375x812.json` next to
     /// `page-00000-1440x900.json`): where an element's styles at a narrower captured width differ
     /// from what the primary snapshot gives there, that width interval follows the capture.
@@ -60,6 +62,7 @@ impl StyleOptions {
             tokens: Options::default(),
             tailwind_dir: None,
             reserved_names: BTreeSet::new(),
+            known_recipes: BTreeMap::new(),
             viewport_overlays: true,
             controls: Controls::default(),
             recorded: Arc::default(),
@@ -406,9 +409,11 @@ pub struct StylePlan {
     pub files: BTreeMap<String, String>,
     pub report: StyleReport,
     pub tokens: TokenSet,
-    /// Names of the recipes `recipes.css` defines, and of the controls that classes ask for: they
-    /// mean something on this page, and are for no other one.
+    /// Names of the recipes `recipes.css` defines, and of the controls that classes ask for: no
+    /// other look may take them.
     pub recipe_names: BTreeSet<String>,
+    /// The plain CSS of each recipe, with [`HOOK`] for its name, and that name.
+    pub recipes: BTreeMap<String, String>,
     /// The elements around the members of a control that have to say which one is on: a look
     /// asks for it.
     pub signs: BTreeSet<usize>,
@@ -770,7 +775,7 @@ fn tick(counter: &std::sync::atomic::AtomicU64, since: std::time::Instant) {
 }
 
 /// Stands for the name of a recipe until it has one.
-const HOOK: &str = "recipe-to-be-named";
+pub const HOOK: &str = "recipe-to-be-named";
 
 struct NodeOut {
     part: Parts,
@@ -2062,6 +2067,10 @@ pub fn translate_page(
     let mut taken: BTreeSet<String> = opts.reserved_names.clone();
     let mut recipe_of: HashMap<String, String> = HashMap::new();
     for p in &pending {
+        if let Some(known) = opts.known_recipes.get(&p.key) {
+            recipe_of.insert(p.key.clone(), known.clone());
+            continue;
+        }
         let free = |name: &String| !taken.contains(name) && !forbidden.contains(name);
         let name = match p.candidates.iter().find(|c| free(c)) {
             Some(name) => name.clone(),
@@ -2558,9 +2567,10 @@ pub fn translate_page(
         report,
         tokens: out.tokens.clone(),
         signs: switch_plan.signs(&used_gates),
-        recipe_names: (recipe_of.into_values())
+        recipe_names: (recipe_of.values().cloned())
             .chain(switch_plan.called(&used_gates).into_values())
             .collect(),
+        recipes: recipe_of.into_iter().collect(),
     })
 }
 

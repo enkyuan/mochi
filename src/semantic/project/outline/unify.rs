@@ -110,6 +110,13 @@ impl Around<'_> {
     }
 }
 
+impl Around<'_> {
+    /// Does a link lead to the one page that is shown where it stands?
+    fn is_current(&self, e: &Element) -> bool {
+        self.routes.len() == 1 && e.str("href").is_some() && !self.is_elsewhere(e)
+    }
+}
+
 /// The props of the components that this pass has made, by name.
 pub type Made<'a> = &'a dyn Fn(&str) -> Option<&'a [Prop]>;
 
@@ -274,9 +281,12 @@ fn is_text(n: &Node) -> bool {
 
 fn tokens(e: &Element) -> Vec<&str> {
     match e.attr("className") {
-        Some(
-            Value::Str(s) | Value::Class { base: s, .. } | Value::CurrentClass { base: s, .. },
-        ) => s.split_whitespace().collect(),
+        Some(Value::Str(s) | Value::Class { base: s, .. }) => s.split_whitespace().collect(),
+        // As it looks on most pages.
+        Some(Value::CurrentClass { base, other, .. }) => base
+            .split_whitespace()
+            .chain(other.split_whitespace())
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -467,18 +477,19 @@ impl<'a> Unifier<'a> {
         self.classes.0 += common.len();
         self.classes.1 += most;
         let base = common.join(" ");
-        if let Some(said) = values.iter().flatten().find_map(|v| match v {
-            Value::CurrentClass { said, .. } => Some(said),
-            _ => None,
-        }) {
+        if let Some(current) = (values.iter().flatten()).find(|v| v.is_current()) {
             let same = words.iter().all(|w| w.len() == common.len());
+            let Value::CurrentClass { said, other, .. } = current else {
+                return None;
+            };
             let fits = values.iter().enumerate().all(|(k, v)| match v {
-                Some(Value::CurrentClass { said: other, .. }) => other == said,
+                Some(Value::CurrentClass {
+                    said: s, other: o, ..
+                }) => (s, o) == (said, other),
                 Some(Value::Str(_)) | None => self.around[k].is_elsewhere(all[k]),
                 Some(_) => false,
             });
-            let said = said.clone();
-            return (same && fits).then_some(Some(Value::CurrentClass { base, said }));
+            return (same && fits).then(|| Some((*current).clone()));
         }
         let given: Vec<Option<Given>> = (words.iter().zip(&slots))
             .map(|(own, slot)| {
@@ -742,20 +753,32 @@ pub fn agree(a: &mut Element, b: &Element, around: &[Around<'_>; 2]) -> bool {
         return false;
     }
     let (a_elsewhere, b_elsewhere) = (elsewhere(a, 0), elsewhere(b, 1));
+    let (a_current, b_current) = (around[0].is_current(a), around[1].is_current(b));
     let of_a = a
         .attrs
         .iter_mut()
         .all(|own| match (&mut own.value, b.attr(&own.name)) {
             (Value::Code(x), Some(Value::Code(y))) => agree_code(x, y, around),
-            (Value::CurrentClass { base, .. }, Some(Value::Str(y))) => {
-                b_elsewhere && sorted(base) == sorted(y)
+            (Value::CurrentClass { base, said, other }, Some(Value::Str(y))) => {
+                let more = match (b_elsewhere, b_current) {
+                    (true, _) => other,
+                    (_, true) => said,
+                    _ => return false,
+                };
+                sorted(&format!("{base} {more}")) == sorted(y)
             }
-            (own @ Value::Str(_), Some(other @ Value::CurrentClass { base, .. })) => {
-                let same = matches!(own, Value::Str(x) if sorted(x) == sorted(base));
-                if same && a_elsewhere {
-                    *own = other.clone();
+            (own @ Value::Str(_), Some(value @ Value::CurrentClass { base, said, other })) => {
+                let more = match (a_elsewhere, a_current) {
+                    (true, _) => other,
+                    (_, true) => said,
+                    _ => return false,
+                };
+                let all = sorted(&format!("{base} {more}"));
+                let same = matches!(own, Value::Str(x) if sorted(x) == all);
+                if same {
+                    *own = value.clone();
                 }
-                same && a_elsewhere
+                same
             }
             (own, Some(other)) => own == other,
             (own, None) => own.is_current() && b_elsewhere,

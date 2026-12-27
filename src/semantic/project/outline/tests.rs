@@ -74,6 +74,43 @@ fn nav(here: usize) -> String {
     NAV.replace("HERE1", of(1)).replace("HERE2", of(2))
 }
 
+/// A link that has other classes on its own page has them by itself.
+#[test]
+fn the_current_link_may_look_quite_different() {
+    let nav = |here: usize| {
+        let of = |n: usize| {
+            if n == here {
+                "text-red"
+            } else {
+                "text-ink hover:text-red"
+            }
+        };
+        (NAV.replace("HERE1", &format!("className=\"p-2 {}\"", of(1))))
+            .replace("HERE2", &format!("className=\"p-2 {}\"", of(2)))
+    };
+    let main = |t: &str| format!("<main><h2>{t}</h2><p>One</p><p>Two</p></main>");
+    let pages = [
+        nav(0) + &main("Us"),
+        nav(1) + &main("Pay"),
+        nav(2) + &main("Ask"),
+    ];
+    let (files, report) = lay_out(&[
+        ("/", "home", &pages[0], &[]),
+        ("/pay", "pay", &pages[1], &[]),
+        ("/request", "request", &pages[2], &[]),
+    ]);
+    assert!(
+        report.shared[0].ends_with("site-header.tsx"),
+        "{:?}",
+        report.shared
+    );
+    let header = text(&files, "src/components/shared/site-header.tsx");
+    assert!(
+        header.contains("isCurrent('/pay') ? 'p-2 text-red' : 'p-2 text-ink hover:text-red'"),
+        "{header}"
+    );
+}
+
 /// The header is one file, and the link in it says where it is by itself.
 #[test]
 fn a_header_of_several_pages_is_one_file_that_knows_the_current_link() {

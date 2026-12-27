@@ -99,11 +99,45 @@ one stack and `--frozen-lockfile` stays valid. Nothing under `src/export*` is to
 | Root document | `src/routes/__root.tsx`: `HeadContent`, `Outlet`, `Scripts`, `<html>`/`<body>` attributes from the leaf route's loader |
 | Head | title, `meta`, canonical from the capture; icon links and JSON-LD from the mirrored HTML response with the same whitelist as `export::head` (mirrored, since that module is private to the exporter); a per-response `csp-nonce` meta is dropped |
 | Markup rules | whitespace collapses only on ASCII whitespace (or not at all, where the page's `white-space` keeps spaces or line breaks), literal `&amp;` text is escaped, `srcset` follows the HTML tokenization, `src`/`srcset`/`poster`/`use href` are mapped to the copied files, captured form values become `defaultValue`/`defaultChecked`; not emitted at all (and counted per reason): scripts, styles, framework runtime elements (`next-route-announcer`), elements with a `javascript:` URL, iframe content documents; neighbouring text nodes are one text; the text of a `<textarea>` is its `defaultValue`; attributes React cannot type on the element go through a `Record<string, string>` spread, in React's spelling; inline event handlers (`onclick="…"`) are not emitted; `style` attributes are dropped and counted; captured state-like classes stay on plain markup and are dropped only on parts of compositions |
-| Page | `src/pages/<route>.tsx`: the captured `<body>` as TSX with Base UI compositions and repeated-structure components in place; compositions that take page props (the dialog's `pathname`, hover-nav `dropdowns`) get their hooks and props there; a controlled tab set keeps its state in its composition and starts at the captured tab |
-| Components | `src/components/<route>/…`, data in `src/data/<route>/…` (namespaced per route so identical names never collide), wrappers in `src/components/ui/` |
+| Page | `src/pages/<route>.tsx`: the captured `<body>` as TSX, a list of named components (*How the source is laid out* below); compositions that take page props (the dialog's `pathname`, hover-nav `dropdowns`) get their hooks and props there; a controlled tab set keeps its state in its composition and starts at the captured tab |
+| Components | what one page shows in `src/components/<route>/…`, what several show in `src/components/shared/…`, drawings in `src/components/icons/…`, data in `src/data/<route>/…` or `src/data/shared/…`, wrappers in `src/components/ui/` |
 | Assets, fonts | files referenced by `src`/`srcset`/`poster` and by `url()` in the stylesheets (found with the CSS tokenizer) are copied byte for byte from the capture's `site/` to `public/<same path>`; an answer to a query string is named after the picture and size it was asked for (`/_image?href=/docs.webp&w=900` is `/docs-900w.webp`), and a file from another host is below `/external/<host>/`; references follow, in markup, styles and class names, and a `srcset` size the capture has no file for is left out; `.mochi/provenance/assets.json` lists source, size, SHA-256 and referrers, and what was not copied |
-| Styles | default: the `tokens` workstream's translation of each route's computed author styles (`translate`, per captured page) into Tailwind utilities and shared recipes, applied through `emit::StyleBridge` (`StylePlan::bridge()`). The bridge is asked for **every** emitted element, class-less ones and `<html>`/`<body>` (via `element_props`) included; `js-*` hook classes stay beside the translated classes. One central `src/styles/tokens.css`, the carried `@keyframes`/`@font-face`/`@property` rules (`at-rules.css`, one copy of each) and every route's recipes (`recipes.css`) are imported by `src/styles/app.css` (Tailwind theme and utilities, no preflight), so one Tailwind compilation resolves the `@apply`s. Recipe names are unique across routes (`StyleOptions::reserved_names`); per-route reports and class maps are under `.mochi/provenance/styles/`. `--captured-css` keeps the captured class names and imports the tokenized captured stylesheets instead (also the fallback, with a gap, when the translation fails). Static equality checks only; `url()` in an arbitrary-value class is copied as an asset |
+| Styles | default: the `tokens` workstream's translation of each route's computed author styles (`translate`, per captured page) into Tailwind utilities, applied through `emit::StyleBridge` (`StylePlan::bridge()`). The bridge is asked for **every** emitted element, class-less ones and `<html>`/`<body>` (via `element_props`) included; `js-*` hook classes stay beside the translated classes. One central `src/styles/tokens.css`, the carried `@keyframes`/`@font-face`/`@property` rules (`at-rules.css`, one copy of each) and the few looks that no utility can say (`recipes.css`, plain CSS) are imported by `src/styles/app.css` (Tailwind theme and utilities, no preflight). Recipe names are unique across routes (`StyleOptions::reserved_names`); per-route reports and class maps are under `.mochi/provenance/styles/`. `--captured-css` keeps the captured class names and imports the tokenized captured stylesheets instead (also the fallback, with a gap, when the translation fails). Static equality checks only; `url()` in an arbitrary-value class is copied as an asset |
 | Structure | the Base UI parts keep the captured element where it differs from the part's default tag, with the attributes only that element takes (`render={<a href="/plan" />}`, `<li />`, `<section />` …), and say so to Base UI (`nativeButton={false}`); an `id` stays where a link or a label of the page refers to it, `aria-labelledby` where it names something outside the control; the link of an accordion or toggle that only operates it loses its address; tabs that hold more than text or have attributes of their own are written out one by one; a bare link in a navigation list is a `NavigationMenu.Link` without an `Item` wrapper |
+
+### How the source is laid out
+
+The emitters write each page on its own, in one file and the files of its controls. Then
+`semantic::project::outline` reads all of it as syntax trees and lays it out for a reader:
+
+1. **What pages share is written once.** Components that several pages show become one file in
+   `src/components/shared/`: the header, the menus, the footer. Where they differ only in which
+   link is the current page, the component works that out from the address (`useIsCurrent`), so the
+   pages hand it nothing. A look that only plain CSS can say has one name on every page that has it.
+2. **Blocks that repeat are components with props.** Blocks of the same build become one component;
+   what they say differently are its props. Two components that are 80% alike are one too, as long
+   as that takes at most three props for classes, two for content and twelve in all. Three or more
+   have to save lines, a pair at least twelve, or they stay as they are.
+3. **Pages are lists of sections, and no file is longer than 300 lines.** A page's sections become
+   components, and what is still too long is split again at its largest parts. State and handlers
+   stay with their component and are handed down.
+
+Names come from the capture where it has any (`data-component`, a class such as `.site-footer`),
+else from the heading, the label or the text. They are a guess where a page gives little to go by:
+a card without a heading can be called `HomeCard2`.
+
+Not done: controls of one page that differ only in a text, such as the sections of a sidebar, stay
+one component each (`GuidesButton`, `HelpersButton`), and a header whose layout differs between
+pages is written for each layout.
+
+**The proof.** Every component made here is put back in its place, props filled in, and the result
+is compared element by element with what the emitters wrote. Every file is also read back after it
+is written. When either differs, the project keeps the files as the emitters wrote them, and the
+report says so under `layout`. That proves that the markup is the same, not that it is well named.
+
+`project.report.json` has the outcome under `layout`: what is shared, how often each component is
+used, which files are still over 300 lines. `MOCHI_NO_OUTLINE=1` leaves the step out, to compare a
+project with and without it.
 
 ### Controls that change their look
 
@@ -185,7 +219,8 @@ browser were **not** checked here.
 | Microsoft `/models` | 897 | 156 | 741 | 246 (20 / 226 / 0) | all | iframe 1, svg 24 |
 | Microsoft `/models/mai-cyber-1-1-flash` | 984 | 156 | 828 | 218 (21 / 197 / 0) | all | canvas 1, iframe 1, svg 28, video 1 |
 
-"In components" means rendered by a Base UI composition or a repeated-structure component,
+These counts are from before pages were laid out in components; a project's own report has its
+counts today. "In components" means rendered by a Base UI composition or a repeated-structure component,
 not that it is converted: the rest is a structural copy with the captured class names. Links
 are counted separately because Base UI has no link primitive; they are between 32 % (Garden
 home, 10 of 31) and 100 % (Garden article, 15 of 15) of the controls on these pages. No route was skipped. Assets not copied: Garden 17 (served from
@@ -204,8 +239,7 @@ bun benchmarks/src/parity/cli.ts run --inventory inv.json --reference http://127
   --candidate http://127.0.0.1:3101 --out .mochi/generated/parity-runs/<new> --profile core --project /new/dir/project
 ```
 
-Expect the first comparison to differ broadly: styles are statically checked only, behavior and
-motion are absent, and header/footer markup that is shared by the original is duplicated per route.
+Expect the first comparison to differ: styles are statically checked only, and motion is absent.
 
 ### Offline structure comparison
 
@@ -296,5 +330,5 @@ reimplemented) and how the frame-time and scroll inputs are taken. Needs review 
 | Canvas/WebGL → named modules with owned shader source, `mochi lift` geometry | `src/semantic/graphics/**` | `canvas` nodes, `surfaces`, `lift` manifests |
 | Reconstructed assets | `src/semantic/assets/**` | capture `site/` and `resources` |
 | Styles bridge | `impl StyleBridge` in `src/semantic/tokens/bridge.rs` | `semantic::tokens::TokenSet` |
-| Shared layout routes (header/footer duplicated per route today) | `src/semantic/layout/**` | the per-route component files `project` writes |
+| A layout route for the shared header and footer (each page places the shared components itself today) | `src/semantic/layout/**` | `src/components/shared/` as `project::outline` writes it |
 | Responsive variants (one evidence viewport per route today) | `src/semantic/responsive/**` | `Doc` per viewport from `evidence::load` |

@@ -8,7 +8,7 @@ use crate::evidence::operated::Recorded;
 use crate::semantic::tokens::css;
 use crate::semantic::tokens::styles::classes::TRANSITION_DEFAULTS;
 use crate::semantic::tokens::styles::names::Names;
-use crate::semantic::tokens::styles::run::{Source, StyleOptions, StylePlan, translate_page};
+use crate::semantic::tokens::styles::run::{HOOK, Source, StyleOptions, StylePlan, translate_page};
 use crate::semantic::tokens::styles::switches::Controls;
 use crate::semantic::tokens::styles::tailwind;
 use crate::semantic::tokens::verify::theme_definitions;
@@ -56,6 +56,7 @@ pub fn translate_routes(
     let mut tokens_css: Option<String> = None;
     let mut at_rules: Vec<String> = Vec::new();
     let mut at_seen: BTreeSet<String> = BTreeSet::new();
+    let mut recipes: BTreeMap<String, String> = BTreeMap::new();
     let mut recipes_css = String::new();
     let options = StyleOptions::standard();
     let mut source = Source::load(capture_dir, &options.tokens)?;
@@ -70,6 +71,7 @@ pub fn translate_routes(
             &StyleOptions {
                 tailwind_dir: tailwind_dir.clone(),
                 reserved_names: reserved.clone(),
+                known_recipes: recipes.clone(),
                 controls: rebuilt.controls,
                 recorded: rebuilt.recorded,
                 ..StyleOptions::standard()
@@ -94,10 +96,15 @@ pub fn translate_routes(
                 at_rules.push(text);
             }
         }
-        let recipes = file("src/styles/recipes.css");
-        if !recipes.trim().is_empty() {
-            recipes_css.push_str(&format!("/* {} */\n{recipes}\n", plan.path));
+        // A look that an earlier page has too is there already, under the same name.
+        let new = |css: &&String| !recipes.contains_key(*css);
+        let own: Vec<String> = (styles.recipes.keys().filter(new))
+            .map(|css| css.replace(HOOK, &styles.recipes[css]))
+            .collect();
+        if !own.is_empty() {
+            recipes_css.push_str(&format!("/* {} */\n{}\n", plan.path, own.concat()));
         }
+        recipes.extend(styles.recipes.clone());
         statuses.push((plan.path.clone(), styles.report.status.to_owned()));
         out.push(styles);
     }

@@ -265,7 +265,14 @@ impl Expander<'_> {
             Value::Flag | Value::Str(_) => v.clone(),
             Value::Code(c) => Value::Code(self.code(c, env, depth)?),
             Value::Nodes(n) => Value::Nodes(self.nodes(n, env, depth)?),
-            Value::Slot(slot) => return Ok(env.get(slot).cloned()),
+            // One text between the tags of a component is a string to it.
+            Value::Slot(slot) => match env.get(slot) {
+                Some(Value::Nodes(nodes)) => match &nodes[..] {
+                    [Node::Text(text)] => Value::Str(text.clone()),
+                    _ => Value::Nodes(nodes.clone()),
+                },
+                given => return Ok(given.cloned()),
+            },
             Value::Class { base, slot } => match env.get(slot) {
                 None => Value::Str(base.clone()),
                 Some(Value::Str(own)) => Value::Str(format!("{base} {own}")),
@@ -285,10 +292,12 @@ impl Expander<'_> {
                 };
                 match (v, path(href) == self.route) {
                     (Value::Current(said), true) => Value::Str(said.clone()),
-                    (Value::CurrentClass { base, said }, true) => {
+                    (Value::CurrentClass { base, said, .. }, true) => {
                         Value::Str(format!("{base} {said}"))
                     }
-                    (Value::CurrentClass { base, .. }, false) => Value::Str(base.clone()),
+                    (Value::CurrentClass { base, other, .. }, false) => {
+                        Value::Str(format!("{base} {other}").trim().to_owned())
+                    }
                     _ => return Ok(None),
                 }
             }

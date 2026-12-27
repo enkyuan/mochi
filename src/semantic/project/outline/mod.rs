@@ -368,14 +368,108 @@ fn mark_current(m: &mut Module) {
                 let (said, base): (Vec<&str>, Vec<&str>) =
                     value.split_whitespace().partition(|c| CURRENT.contains(c));
                 if let [said] = said[..] {
-                    let (base, said) = (base.join(" "), said.to_owned());
-                    a.value = Value::CurrentClass { base, said };
+                    a.value = Value::CurrentClass {
+                        base: base.join(" "),
+                        said: said.to_owned(),
+                        other: String::new(),
+                    };
                 }
             } else if says_current(&a.name, value) {
                 a.value = Value::Current(value.clone());
             }
         }
     });
+}
+
+/// The links of every list of links in some markup, the innermost list that holds them both.
+fn link_lists<'a>(e: &'a Element, out: &mut Vec<Vec<&'a Element>>) -> Vec<&'a Element> {
+    if e.tag == "a" && e.str("href").is_some() {
+        return vec![e];
+    }
+    let mut most = 0;
+    let mut links = Vec::new();
+    for n in &e.children {
+        if let Node::Element(child) = n {
+            let of_child = link_lists(child, out);
+            most = most.max(of_child.len());
+            links.extend(of_child);
+        }
+    }
+    if links.len() > most.max(1) {
+        out.push(links.clone());
+    }
+    links
+}
+
+/// The same list of links on several pages shows how the link to the page itself differs.
+fn learn_current(modules: &mut [Module]) {
+    type Looks<'a> = Vec<(usize, &'a Element)>;
+    let mut seen: BTreeMap<(Vec<&str>, usize), Looks<'_>> = BTreeMap::new();
+    for (i, m) in modules.iter().enumerate() {
+        let mut lists = Vec::new();
+        for root in m.roots() {
+            root.each(&mut |e| {
+                // Markup in the attributes of a component is reached by `each` alone.
+                if e.id.0 == root.id.0 || !e.is_html() {
+                    link_lists(e, &mut lists);
+                }
+            });
+        }
+        for list in lists {
+            let hrefs: Vec<&str> = list.iter().filter_map(|a| a.str("href")).collect();
+            for (k, a) in list.iter().enumerate() {
+                seen.entry((hrefs.clone(), k)).or_default().push((i, a));
+            }
+        }
+    }
+    let sorted = |classes: &str| {
+        let mut words: Vec<&str> = classes.split_whitespace().collect();
+        words.sort_unstable();
+        words.join(" ")
+    };
+    let same = |a: &str, b: &str| sorted(a) == sorted(b);
+    fn classes(a: &Element) -> Option<&str> {
+        a.str("className")
+    }
+    let mut marks: Vec<(tree::Id, Value)> = Vec::new();
+    for ((hrefs, k), looks) in &seen {
+        let own = |i: usize| modules[i].routes.contains(unify::path(hrefs[*k]));
+        let (here, there): (Vec<_>, Vec<_>) = looks.iter().partition(|(i, _)| own(*i));
+        let Some(other) = there.first().and_then(|(_, a)| classes(a)) else {
+            continue;
+        };
+        // Else it says something of the page, not of the link.
+        let is_one = |a: &Element| classes(a).is_some_and(|own| same(own, other));
+        if !there.iter().all(|(_, a)| is_one(a)) {
+            continue;
+        }
+        for (_, a) in here {
+            let Some(own) = classes(a).filter(|own| !same(own, other)) else {
+                continue;
+            };
+            let of = |all: &str, both: bool, second: &str| -> String {
+                let second: Vec<&str> = second.split_whitespace().collect();
+                let kept = all.split_whitespace();
+                let kept = kept.filter(|w| second.contains(w) == both);
+                kept.collect::<Vec<_>>().join(" ")
+            };
+            let value = Value::CurrentClass {
+                base: of(own, true, other),
+                said: of(own, false, other),
+                other: of(other, false, own),
+            };
+            marks.push((a.id, value));
+        }
+    }
+    for m in modules {
+        m.each_mut(&mut |e| {
+            if let Some((_, value)) = marks.iter().find(|(id, _)| id.0 == e.id.0)
+                && let Some(a) = e.attrs.iter_mut().find(|a| a.name == "className")
+            {
+                a.value = value.clone();
+            }
+        });
+    }
 }
 
 /// The word of a text that is a name of its own, as another one.
@@ -743,10 +837,10 @@ impl World<'_> {
                 for a in &mut e.attrs {
                     a.value = match &a.value {
                         Value::Current(said) => Value::Str(said.clone()),
-                        Value::CurrentClass { base, said } if own => {
-                            Value::Str(format!("{base} {said}").trim().to_owned())
+                        Value::CurrentClass { base, said, other } => {
+                            let more = if own { said } else { other };
+                            Value::Str(format!("{base} {more}").trim().to_owned())
                         }
-                        Value::CurrentClass { base, .. } => Value::Str(base.clone()),
                         _ => continue,
                     };
                 }
@@ -961,6 +1055,7 @@ pub fn outline(files: &mut BTreeMap<String, Vec<u8>>, pages: &[Page<'_>]) -> Res
         }
         mark_current(m);
     }
+    learn_current(&mut modules);
     let imported = (modules.iter().enumerate())
         .map(|(i, m)| (import_path(&m.file), i))
         .collect();

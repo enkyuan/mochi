@@ -39,20 +39,21 @@ fn shape(e: &Element) -> u64 {
             }
         }
     }
+    let sorted = |classes: &str| {
+        let mut words: Vec<&str> = classes.split_whitespace().collect();
+        words.sort_unstable();
+        words.join(" ")
+    };
     let mut h = DefaultHasher::new();
     e.tag.hash(&mut h);
     let mut attrs: Vec<(&str, String)> = (e.attrs.iter())
         .map(|a| {
             let value = match &a.value {
-                Value::Str(s) if a.name == "className" => {
-                    let mut words: Vec<&str> = s.split_whitespace().collect();
-                    words.sort_unstable();
-                    words.join(" ")
-                }
+                Value::Str(s) if a.name == "className" => sorted(s),
                 Value::Str(s) if is_drawing(&a.name) => s.clone(),
                 Value::Code(_) if a.name == "style" => String::new(),
                 Value::Code(c) => format!("{:?}", c.pieces),
-                Value::CurrentClass { base, .. } => base.clone(),
+                Value::CurrentClass { base, other, .. } => sorted(&format!("{base} {other}")),
                 _ => String::new(),
             };
             (a.name.as_str(), value)

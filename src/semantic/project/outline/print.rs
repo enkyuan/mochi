@@ -109,10 +109,10 @@ pub fn attr(a: &Attr, e: &Element, indent: usize) -> String {
                 ts_string_lit(said)
             )
         }
-        Value::CurrentClass { base, said } => {
-            let of = |classes: String| ts_string_lit(classes.trim());
-            let (own, base) = (of(format!("{base} {said}")), of(base.clone()));
-            format!("{name}={{isCurrent({}) ? {own} : {base}}}", href(e))
+        Value::CurrentClass { base, said, other } => {
+            let of = |more: &str| ts_string_lit(format!("{base} {more}").trim());
+            let (own, other) = (of(said), of(other));
+            format!("{name}={{isCurrent({}) ? {own} : {other}}}", href(e))
         }
         Value::Code(c) if name == "..." => format!("{{...{}}}", code(c, indent)),
         Value::Code(c) => format!("{name}={{{}}}", code(c, indent)),

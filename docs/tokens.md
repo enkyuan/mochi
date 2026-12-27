@@ -328,8 +328,8 @@ The 375×812 capture follows for widths 374–418 (Natural), 361–760 (Garden) 
 the run of width intervals that activate the same rules as the captured width; other widths use the
 primary capture's cascade.
 
-Assembling whole projects on 4 cores, controls included: Natural (3 pages) 64 s, astro.build
-(3 pages) 90 s. Before the overlap of two property names was remembered these took 4m27s and
+Assembling whole projects on 4 cores, controls included: Natural (3 pages) 113 s, astro.build
+(3 pages) 124 s, both at the same time. Before the overlap of two property names was remembered these took 4m27s and
 about 16 minutes. `MOCHI_TOKENS_THREADS=n` sets the worker count, `MOCHI_TOKENS_TIMING=1` prints the
 phases.
 
@@ -339,6 +339,9 @@ The check found real problems while it was built (Tailwind's `-z-1` is `calc(1 *
 
 ## Explicit gaps (also in every report)
 
+- `transition-transform` of Tailwind 4 also moves `translate`, `scale` and `rotate`. It is used for
+  a transition of `transform` alone, so an element that changes one of the three as well moves
+  there where the original jumped.
 - Pseudo-elements other than `::before`, `::after`, `::placeholder`, `::marker` and `::backdrop`
   (`::selection`, `::file-selector-button`), and state selectors on an ancestor
   (`.card:hover .title`), on a sibling (`.field:focus ~ .hint`) or on a pseudo-element, are not
