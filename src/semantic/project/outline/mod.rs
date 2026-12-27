@@ -631,6 +631,17 @@ impl World<'_> {
                 *code = own;
             }
         }
+        // Every page takes a shared component from the same file, so blocks that hold it are alike.
+        let files: Vec<String> = self.modules.iter().map(|m| import_path(&m.file)).collect();
+        for m in &mut self.modules {
+            for d in m.scope.values_mut() {
+                if let Decl::Import(i) = d
+                    && let Some(module) = self.imported.get(&i.from)
+                {
+                    i.from = files[*module].clone();
+                }
+            }
+        }
         // What has the same name by chance gets another. What most pages show keeps it.
         for i in 0..self.modules.len() {
             let name = self.modules[i].name.clone();

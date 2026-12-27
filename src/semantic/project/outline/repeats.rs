@@ -154,6 +154,10 @@ fn is_worth_it(u: &Unified, all: &[&Block<'_>], is_made: bool, of_pages: bool) -
     if u.slots.len() > MOST_PROPS || nodes > 2 || classes > 3 || drawn > 0 {
         return false;
     }
+    // What a reader expects to find once, however short it is.
+    if of_pages && matches!(u.root.tag.as_str(), "header" | "footer" | "nav") {
+        return true;
+    }
     let of_its_own = matches!(
         u.root.tag.as_str(),
         "a" | "button" | "li" | "article" | "svg" | "tr" | "picture" | "figure"
@@ -162,10 +166,6 @@ fn is_worth_it(u: &Unified, all: &[&Block<'_>], is_made: bool, of_pages: bool) -
     let is_part = u.root.tag.starts_with(|c: char| c.is_ascii_uppercase()) && !is_made;
     if !u.root.is_html() && !is_part || u.shared < 3 && lines(&u.root) < 6 && !of_its_own {
         return false;
-    }
-    // What a reader expects to find once, however short it is.
-    if of_pages && matches!(u.root.tag.as_str(), "header" | "footer" | "nav") {
-        return true;
     }
     let props: Vec<super::Prop> = (u.slots.iter().enumerate())
         .map(|(i, s)| super::Prop {

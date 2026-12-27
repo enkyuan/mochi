@@ -1274,6 +1274,9 @@ impl Speller {
                 components = sum;
             }
         }
+        if f.prefix == "shadow" {
+            components = lengths_first(components);
+        }
         let whole = text(&components);
         let named = |body: &str| format!("{}-{body}", f.prefix);
         let free = |key: &str| !self.theme.shadowed_keys.contains(key);
@@ -1402,6 +1405,23 @@ impl Speller {
             hint => named(&format!("[{hint}:{body}]")),
         })
     }
+}
+
+/// Tailwind takes `shadow-[rgba(..)_0_1px_2px]` for the colour of another shadow: the colour of
+/// the first shadow goes behind its lengths, where it means the same.
+fn lengths_first(mut value: Vec<Component>) -> Vec<Component> {
+    let is_color = |c: &Component| matches!(Vars::default().kind(c), Kind::Color);
+    if !matches!(&value[..], [color, space, _, ..] if is_color(color) && space.is_whitespace()) {
+        return value;
+    }
+    let comma = |c: &Component| matches!(c, Component::Tok(Tok::Comma));
+    let end = value.iter().position(comma).unwrap_or(value.len());
+    let color = value.remove(0);
+    value.insert(end - 1, color);
+    // The space that stood behind it.
+    let space = value.remove(0);
+    value.insert(end - 2, space);
+    value
 }
 
 /// A value by what it comes to; an animation or a list of columns by its words.

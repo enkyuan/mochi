@@ -289,6 +289,22 @@ fn recipe_names_that_tailwind_generates_css_for_are_not_used() {
     );
 }
 
+/// Tailwind reads a bracket that starts with a colour as the colour of another shadow.
+#[test]
+fn a_shadow_that_names_its_colour_first_is_a_shadow() {
+    let p = run(
+        &[(Some(1), "div", "a"), (Some(1), "div", "b")],
+        FONT,
+        &[
+            ".a { box-shadow: rgba(29, 43, 58, .25) 0 4px 16px }",
+            ".b { box-shadow: rgb(1, 2, 3) 0 0 0 1px inset, #00000073 0 2px 6px }",
+        ],
+    );
+    verified(&p);
+    assert!(p.classes[&2].contains("shadow-[0_"), "{}", p.classes[&2]);
+    assert!(p.classes[&3].contains("shadow-[0_"), "{}", p.classes[&3]);
+}
+
 /// What two pages show the same way has one name, or they could not share the component.
 #[test]
 fn a_page_uses_the_recipes_of_another_one_that_say_the_same() {

@@ -490,3 +490,27 @@ fn names_say_what_a_block_is() {
     );
     assert_eq!(names::page("pay"), "Pay");
 }
+
+/// A header that holds one component is still written once.
+#[test]
+fn a_short_header_is_shared_too() {
+    let sheet = (
+        "nav-sheet",
+        "export function NavSheet() {\n  return (\n    <div className=\"menu\">\n      <a href=\"/\">Home</a>\n    </div>\n  )\n}\n",
+    );
+    let page = |t: &str| format!("<header><NavSheet /></header><main><h1>{t}</h1></main>");
+    let (home, pay) = (page("Us"), page("Pay"));
+    let (files, report) = lay_out(&[
+        ("/", "home", &home, &[sheet]),
+        ("/pay", "pay", &pay, &[sheet]),
+    ]);
+    let pages = [
+        text(&files, "src/pages/home.tsx"),
+        text(&files, "src/pages/pay.tsx"),
+    ];
+    assert!(
+        pages.iter().all(|p| !p.contains("<header")),
+        "{report:?}\n{}",
+        pages[0]
+    );
+}

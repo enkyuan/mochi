@@ -13,7 +13,7 @@
   "src/semantic/project/outline/names.rs": 1,
   "src/semantic/project/outline/proof.rs": 2,
   "src/semantic/project/outline/repeats.rs": 2,
-  "src/semantic/project/outline/tests.rs": 21,
+  "src/semantic/project/outline/tests.rs": 22,
   "src/semantic/project/outline/tree.rs": 1,
   "src/semantic/project/outline/unify.rs": 6,
   "src/semantic/project/refs.rs": 1,
