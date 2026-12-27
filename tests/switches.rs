@@ -1695,3 +1695,58 @@ fn the_other_members_of_a_control_change_while_one_is_open() {
         assert_eq!(stats.changed_by_another_member, 0, "{open} {seen}");
     }
 }
+
+/// A switch that recolours the page reaches the menu that another control adds to it, and that
+/// menu is still no matter of its own button.
+#[test]
+fn what_one_control_adds_follows_the_other_controls() {
+    let page = page(
+        &[
+            (Some(1), "div", &[("class", "app")]),
+            (Some(2), "button", &[("aria-pressed", "false")]),
+            (Some(2), "button", &[("class", "opens")]),
+        ],
+        &[
+            ".entry { color: black }",
+            ".app--dark .entry { color: white }",
+        ],
+    );
+    let recorded = operated(
+        &page,
+        &[(2, "p", json!({"class": "entry"}), 20.0)],
+        &[
+            json!({"control": 4, "added": [{"node": 5, "before": null}]}),
+            json!({"control": 3, "changed": [
+                {"node": 3, "attribute": "aria-pressed", "before": "false", "after": "true"},
+                {"node": 2, "attribute": "class", "before": "app", "after": "app app--dark"},
+            ]}),
+        ],
+    );
+    let dark = Switch {
+        state: Some(1),
+        control: 1,
+        ..toggle(false, 3, None, "dark")
+    };
+    let p = plan_operated(&[page], vec![opener(0, 4, 0), dark], recorded);
+    proven(&p);
+    let entry = &p.classes[&5];
+    assert!(entry.contains("data-pressed"), "{entry}");
+    assert!(!entry.contains("data-popup-open"), "{entry}");
+}
+
+/// Something in front of an element that only narrow screens show is written for them.
+#[test]
+fn a_pseudo_element_of_another_width_is_written_for_that_width() {
+    let page = page(
+        &[(Some(1), "div", &[("class", "cell"), ("data-label", "Plan")])],
+        &["@media (max-width: 700px) { .cell::before { content: attr(data-label); color: red } }"],
+    );
+    let p = plan(&[page], Vec::new());
+    proven(&p);
+    let recipes = &p.files["src/styles/recipes.css"];
+    let at = recipes.find("::before");
+    let written = &recipes[at.unwrap_or_else(|| panic!("{recipes}"))..];
+    assert!(written.contains("color: red"), "{written}");
+    assert!(written.contains("(width >= 701px)"), "{written}");
+    assert!(written.contains("content: revert"), "{written}");
+}

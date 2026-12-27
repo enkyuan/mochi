@@ -150,7 +150,13 @@ it had then:
   `group-has-data-popup-open/page:overflow-hidden`. They name the control
   (`group-has-[:where(.search-dialog)[data-popup-open]]/page:`) where another one like it does
   something else.
-- **Several controls** that do the same share one component. Those that do not get one each.
+- **Several controls** that do the same share one component. Those that do not get one each. A
+  button elsewhere on the page that opens the same dialog is tied to it by a handle
+  (`createHandle()`).
+- **A control right inside another**, such as tabs that are themselves the panel of a question, is
+  written inside it. The element they share belongs to the outer one.
+- **A tip and a click** on one button are both written. The buttons of a form keep their `name` and
+  value, so the form sends what it did.
 - **What the browser does by itself** it goes on doing: `<details>`, `popover` with `popovertarget`,
   native inputs, and `<dialog>`, whose buttons say `command="show-modal"` and `commandfor`
   ([supported by the current browsers](https://developer.mozilla.org/en-us/docs/web/api/invoker_commands_api)).

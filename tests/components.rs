@@ -526,6 +526,9 @@ fn options_in_groups_keep_their_groups() {
             "<ComboboxTrigger",
         ],
     );
+    // What the button opens is the list of the field, not one more.
+    assert!(!city.contains("role=\"listbox\""), "{city}");
+    assert_eq!(city.matches("Vienna").count(), 1, "{city}");
 }
 
 #[test]

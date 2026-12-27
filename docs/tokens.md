@@ -259,7 +259,9 @@ plain CSS need nothing.
 2. **Placement.** Mobile-first deltas: the narrowest layer is the base; each wider interval adds
    `min-[Wpx]:` utilities for what changed (a declaration that disappears becomes `revert`);
    state layers add `hover:` … utilities for what the state changes, carrying overrides across
-   intervals until a delta cancels them. `focus-visible` builds on `focus`.
+   intervals until a delta cancels them. `focus-visible` builds on `focus`. What a control changes
+   is written only for the widths at which it does, with an upper bound where it ends
+   (`max-[1200px]:data-open:p-2`), in recipes as well.
 3. **Controls.** `StyleOptions::switches` names the controls of the page that will be operated
    at run time and which attribute says so on each part (`styles::switches`; `<details>` is found
    without being named). The original says "open" its own way: a class (`is-open`,
@@ -275,7 +277,8 @@ plain CSS need nothing.
    part, `open:` and `group-open/details:` for `<details>`. An element that holds the control, or
    stands beside it, asks for the attribute of what was operated: `has-data-popup-open:`,
    `group-has-data-popup-open/page:`, and `group-has-data-[value=tiles]/articles:` for one member
-   of several. When other controls carry the same attribute and do something else, the name of the
+   of several; the emitters write that attribute only where a look asks for it, and as
+   `data-choice` or another name where the page itself uses `data-value`. When other controls carry the same attribute and do something else, the name of the
    component's class is part of the question
    (`group-has-[:where(.search-dialog)[data-popup-open]]/page:`). How the other members look while
    one is on asks for both: `group-has-data-open/faq-list:group-not-data-open/faq-item:` greys the
@@ -293,7 +296,8 @@ plain CSS need nothing.
    `px-4`, not `is-open`) share a recipe named after it; elements with pseudo-elements or
    unorderable declarations get a plain-CSS recipe on the same hook. When no component class
    exists the hook is `styled-<tag>`; name clashes are separated by the parent's component class
-   and, last, a numeric suffix (both counted in the report).
+   and, last, a numeric suffix (both counted in the report); where that would be a utility of
+   Tailwind (`col-2`) the name starts with `styled-`.
 
 ## Equality
 
@@ -353,6 +357,11 @@ The check found real problems while it was built (Tailwind's `-z-1` is `calc(1 *
   - A control nobody named in `StyleOptions::switches` keeps the captured state.
   - What a control changes elsewhere on the page is left out where nothing tells it from another
     control of its kind, or where it would change too much of the page (`left_out_elsewhere`).
+    It also ends when the control leaves the page, as a switch in a menu does when the menu shuts.
+  - Two controls that change the same thing each have their own look; the look of both at once is
+    not worked out when the original has a rule for just that.
+  - A stylesheet that arrives only when something opens, as libraries that write their styles from
+    a script do, is not captured. What it styles keeps the styles of the page around it.
   - When neither the stylesheets nor another member say how a hidden part looks when shown, what
     hides it is dropped and the report lists the part (`shown_by_assumption`). A part for which
     nothing changes is listed too (`without_a_second_look`).

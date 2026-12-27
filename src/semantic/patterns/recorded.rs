@@ -1073,10 +1073,12 @@ fn owner(matches: &[Match], control: NodeId) -> Option<(usize, Option<String>)> 
         let operated = ["Tab", "Toggle", "Radio", "Trigger", "Input", "Root", ""];
         let mut parts = m.parts.iter();
         let at = parts.position(|p| p.node == control && operated.contains(&p.part.as_str()))?;
-        // The trigger of an accordion goes by the key of its item.
+        // The trigger of an accordion goes by the key of its item; the items of a list are none.
+        let keyed_by_item = m.primitive == Primitive::Accordion;
         let triggers = m.parts[..at].iter().filter(|p| p.part == "Trigger");
         let nth = triggers.count();
-        let item = m.parts.iter().filter(|p| p.part == "Item").nth(nth);
+        let mut items = m.parts.iter().filter(|p| keyed_by_item && p.part == "Item");
+        let item = items.nth(nth);
         let key = m.parts[at].key.clone();
         Some(key.or_else(|| item.and_then(|i| i.key.clone())))
     };
@@ -1103,6 +1105,11 @@ pub(super) fn attach(doc: &Doc, matches: &mut [Match], tips: Vec<Tip>) {
             continue;
         };
         let m = &mut matches[at];
+        // The button of a field opens the list that the field does.
+        let is_button = |p: &Part| p.part == "Trigger" && p.node == state.control;
+        if m.primitive == Primitive::Combobox && m.parts.iter().any(is_button) {
+            continue;
+        }
         // What the page has at rest is what the member shows that is on then, however the page
         // writes it once more.
         let one = matches!(

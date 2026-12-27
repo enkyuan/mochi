@@ -23,6 +23,17 @@ Additional unpublished changes:
   Combobox, Field, Menu, Menubar, Popover, RadioGroup, Select and Tooltip are Base UI components in
   the project; before, they were recognized and left as plain markup. The browser's own `<dialog>`,
   `popover` and `<details>` stay what they are, and open without a script.
+- While controls are operated, a page can only read from its site: requests that change something,
+  messages, downloads, new windows and leaving the page are stopped, and consent banners are left
+  alone. A problem while operating never costs the capture.
+- Questions without elements around them, tabs without roles, filter chips, dialogs that a page
+  keeps in its markup, a tip on a button that also opens something, options and menu entries in
+  groups or with marks, and fields that take several choices are recognized too. Several buttons can
+  open one dialog, and chosen values reach the form around them.
+- What a page says is only ever text in the project: a name or a label can no longer become code.
+  Names in other scripts are spelled out in Latin letters (new dependency: `deunicode`).
+- What a control changes is written for the screen widths at which it does, also in a pseudo-element
+  that only some widths show, and reaches what other controls added to the page.
 - `::placeholder`, `::marker` and `::backdrop` rules of a site reach the rebuilt page.
 - `mochi clone` slows down when a site answers HTTP 429 and stops asking one that keeps refusing.
   An error or bot-check page can no longer be saved as one size of a page that was real before.
