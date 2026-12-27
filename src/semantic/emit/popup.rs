@@ -1,18 +1,20 @@
 //! What a control opens: a list, a menu, a dialog, a tip. The page at rest does not have it, or
 //! has it out of sight. The component puts it where the page has it while it is open, with the
 //! markup it had then.
+use super::choice::in_a_form;
 use super::draft::Draft;
 use super::effects::Says;
-use super::jsx::prop;
+use super::jsx::{Insert, indented, prop};
 use super::naming::names;
-use super::patterns::{Comp, Cx, element, indent_block, laid_out, plain_label};
+use super::patterns::{Comp, Cx, element, laid_out, parts};
 use super::region::{Point, is_page};
-use super::ts::{ident, kebab, ts_string};
+use super::ts::{ident, kebab};
 use crate::evidence::operated::{Action, State};
 use crate::semantic::ir::{Doc, NodeId, Rect, is_blank};
 use crate::semantic::patterns::{
-    Match, NATIVE_DIALOG, Part, Primitive, floats, is_in_sight, placed_by_script,
+    Match, NATIVE_DIALOG, Part, Primitive, Tip, floats, is_in_sight, placed_by_script,
 };
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone)]
 pub(super) struct Popup {
@@ -82,7 +84,12 @@ pub(super) fn is_native(m: &Match) -> bool {
 
 /// Attributes for the elements of the page that have to do with a window that the browser has
 /// itself: its buttons then open and close it without a script. `Err` says why they cannot.
-pub(super) fn commands(doc: &Doc, m: &Match) -> Result<Vec<(NodeId, String)>, String> {
+/// `given`: the ids that other windows got here.
+pub(super) fn commands(
+    doc: &Doc,
+    m: &Match,
+    given: &mut BTreeSet<String>,
+) -> Result<Vec<(NodeId, String)>, String> {
     let nodes = |name: &str| {
         let parts = m.parts.iter().filter(|p| p.part == name).map(|p| p.node);
         parts.collect::<Vec<NodeId>>()
@@ -106,7 +113,9 @@ pub(super) fn commands(doc: &Doc, m: &Match) -> Result<Vec<(NodeId, String)>, St
                 .own
                 .map_or("dialog".to_owned(), |(name, _)| kebab(&name));
             let mut all = std::iter::once(name.clone()).chain((2..).map(|n| format!("{name}-{n}")));
-            let id = all.find(|id| !doc.by_id.contains_key(id)).unwrap_or(name);
+            let free = |id: &String| !doc.by_id.contains_key(id) && !given.contains(id);
+            let id = all.find(free).unwrap_or(name);
+            given.insert(id.clone());
             out.push((m.root, prop("id", &id)));
             id
         }
@@ -150,10 +159,9 @@ pub(super) fn popups(doc: &Doc, m: &Match) -> Vec<Popup> {
         } else {
             // What lies over the page behind it comes and goes with it.
             let behind = m.parts.iter().filter(|p| p.part == "Backdrop");
-            popup
-                .roots
-                .extend(behind.map(|p| p.node).filter(|n| *n < doc.at_rest));
-            popup.roots.sort_unstable();
+            popup.roots.extend(behind.map(|p| p.node));
+            let place = |n: &NodeId| (*n < doc.at_rest && *n >= surface.node, *n);
+            popup.roots.sort_unstable_by_key(place);
             // Base UI's own place for it is as good as the one it has.
             if popup.roots.iter().all(|r| stands_anywhere(doc, *r)) {
                 popup.place = None;
@@ -169,6 +177,19 @@ pub(super) fn popups(doc: &Doc, m: &Match) -> Vec<Popup> {
         new
     });
     first.filter_map(of).collect()
+}
+
+/// What stands beside a control while the pointer is on it.
+pub(super) fn tip(doc: &Doc, tip: &Tip) -> Option<Popup> {
+    let (roots, place) = added_with(doc, &doc.states()[tip.state], tip.surface)?;
+    Some(Popup {
+        key: None,
+        trigger: tip.control,
+        surface: tip.surface,
+        roots,
+        state: Some(tip.state),
+        place: Some(place).filter(|p| !is_page(doc, p.node())),
+    })
 }
 
 /// Does an element of the page itself, in no other, have a place that does not depend on what is
@@ -386,6 +407,16 @@ impl Draft<'_, '_> {
         popup.at_rest(self.cx.doc) && self.m.primitive != Primitive::Select
     }
 
+    /// Do not write a popup where the page has it when it goes to the end of the page.
+    fn leave(&mut self, popup: &Popup) {
+        let doc = self.cx.doc;
+        let here = popup.roots.iter().filter(|r| **r < doc.at_rest);
+        if popup.place.is_none() {
+            let gone = here.map(|r| (*r, String::new()));
+            self.jsx.overrides.extend(gone);
+        }
+    }
+
     /// What the caller of `Portal` says about where it goes. `name`: of the variable that holds
     /// the element of that place.
     fn container(&mut self, popup: &Popup, name: &str) -> Vec<String> {
@@ -395,11 +426,17 @@ impl Draft<'_, '_> {
         let Some(place) = popup.place else {
             return Vec::new();
         };
-        for root in popup
-            .roots
+        // Another one can go to the same place.
+        let known = self
+            .places
             .iter()
-            .filter(|r| at_rest && **r != popup.surface)
-        {
+            .find(|(at, _, for_kept)| *at == place && (!kept || *for_kept));
+        if let Some((_, name, _)) = known {
+            return vec![format!("container={{{name}}}")];
+        }
+        self.places.push((place, name.to_owned(), kept));
+        let behind = popup.roots.iter().filter(|r| **r != popup.surface);
+        for root in behind.filter(|r| at_rest && **r < doc.at_rest) {
             self.jsx.overrides.insert(*root, String::new());
         }
         // One that is mounted with the page needs the element in its first state.
@@ -440,7 +477,7 @@ impl Draft<'_, '_> {
                             .inserts
                             .entry((parent, before))
                             .or_default()
-                            .push(here);
+                            .push(Insert::Markup(here));
                     }
                     Point::Node(node) => {
                         self.jsx.overrides.insert(node, here);
@@ -487,6 +524,7 @@ impl Draft<'_, '_> {
             let indent = if window { 1 } else { 2 };
             roots.map(|r| self.jsx.render(*r, indent)).collect()
         });
+        self.leave(popup);
         let mut attrs = self.container(popup, place);
         attrs.push("className=\"contents\"".to_owned());
         if self.is_kept(popup) {
@@ -509,188 +547,6 @@ impl Draft<'_, '_> {
         element(&portal, &attrs, Some(&positioner), 0)
     }
 
-    /// The parts of a menu, from the inside out.
-    fn menu(&mut self, menu: NodeId) {
-        let doc = self.cx.doc;
-        let within = |n: NodeId| {
-            let mut around = doc.ancestors(n);
-            around.find(|a| doc.node(*a).role() == Some("menu")) == Some(menu)
-        };
-        let p = Primitive::Menu;
-        let mut items: Vec<Part> = self
-            .m
-            .parts
-            .iter()
-            .filter(|i| within(i.node))
-            .cloned()
-            .collect();
-        let radios: Vec<NodeId> = (items.iter())
-            .filter(|i| i.part == "RadioItem")
-            .map(|i| i.node)
-            .collect();
-        items.sort_by_key(|i| std::cmp::Reverse(i.node));
-        for item in &items {
-            // Another menu opens from it, which is a component of its own.
-            if self.jsx.overrides.contains_key(&item.node) {
-                continue;
-            }
-            let on = doc.node(item.node).aria_bool("aria-checked") == Some(true);
-            let own = match item.part.as_str() {
-                "RadioItem" => vec![prop("value", item.key.as_deref().unwrap_or(""))],
-                "CheckboxItem" => vec![format!("defaultChecked={{{on}}}")],
-                "Item" | "LinkItem" | "Separator" => Vec::new(),
-                _ => continue,
-            };
-            self.put(item.node, p, &item.part, &own);
-        }
-        if radios.is_empty() {
-            return;
-        }
-        let checked = (items.iter())
-            .filter(|i| i.part == "RadioItem")
-            .find(|i| doc.node(i.node).aria_bool("aria-checked") == Some(true));
-        let own: Vec<String> = (checked.and_then(|i| i.key.as_deref()))
-            .map(|key| prop("defaultValue", key))
-            .into_iter()
-            .collect();
-        let around = doc.lowest_common_ancestor(&radios).unwrap_or(menu);
-        if around != menu && doc.node(around).role() == Some("group") {
-            self.put(around, p, "RadioGroup", &own);
-        } else {
-            let group = self.part_of(p, "RadioGroup");
-            let mut attrs = own;
-            attrs.push("className=\"contents\"".to_owned());
-            let inside = element(&group, &attrs, Some(&self.jsx.children(menu, 1)), 1);
-            let popup = self.written(menu, p, "Popup", &[], Some(&inside));
-            self.jsx.overrides.insert(menu, popup);
-        }
-    }
-
-    /// The options of a list. The component maps over them when they differ only in their words.
-    fn options(&mut self, list: NodeId) -> Result<(), String> {
-        let doc = self.cx.doc;
-        let p = self.m.primitive;
-        let all: Vec<Part> = (self.m.parts.iter())
-            .filter(|i| i.part == "Item" && doc.is_ancestor(list, i.node))
-            .cloned()
-            .collect();
-        if all.is_empty() || all.iter().any(|i| i.key.is_none()) {
-            return Err("the page does not have the options of the list".into());
-        }
-        let key = |i: &Part| ts_string(i.key.as_deref().unwrap_or(""));
-        let label = |i: &Part| ts_string(&doc.visible_text(i.node, 200));
-        let rows: String = (all.iter())
-            .map(|i| format!("  {{ value: {}, label: {} }},\n", key(i), label(i)))
-            .collect();
-        self.above
-            .push_str(&format!("\nconst items = [\n{rows}]\n"));
-        let parent = |i: &Part| doc.node(i.node).parent;
-        let plain = |i: &Part| {
-            let differs = |a: &str| {
-                !matches!(a, "id" | "class" | "role" | "tabindex" | "type" | "value")
-                    && !a.starts_with("data-")
-                    && !a.starts_with("aria-")
-            };
-            plain_label(doc, i.node).is_some()
-                && doc.element_children(i.node).next().is_none()
-                && !doc.node(i.node).attrs.keys().any(|a| differs(a))
-        };
-        let first = &all[0];
-        let same = |i: &Part| {
-            parent(i) == parent(first)
-                && doc.node(i.node).tag == doc.node(first.node).tag
-                && self.jsx.class_value(i.node) == self.jsx.class_value(first.node)
-        };
-        let holds = parent(first).map_or(0, |list| doc.element_children(list).count());
-        let mapped = holds == all.len() && all.iter().all(|i| plain(i) && same(i));
-        if p == Primitive::Combobox {
-            if !mapped {
-                self.gaps.push("the options of the list differ in more than their words: all are written like the first, with their words alone".into());
-            }
-            let own = ["key={item.value}".to_owned(), "value={item}".to_owned()];
-            let item = self.written(first.node, p, "Item", &own, Some("  {item.label}\n"));
-            let list = parent(first).unwrap_or(list);
-            let each = format!(
-                "{{(item: (typeof items)[number]) => (\n{})}}\n",
-                indent_block(&item, 1)
-            );
-            self.over_children(list, &each);
-            return Ok(());
-        }
-        if mapped {
-            let own = [
-                "key={item.value}".to_owned(),
-                "value={item.value}".to_owned(),
-            ];
-            let item = self.written(first.node, p, "Item", &own, Some("  {item.label}\n"));
-            let each = format!("{{items.map((item) => (\n{}))}}\n", indent_block(&item, 1));
-            self.over_children(parent(first).unwrap_or(list), &each);
-            return Ok(());
-        }
-        let parts = self.m.parts.iter();
-        let mut parts: Vec<Part> = (parts.filter(|i| doc.is_ancestor(list, i.node)))
-            .cloned()
-            .collect();
-        parts.sort_by_key(|i| std::cmp::Reverse(i.node));
-        for part in &parts {
-            let own = match part.part.as_str() {
-                "Item" => vec![prop("value", part.key.as_deref().unwrap_or(""))],
-                "Group" | "GroupLabel" => Vec::new(),
-                _ => continue,
-            };
-            self.put(part.node, p, &part.part, &own);
-        }
-        Ok(())
-    }
-
-    /// Let `markup` stand for everything an element holds.
-    fn over_children(&mut self, node: NodeId, markup: &str) {
-        let children = self.cx.doc.node(node).children.clone();
-        let mut markup = Some(markup.to_owned());
-        for child in children {
-            match self.cx.doc.node(child).is_element() {
-                true => self
-                    .jsx
-                    .overrides
-                    .insert(child, markup.take().unwrap_or_default()),
-                false => self.jsx.text_slots.insert(child, String::new()),
-            };
-        }
-    }
-
-    /// The text of a button that says which option is chosen.
-    fn value(&mut self) {
-        let doc = self.cx.doc;
-        let Some(text) = self
-            .m
-            .parts
-            .iter()
-            .find(|p| p.part == "Value")
-            .map(|p| p.node)
-        else {
-            return;
-        };
-        let around = doc.node(text).parent.filter(|p| {
-            let alone = doc
-                .node(*p)
-                .children
-                .iter()
-                .all(|c| *c == text || doc.node(*c).text.as_deref().is_some_and(is_blank));
-            alone && !self.cx.is_part(*p)
-        });
-        let p = self.m.primitive;
-        match around {
-            Some(around) => {
-                let markup = self.written(around, p, "Value", &[], Some(""));
-                self.jsx.overrides.insert(around, markup);
-            }
-            None => {
-                let name = self.part("Value");
-                self.jsx.text_slots.insert(text, format!("<{name} />"));
-            }
-        }
-    }
-
     /// What a popup that the page has all the time needs so that it is there while it is closed,
     /// the way it was.
     fn closed(&self, popup: &Popup) -> Vec<String> {
@@ -705,9 +561,22 @@ impl Draft<'_, '_> {
     fn there(&self, popup: &Popup, part: NodeId) -> Vec<String> {
         let doc = self.cx.doc;
         let window = matches!(self.m.primitive, Primitive::Dialog | Primitive::AlertDialog);
-        match window && popup.at_rest(doc) && laid_out(doc, part) {
+        match window && popup.at_rest(doc) && part < doc.at_rest && laid_out(doc, part) {
             true => vec!["hidden={false}".to_owned()],
             false => Vec::new(),
+        }
+    }
+
+    /// Something that comes with a popup and that Base UI has in the page all the time: `hidden`
+    /// alone does not take one out of sight that is laid out in some way of its own.
+    fn is_out(&mut self, popup: &Popup, part: NodeId) {
+        let doc = self.cx.doc;
+        let display = doc.node(part).style("display");
+        if part >= doc.at_rest && self.is_kept(popup) && display.is_some_and(|d| d != "block") {
+            let class = self.jsx.class_value(part);
+            self.jsx
+                .classes
+                .insert(part, format!("{class} data-closed:hidden"));
         }
     }
 
@@ -729,6 +598,7 @@ impl Draft<'_, '_> {
             // The capture had another component written there.
             if behind || !self.jsx.overrides.contains_key(&part.node) {
                 let own = if behind {
+                    self.is_out(popup, part.node);
                     self.there(popup, part.node)
                 } else {
                     Vec::new()
@@ -744,6 +614,29 @@ impl Draft<'_, '_> {
         self.put(popup.surface, self.m.primitive, "Popup", &own);
     }
 
+    /// The control that `markup` is, with the tip it has while the pointer is on it.
+    pub fn tipped(&mut self, node: NodeId, markup: String) -> String {
+        let Some(tip) = self.plan.tips.iter().find(|t| t.trigger == node) else {
+            return markup;
+        };
+        let p = Primitive::Tooltip;
+        self.unplace(tip);
+        let role = self.cx.doc.node(tip.surface).attr("role");
+        let role = role.filter(|r| *r == "tooltip");
+        let own: Vec<String> = role.map(|r| format!("role=\"{r}\"")).into_iter().collect();
+        self.put(tip.surface, p, "Popup", &own);
+        let place = match tip.place {
+            Some(_) => self.variable("tipPlace"),
+            None => String::new(),
+        };
+        let portal = self.portal(p, tip, &place);
+        let mut own: Vec<String> = HOVER.split(' ').map(str::to_owned).collect();
+        own.push(format!("render={{\n{}    }}", indented(&markup, 3)));
+        let trigger = element(&self.part_of(p, "Trigger"), &own, None, 1);
+        let inside = trigger + &indented(&portal, 1);
+        element(&self.part_of(p, "Root"), &[], Some(&inside), 0)
+    }
+
     /// Does the page keep the visitor from scrolling while this is open?
     fn holds_the_page(&self, popup: &Popup) -> bool {
         let Some(state) = popup.state else {
@@ -756,6 +649,31 @@ impl Draft<'_, '_> {
                     || c.attribute == "data-scroll-locked")
         })
     }
+}
+
+/// [`Draft::tipped`] for a component that is not written as a draft. `also`: the parts it has to
+/// import then, and what it does not say.
+pub(super) fn with_tip(
+    cx: &Cx<'_>,
+    m: &Match,
+    node: NodeId,
+    markup: String,
+    (parts, gaps): (&mut BTreeMap<Primitive, BTreeSet<String>>, &mut Vec<String>),
+) -> String {
+    let mut tips = cx.plans[&m.id].tips.iter();
+    let Some(tip) = tips.find(|t| t.trigger == node) else {
+        return markup;
+    };
+    if tip.place.is_some() {
+        gaps.push("the tip that one of them has while the pointer is on it is not written".into());
+        return markup;
+    }
+    let mut draft = Draft::new(cx, m);
+    let markup = draft.tipped(node, markup);
+    for (p, names) in draft.ui {
+        parts.entry(p).or_default().extend(names);
+    }
+    markup
 }
 
 /// A control with one popup.
@@ -786,12 +704,11 @@ pub(super) fn popup(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> 
     };
     match p {
         Primitive::Select | Primitive::Combobox => {
-            draft.options(popup.surface)?;
-            root.insert(0, "items={items}".to_owned());
-            let chosen = m.props.get("defaultValue");
+            let mut told = draft.options(popup.surface)?;
+            told.extend(in_a_form(doc, popup.trigger));
+            root.splice(0..0, told);
             if p == Primitive::Select {
                 draft.value();
-                root.extend(chosen.map(|key| prop("defaultValue", key)));
                 let own = draft.closed(popup);
                 draft.put(popup.surface, p, "Popup", &own);
             } else {
@@ -799,7 +716,7 @@ pub(super) fn popup(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> 
                 let list = draft.written(popup.surface, p, "List", &own, None);
                 let around = draft.part("Popup");
                 let class = ["className=\"contents\"".to_owned()];
-                let around = element(&around, &class, Some(&indent_block(&list, 1)), 0);
+                let around = element(&around, &class, Some(&indented(&list, 1)), 0);
                 draft.jsx.overrides.insert(popup.surface, around);
             }
         }
@@ -823,10 +740,17 @@ pub(super) fn popup(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> 
         root.push("modal={false}".to_owned());
     }
     if hovered && !submenu {
-        if p != Primitive::Tooltip {
-            trigger.push("openOnHover".to_owned());
+        match p {
+            Primitive::Popover | Primitive::Menu => trigger.push("openOnHover".to_owned()),
+            Primitive::Tooltip => {}
+            _ => draft.gaps.push(
+                "the original opens it while the pointer is on its control, this one on a click"
+                    .into(),
+            ),
         }
-        trigger.extend(HOVER.split(' ').map(str::to_owned));
+        if matches!(p, Primitive::Popover | Primitive::Menu | Primitive::Tooltip) {
+            trigger.extend(HOVER.split(' ').map(str::to_owned));
+        }
     }
     let portal = draft.portal(p, popup, "place");
     let part = match p {
@@ -835,11 +759,25 @@ pub(super) fn popup(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> 
         _ => "Trigger",
     };
     let inside = (part == "Input").then_some("");
+    // The button beside a field that opens the same list.
+    if let Some(button) = parts(m, "Trigger").first().filter(|_| part == "Input") {
+        draft.put(button.node, p, "Trigger", &[]);
+    }
     let control = draft.written(popup.trigger, p, part, &trigger, inside);
+    let control = draft.tipped(popup.trigger, control);
     draft
         .jsx
         .overrides
         .insert(popup.trigger, format!("{control}{portal}"));
+    // Its other buttons stand elsewhere on the page.
+    let mut others = cx.a.recognition.matches.iter();
+    if others.any(|o| o.opens == Some(m.id) && cx.plans.contains_key(&o.id)) {
+        let (handle, create) = (ident(name), draft.part("Handle"));
+        draft
+            .above
+            .push_str(&format!("\nexport const {handle} = {create}()\n"));
+        root.push(format!("handle={{{handle}}}"));
+    }
     let root_part = draft.part(if submenu { "SubmenuRoot" } else { "Root" });
     let inside = draft.region(3);
     let markup = element(&root_part, &root, Some(&inside), 2);
@@ -866,16 +804,19 @@ pub(super) fn menubar(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String
         if !draft.jsx.overrides.contains_key(&popup.surface) {
             draft.put(popup.surface, Primitive::Menu, "Popup", &[]);
         }
-        let place = format!("{}Place", ident(popup.key.as_deref().unwrap_or("menu")));
+        let name = ident(popup.key.as_deref().unwrap_or(""));
+        let name = if name.is_empty() { "menu" } else { &name };
+        let place = draft.variable(&format!("{name}Place"));
         let portal = draft.portal(Primitive::Menu, popup, &place);
         let control = draft.written(popup.trigger, Primitive::Menu, "Trigger", &[], None);
+        let control = draft.tipped(popup.trigger, control);
         let root = draft.part_of(Primitive::Menu, "Root");
         let own: &[String] = if free {
             &["modal={false}".to_owned()]
         } else {
             &[]
         };
-        let inside = indent_block(&format!("{control}{portal}"), 1);
+        let inside = indented(&format!("{control}{portal}"), 1);
         let markup = element(&root, own, Some(&inside), 0);
         draft.jsx.overrides.insert(popup.trigger, markup);
     }
@@ -918,12 +859,10 @@ pub(super) fn navigation(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, Str
         .filter_map(|p| p.key.clone())
         .collect();
     if !draft.plan.effects.is_empty() {
-        draft.state("value", "<string | null>(null)");
-        let shown = m.shown.iter().filter_map(|s| s.key.clone()).collect();
-        draft.follow(&Says::OneOf(&keys, shown));
+        draft.one_of(&keys, None);
         root.extend([
             "value={value}".to_owned(),
-            "onValueChange={setValue}".to_owned(),
+            "onValueChange={(next) => setValue(next as Value | null)}".to_owned(),
         ]);
     }
     if draft.plan.popups.iter().any(|p| p.place != first.place) {
@@ -965,10 +904,13 @@ pub(super) fn navigation(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, Str
                     "render={<div />}".to_owned(),
                     "className=\"contents\"".to_owned(),
                 ];
-                let markup = element(&item, &own, Some(&indent_block(&both, 1)), 0);
+                let markup = element(&item, &own, Some(&indented(&both, 1)), 0);
                 draft.jsx.overrides.insert(popup.trigger, markup);
             }
         }
+    }
+    for popup in &draft.plan.popups {
+        draft.leave(popup);
     }
     // The others in the list that lead somewhere are reached with the same keys.
     for child in doc.element_children(list) {
@@ -995,7 +937,7 @@ pub(super) fn navigation(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, Str
     let portal = element(&draft.part("Portal"), &own, Some(&positioner), 0);
     let inside = format!("{}{portal}", draft.jsx.overrides[&list]);
     let root_part = draft.part("Root");
-    let markup = element(&root_part, &root, Some(&indent_block(&inside, 1)), 0);
+    let markup = element(&root_part, &root, Some(&indented(&inside, 1)), 0);
     draft.jsx.overrides.insert(list, markup);
     let markup = draft.one(2);
     Ok(draft.finish(name, &markup))

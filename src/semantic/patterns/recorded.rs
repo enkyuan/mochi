@@ -8,7 +8,7 @@
 //! states of its members; the emitters and the style translation read everything else from there.
 use super::bind::{self, part, unique_keys};
 use super::rules::Ctx;
-use super::{Evidence, EvidenceSource, Match, Part, Primitive, StateModel};
+use super::{Evidence, EvidenceSource, Match, NATIVE_DIALOG, Part, Primitive, StateModel, Tip};
 use crate::evidence::operated::{Action, Ends, State};
 use crate::semantic::ir::{Doc, NodeId, Rect, collapse_ws, is_blank, is_interactive_role};
 use crate::semantic::tokens::css;
@@ -169,45 +169,101 @@ pub(super) fn is_opened_by_the_browser(doc: &Doc, node: NodeId) -> bool {
     })
 }
 
+/// What operating a control showed first.
+pub(super) fn does(doc: &Doc, control: NodeId) -> Option<&State> {
+    let mut states = doc.states().iter();
+    states.find(|s| s.control == control && !s.closes && shows_something(s))
+}
+
+/// The outermost element around a node that holds none of these controls; `None` when the node
+/// is one of them or holds one.
+pub(super) fn apart(doc: &Doc, node: NodeId, controls: &[NodeId]) -> Option<NodeId> {
+    let around = std::iter::once(node).chain(doc.ancestors(node));
+    let holds = |n: NodeId| controls.iter().any(|c| *c == n || doc.is_ancestor(n, *c));
+    around.take_while(|a| !holds(*a)).last()
+}
+
 /// The element that a control shows: what it adds, or what it adds to where that stands apart
-/// from the control, or what stands in the page and changes. `None` when that is not one element.
+/// from the control and is out of sight at rest, or what stands in the page and changes. `None`
+/// when that is not one element.
 pub(super) fn panel(doc: &Doc, control: NodeId) -> Option<NodeId> {
-    let state = doc
-        .states()
-        .iter()
-        .find(|s| s.control == control && !s.closes && shows_something(s))?;
-    // The outermost element around a change that does not hold the control as well.
-    let apart = |node: NodeId| {
-        let around = std::iter::once(node).chain(doc.ancestors(node));
-        around
-            .take_while(|a| !doc.is_ancestor(*a, control))
-            .last()
-            .filter(|a| *a != control)
-    };
-    let added = added(doc, state);
-    let changed = state.changed.iter().filter(|c| {
-        // The look of the button, and what a script sets on the page around both.
-        let around = c.node == control || doc.is_ancestor(c.node, control);
-        !around && !doc.is_ancestor(control, c.node)
-    });
-    let of_added: BTreeSet<Option<NodeId>> = added.iter().map(|n| apart(*n)).collect();
+    let state = does(doc, control)?;
+    let mut added = added(doc, state);
+    added.retain(|n| holds_something(doc, *n) && !doc.is_ancestor(control, *n));
     if !added.is_empty() {
-        let mut one = of_added.into_iter();
-        return one.next().flatten().filter(|_| one.next().is_none());
+        let shown = added.iter().map(|n| match apart(doc, *n, &[control]) {
+            // What a visitor sees all the time does not come with it.
+            Some(around) if around < doc.at_rest && is_in_sight(doc, around) => *n,
+            around => around.unwrap_or(*n),
+        });
+        let shown: BTreeSet<NodeId> = shown.collect();
+        let mut one = shown.into_iter();
+        return one.next().filter(|_| one.next().is_none());
     }
-    let of_changed: BTreeSet<NodeId> = changed.filter_map(|c| apart(c.node)).collect();
-    let mut shown = of_changed.into_iter().filter(|n| !is_in_sight(doc, *n));
+    let changed = state.changed.iter().map(|c| c.node);
+    let changed = changed.filter(|n| !doc.is_ancestor(control, *n));
+    let changed: BTreeSet<NodeId> = changed.filter_map(|n| apart(doc, n, &[control])).collect();
+    let mut shown = changed.into_iter().filter(|n| !is_in_sight(doc, *n));
     shown.next().filter(|_| shown.next().is_none())
 }
 
 /// What a click on the control opens, to stay until it is closed again.
 pub(super) fn opens(doc: &Doc, control: NodeId) -> Option<NodeId> {
-    let mut states = doc.states().iter().filter(|s| s.control == control);
-    let state = states.find(|s| !s.closes && shows_something(s))?;
+    let state = does(doc, control)?;
     let stays = !matches!(state.ends, Ends::Itself(_) | Ends::Never | Ends::Leave);
-    (state.action == Action::Click && stays)
-        .then(|| panel(doc, control))
-        .flatten()
+    // One that makes way for what it shows does not close that.
+    let goes = |n: &NodeId| *n == control || doc.is_ancestor(*n, control);
+    let opens = state.action == Action::Click && stays && !state.removed.iter().any(goes);
+    opens.then(|| panel(doc, control)).flatten()
+}
+
+/// Was a control seen to do something else than to show or hide this element? It brings or takes
+/// away what stands elsewhere, or only some of what the element holds: a list that gets longer.
+pub(super) fn leaves_alone(doc: &Doc, control: NodeId, element: NodeId) -> bool {
+    let Some(state) = does(doc, control) else {
+        return false;
+    };
+    let mut moved = added(doc, state);
+    moved.extend(&state.removed);
+    moved.retain(|n| holds_something(doc, *n) && !doc.is_ancestor(control, *n));
+    // Where only looks change, a style can be what shows it.
+    if moved.is_empty() {
+        return false;
+    }
+    let around = |n: NodeId| {
+        let holds_both = n == control || doc.is_ancestor(n, control);
+        !holds_both && (n == element || doc.is_ancestor(n, element))
+    };
+    let changed = state.changed.iter().map(|c| c.node);
+    if changed.chain(state.removed.iter().copied()).any(around) {
+        return false;
+    }
+    let within = |n: &NodeId| *n == element || doc.is_ancestor(element, *n);
+    if !moved.iter().any(within) {
+        return true;
+    }
+    let mut rest = doc.node(element).children.iter();
+    let stays = rest.any(|c| !state.removed.contains(c) && holds_something(doc, *c));
+    stays && is_in_sight(doc, element)
+}
+
+/// Does showing one member of a group hide another that is out at rest? `None` when nobody saw.
+/// `members`: each control with what it shows, and whether that is out.
+pub(super) fn hides_others(doc: &Doc, members: &[((NodeId, NodeId), bool)]) -> Option<bool> {
+    let (out, away): (Vec<_>, Vec<_>) = members.iter().partition(|(_, on)| *on);
+    let touches = |state: &State| {
+        let changed = state.changed.iter().map(|c| c.node);
+        let mut all = changed.chain(state.removed.iter().copied());
+        all.any(|n| {
+            let is = |m: NodeId| n == m || doc.is_ancestor(m, n) || doc.is_ancestor(n, m);
+            let own = |c: NodeId| doc.is_ancestor(n, c);
+            out.iter().any(|((t, p), _)| is(*t) || is(*p)) && !own(state.control)
+        })
+    };
+    let clicks = away.iter().filter_map(|((t, _), _)| does(doc, *t));
+    let clicks = clicks.filter(|s| s.action == Action::Click);
+    let seen: Vec<bool> = clicks.map(touches).collect();
+    (!out.is_empty() && !seen.is_empty()).then(|| seen.contains(&true))
 }
 
 /// Does the page at rest keep an element out of sight or out of reach?
@@ -274,21 +330,65 @@ pub(super) fn openers(doc: &Doc, node: NodeId) -> Vec<NodeId> {
     out
 }
 
-/// The part of the page a state adds that is about its control: the element with a role of its
+/// The role an element has once the control is operated.
+fn role_then<'d>(doc: &'d Doc, state: &'d State, node: NodeId) -> Option<&'d str> {
+    let mut changed = state.changed.iter();
+    match changed.find(|c| c.node == node && c.attribute == "role") {
+        Some(given) => given.after.as_deref(),
+        None => doc.node(node).role(),
+    }
+}
+
+/// Does what is shown say more than this list in it does: words around it, a field to search it?
+fn says_more(doc: &Doc, roots: &[NodeId], list: NodeId) -> bool {
+    let all = roots.iter().flat_map(|r| doc.descendants(*r));
+    let mut rest = all.filter(|n| *n != list && !doc.is_ancestor(list, *n));
+    rest.any(|n| {
+        let mut around = std::iter::once(n).chain(doc.ancestors(n));
+        // Some libraries put buttons there for screen readers alone.
+        let unheard = around.any(|a| {
+            let a = doc.node(a);
+            let unseen = |b: Rect| b.width <= 1.0 && b.height <= 1.0;
+            a.aria_bool("aria-hidden") == Some(true)
+                || a.role() == Some("button") && a.bounds.is_some_and(unseen)
+        });
+        let n = doc.node(n);
+        let said = n.text.as_deref().is_some_and(|t| !is_blank(t));
+        !unheard && (said || n.role().is_some_and(is_interactive_role))
+    })
+}
+
+/// The part of the page a state shows that is about its control: the element with a role of its
 /// own, else the first that holds anything.
-fn surface(doc: &Doc, roots: &[NodeId]) -> Option<(NodeId, Option<&'static str>)> {
+fn surface(doc: &Doc, state: &State, roots: &[NodeId]) -> Option<(NodeId, Option<&'static str>)> {
     const ROLES: &[&str] = &["menu", "listbox", "dialog", "alertdialog", "tooltip"];
     let role = |n: NodeId| {
-        ROLES
-            .iter()
-            .copied()
-            .find(|r| doc.node(n).role() == Some(r))
+        let then = role_then(doc, state, n);
+        ROLES.iter().copied().find(|r| then == Some(r))
     };
     let all = roots
         .iter()
         .flat_map(|r| std::iter::once(*r).chain(doc.descendants(*r)));
     let with_role = all.clone().find(|n| role(*n).is_some());
-    with_role.map(|n| (n, role(n))).or_else(|| {
+    // A list in a window with a title is a part of that window.
+    let with_role = with_role.filter(|n| {
+        role(*n) != Some("listbox") || editable(doc, state.control) || !says_more(doc, roots, *n)
+    });
+    // Radix tells the words of a tip once more, in an element that nobody sees.
+    let told = |n: NodeId| {
+        let unseen = |n: NodeId| {
+            let bounds = doc.node(n).bounds;
+            bounds.is_some_and(|b| b.width <= 1.0 && b.height <= 1.0)
+        };
+        let mut around = std::iter::once(n).chain(doc.ancestors(n));
+        match unseen(n) && role(n) == Some("tooltip") {
+            true => around
+                .find(|a| *a >= doc.at_rest && !unseen(*a))
+                .unwrap_or(n),
+            false => n,
+        }
+    };
+    with_role.map(|n| (told(n), role(n))).or_else(|| {
         let mut shown = roots.iter().copied().filter(|r| holds_something(doc, *r));
         let mut surface = shown.next()?;
         // An element that only has a place is around the popup.
@@ -335,6 +435,27 @@ struct Popup {
     primitive: Primitive,
 }
 
+/// An element that the page has all the time and that is a window only once a control is
+/// operated: a script gives it the role then, or lets it lie over the page.
+fn window_at_rest(doc: &Doc, state: &State) -> Option<NodeId> {
+    let apart = |n: NodeId| {
+        n != state.control
+            && !doc.is_ancestor(n, state.control)
+            && !doc.is_ancestor(state.control, n)
+    };
+    let made_one = |n: NodeId| {
+        let role = role_then(doc, state, n);
+        let modal = |c: &crate::evidence::operated::Changed| {
+            c.node == n && c.attribute == "aria-modal" && c.after.as_deref() == Some("true")
+        };
+        // What the control itself closes again leaves it in reach.
+        let over_it = state.ends != Ends::Again && covers(doc, n) && holds_something(doc, n);
+        matches!(role, Some("dialog" | "alertdialog")) || state.changed.iter().any(modal) || over_it
+    };
+    let mut changed = state.changed.iter().map(|c| c.node);
+    changed.find(|n| apart(*n) && !is_in_sight(doc, *n) && made_one(*n))
+}
+
 fn popup(doc: &Doc, index: usize) -> Option<Popup> {
     let state = &doc.states()[index];
     if state.closes || !shows_something(state) || by_the_browser(doc, state.control) {
@@ -342,14 +463,24 @@ fn popup(doc: &Doc, index: usize) -> Option<Popup> {
     }
     let control = state.control;
     let mut roots = added(doc, state);
-    if roots.is_empty() {
-        // Nothing but its button says what a list is for that the page has all the time.
-        roots.extend(panel(doc, control));
-        if surface(doc, &roots)?.1 != Some("listbox") {
-            return None;
+    if !roots.iter().any(|r| holds_something(doc, *r)) {
+        // What is added lies behind a window that the page has all the time, or is a trace.
+        roots.retain(|r| covers(doc, *r));
+        if let Some(window) = window_at_rest(doc, state) {
+            // The rules know the windows that say so all the time.
+            if matches!(doc.node(window).role(), Some("dialog" | "alertdialog")) {
+                return None;
+            }
+            roots.insert(0, window);
+        } else {
+            // Nothing but its button says what a list is for that the page has all the time.
+            roots = panel(doc, control).into_iter().collect();
+            if surface(doc, state, &roots)?.1 != Some("listbox") {
+                return None;
+            }
         }
     }
-    let (surface, role) = surface(doc, &roots)?;
+    let (surface, role) = surface(doc, state, &roots)?;
     let holds = |roles: &[&str]| {
         let mut all = doc.descendants(surface).into_iter();
         all.any(|n| doc.node(n).role().is_some_and(|r| roles.contains(&r)))
@@ -375,6 +506,7 @@ fn popup(doc: &Doc, index: usize) -> Option<Popup> {
             Primitive::Menu
         }
         Some("alertdialog") => Primitive::AlertDialog,
+        _ if surface < doc.at_rest => Primitive::Dialog,
         Some("dialog") if modal() => Primitive::Dialog,
         Some("tooltip") => Primitive::Tooltip,
         _ if hovered && !holds(&["link", "button"]) => Primitive::Tooltip,
@@ -396,11 +528,11 @@ fn popup(doc: &Doc, index: usize) -> Option<Popup> {
 /// How sure a pattern is that was seen working.
 const SEEN: f32 = 1.0;
 
-fn seen(rule: &str, primitive: Primitive, root: NodeId, label: Option<String>) -> Match {
+pub(super) fn seen(rule: &str, primitive: Primitive, root: NodeId, label: Option<String>) -> Match {
     Match {
         id: 0,
         primitive,
-        rule: format!("recorded.{rule}"),
+        rule: rule.to_owned(),
         root,
         label: label.filter(|l| !l.is_empty()),
         parts: Vec::new(),
@@ -413,6 +545,8 @@ fn seen(rule: &str, primitive: Primitive, root: NodeId, label: Option<String>) -
         evidence: Vec::new(),
         gaps: Vec::new(),
         js: None,
+        opens: None,
+        tips: Vec::new(),
         linked: None,
         shown: Vec::new(),
     }
@@ -448,7 +582,7 @@ fn keyed(name: &str, node: NodeId, (key, source): (String, &str)) -> Part {
 }
 
 /// The value each option or item goes by: what the page calls it, else what it says.
-fn values(doc: &Doc, nodes: &[NodeId]) -> (Vec<String>, &'static str) {
+pub(super) fn values(doc: &Doc, nodes: &[NodeId]) -> (Vec<String>, &'static str) {
     let told = |attribute: &str| -> Option<Vec<String>> {
         let all = nodes.iter().map(|n| {
             let value = doc.node(*n).attr(attribute)?.trim();
@@ -474,10 +608,30 @@ fn within<'d>(doc: &'d Doc, node: NodeId, role: &'d str) -> impl Iterator<Item =
     all.filter(move |n| doc.node(*n).role() == Some(role))
 }
 
+/// The values that a form sends for these options, by the list of the browser that speaks for
+/// theirs.
+fn sent(doc: &Doc, control: NodeId, nodes: &[NodeId]) -> Option<Vec<String>> {
+    let native = bind::spokesman(doc, control)?;
+    let all = doc.descendants(native).into_iter();
+    let all: Vec<NodeId> = all.filter(|n| doc.node(*n).tag == "option").collect();
+    let value = |n: &NodeId| {
+        let label = doc.visible_text(*n, 200);
+        let same = all.iter().find(|o| doc.visible_text(**o, 200) == label)?;
+        let value = doc.node(*same).attr("value")?;
+        (!value.is_empty()).then(|| value.to_owned())
+    };
+    let values: Vec<String> = nodes.iter().map(value).collect::<Option<_>>()?;
+    let distinct: BTreeSet<&String> = values.iter().collect();
+    (distinct.len() == values.len()).then_some(values)
+}
+
 /// The options of a list, with the headings of their groups.
-fn options(doc: &Doc, list: NodeId, m: &mut Match) {
+fn options(doc: &Doc, control: NodeId, list: NodeId, m: &mut Match) {
     let nodes: Vec<NodeId> = within(doc, list, "option").collect();
-    let (keys, source) = values(doc, &nodes);
+    let (keys, source) = match sent(doc, control, &nodes) {
+        Some(keys) => (keys, "the value a form sends for it"),
+        None => values(doc, &nodes),
+    };
     let selected = nodes
         .iter()
         .position(|n| doc.node(*n).aria_bool("aria-selected") == Some(true));
@@ -522,7 +676,7 @@ fn value_text(doc: &Doc, control: NodeId, m: &Match) -> Option<(NodeId, String)>
 
 /// The options of a list, and the text of its button that says which one is chosen.
 pub(super) fn choice(doc: &Doc, control: NodeId, list: NodeId, m: &mut Match) {
-    options(doc, list, m);
+    options(doc, control, list, m);
     if m.primitive == Primitive::Select
         && let Some((text, key)) = value_text(doc, control, m)
     {
@@ -654,13 +808,13 @@ fn label(doc: &Doc, popup: &Popup, m: &Match) -> Option<String> {
 
 fn bind_popup(doc: &Doc, popup: &Popup) -> Match {
     let rule = match popup.primitive {
-        Primitive::Menu => "menu",
-        Primitive::Select => "select",
-        Primitive::Combobox => "combobox",
-        Primitive::Dialog => "dialog",
-        Primitive::AlertDialog => "alert-dialog",
-        Primitive::Tooltip => "tooltip",
-        _ => "popover",
+        Primitive::Menu => "recorded.menu",
+        Primitive::Select => "recorded.select",
+        Primitive::Combobox => "recorded.combobox",
+        Primitive::Dialog => "recorded.dialog",
+        Primitive::AlertDialog => "recorded.alert-dialog",
+        Primitive::Tooltip => "recorded.tooltip",
+        _ => "recorded.popover",
     };
     let mut m = seen(rule, popup.primitive, popup.control, None);
     let trigger = match popup.primitive {
@@ -718,7 +872,8 @@ fn bind_navigation(doc: &Doc, popups: &[&Popup]) -> Option<Match> {
         around.take_while(|a| *a != list).last()
     });
     let items: Vec<NodeId> = items.collect::<Option<_>>()?;
-    let mut m = seen("navigation-menu", Primitive::NavigationMenu, list, None);
+    let rule = "recorded.navigation-menu";
+    let mut m = seen(rule, Primitive::NavigationMenu, list, None);
     let around = std::iter::once(list).chain(doc.ancestors(list));
     let nav = around
         .take(4)
@@ -745,7 +900,7 @@ fn bind_navigation(doc: &Doc, popups: &[&Popup]) -> Option<Match> {
 /// The menus of a menu bar.
 fn bind_menubar(doc: &Doc, bar: NodeId, popups: &[&Popup]) -> Match {
     let mut m = seen(
-        "menubar",
+        "recorded.menubar",
         Primitive::Menubar,
         bar,
         doc.node(bar).name.clone(),
@@ -776,24 +931,76 @@ fn claim(doc: &Doc, m: &Match, claimed: &mut BTreeSet<NodeId>) {
     for popup in m.parts.iter().filter(|p| p.part == "Popup") {
         let owned = |n: &NodeId| {
             let role = doc.node(*n).role().unwrap_or("");
-            matches!(role, "option" | "separator" | "group") || role.starts_with("menuitem")
+            matches!(role, "option" | "separator" | "group" | "tooltip")
+                || role.starts_with("menuitem")
         };
         claimed.extend(doc.descendants(popup.node).into_iter().filter(owned));
     }
 }
 
+/// Does a control show the same in both states?
+fn show_the_same(doc: &Doc, a: &State, b: &State) -> bool {
+    let shown = |s: &State| -> BTreeSet<String> {
+        let added = added(doc, s).into_iter();
+        let added = added.filter(|n| holds_something(doc, *n));
+        let texts = added.map(|n| collapse_ws(&doc.text_content(n, 400)));
+        let changed = s.changed.iter().map(|c| c.node);
+        let changed = changed.filter(|n| *n < doc.at_rest && !is_in_sight(doc, *n));
+        texts.chain(changed.map(|n| format!("#{n}"))).collect()
+    };
+    !shown(a).is_disjoint(&shown(b))
+}
+
+/// Does a control do something else when it is clicked than while the pointer is on it?
+fn clicks_differ(doc: &Doc, hover: &State) -> bool {
+    let click = |s: &&State| s.action == Action::Click && s.control == hover.control;
+    let mut clicks = doc.states().iter().filter(click);
+    hover.action == Action::Hover
+        && clicks.any(|s| !s.closes && shows_something(s) && !show_the_same(doc, hover, s))
+}
+
+/// The button beside a field that shows the list the field shows as well.
+fn button_of<'p>(doc: &Doc, field: &Popup, all: &'p [Popup]) -> Option<&'p Popup> {
+    let listed = |p: &Popup| -> Vec<String> {
+        let all = p.roots.iter().flat_map(|r| doc.descendants(*r));
+        let options = all.filter(|n| doc.node(*n).role() == Some("option"));
+        options.map(|n| doc.visible_text(n, 200)).collect()
+    };
+    let options = listed(field);
+    let beside = |p: &&Popup| {
+        let around = doc.lowest_common_ancestor(&[field.control, p.control]);
+        let mut near = doc.ancestors(field.control).take(3);
+        near.any(|a| Some(a) == around)
+    };
+    let mut others = all.iter().filter(|p| !editable(doc, p.control));
+    others.find(|p| beside(p) && !options.is_empty() && listed(p) == options)
+}
+
 /// Bind every control that was seen to add something floating. `theirs`: controls another way of
-/// recognizing them knows more about.
+/// recognizing them knows more about. A tip of a control that does something else on a click is
+/// no control of its own.
 pub(super) fn bind(
     cx: &Ctx<'_>,
     theirs: &BTreeSet<NodeId>,
     claimed: &mut BTreeSet<NodeId>,
-) -> Vec<Match> {
+) -> (Vec<Match>, Vec<Tip>) {
     let doc = cx.doc;
-    let popups: Vec<Popup> = (0..doc.states().len())
+    let popups = (0..doc.states().len())
         .filter_map(|index| popup(doc, index))
-        .filter(|p| !theirs.contains(&p.control))
-        .collect();
+        .filter(|p| !theirs.contains(&p.control));
+    let is_tip =
+        |p: &Popup| p.primitive == Primitive::Tooltip && clicks_differ(doc, &doc.states()[p.state]);
+    let (tips, mut popups): (Vec<Popup>, Vec<Popup>) = popups.partition(is_tip);
+    popups.sort_by_key(|p| clicks_differ(doc, &doc.states()[p.state]));
+    for tip in &tips {
+        claimed.insert(tip.surface);
+        claimed.extend(doc.descendants(tip.surface));
+    }
+    let tips = tips.iter().map(|p| Tip {
+        control: p.control,
+        surface: p.surface,
+        state: p.state,
+    });
     let mut taken: BTreeSet<usize> = BTreeSet::new();
     let mut out: Vec<Match> = Vec::new();
     // Several that open on hover, side by side in one navigation or in one place.
@@ -835,55 +1042,81 @@ pub(super) fn bind(
         taken.extend(group.iter().map(|p| p.state));
         out.push(bind_menubar(doc, bar, &group));
     }
-    let mut bound: BTreeSet<NodeId> = BTreeSet::new();
-    for popup in popups.iter().filter(|p| !taken.contains(&p.state)) {
+    let of_several = popups.iter().filter(|p| taken.contains(&p.state));
+    let mut bound: BTreeSet<NodeId> = of_several.map(|p| p.control).collect();
+    let fields = |p: &&Popup| p.primitive == Primitive::Combobox;
+    let (fields, others): (Vec<&Popup>, Vec<&Popup>) = popups.iter().partition(fields);
+    for popup in fields.into_iter().chain(others) {
         // One that opens on hover opens the same on a click.
-        if bound.insert(popup.control) {
-            out.push(bind_popup(doc, popup));
+        if taken.contains(&popup.state) || !bound.insert(popup.control) {
+            continue;
         }
+        let mut m = bind_popup(doc, popup);
+        if popup.primitive == Primitive::Combobox
+            && let Some(button) = button_of(doc, popup, &popups)
+            && bound.insert(button.control)
+        {
+            m.parts.push(part("Trigger", button.control));
+        }
+        out.push(m);
     }
     out.sort_by_key(|m| m.root);
     for m in &out {
         claim(doc, m, claimed);
     }
-    out
+    (out, tips.collect())
+}
+
+/// The match a control belongs to, and the key of its member.
+fn owner(matches: &[Match], control: NodeId) -> Option<(usize, Option<String>)> {
+    let of = |m: &Match| {
+        let operated = ["Tab", "Toggle", "Radio", "Trigger", "Input", "Root", ""];
+        let mut parts = m.parts.iter();
+        let at = parts.position(|p| p.node == control && operated.contains(&p.part.as_str()))?;
+        // The trigger of an accordion goes by the key of its item.
+        let triggers = m.parts[..at].iter().filter(|p| p.part == "Trigger");
+        let nth = triggers.count();
+        let item = m.parts.iter().filter(|p| p.part == "Item").nth(nth);
+        let key = m.parts[at].key.clone();
+        Some(key.or_else(|| item.and_then(|i| i.key.clone())))
+    };
+    // A control with a pattern of its own is no plain button, although it is one as well.
+    let all = matches.iter().enumerate();
+    let all = all.filter_map(|(at, m)| Some((at, of(m)?)));
+    all.min_by_key(|(at, _)| matches[*at].primitive == Primitive::Button)
 }
 
 /// Give every pattern what operating its controls showed.
-pub(super) fn attach(doc: &Doc, matches: &mut [Match]) {
-    let used: BTreeSet<usize> = matches
-        .iter()
-        .flat_map(|m| m.shown.iter().map(|s| s.state))
-        .collect();
-    for (index, state) in doc.states().iter().enumerate() {
+pub(super) fn attach(doc: &Doc, matches: &mut [Match], tips: Vec<Tip>) {
+    let used = matches.iter().flat_map(|m| m.shown.iter().map(|s| s.state));
+    let used: BTreeSet<usize> = used.chain(tips.iter().map(|t| t.state)).collect();
+    // What a click does says more than what the pointer does on its way to it.
+    let mut order: Vec<usize> = (0..doc.states().len()).collect();
+    order.sort_by_key(|at| clicks_differ(doc, &doc.states()[*at]));
+    for index in order {
+        let state = &doc.states()[index];
         let native = by_the_browser(doc, state.control);
         if used.contains(&index) || state.closes || native || !shows_something(state) {
             continue;
         }
-        let of = |m: &Match| {
-            let operated = ["Tab", "Toggle", "Radio", "Trigger", "Root", ""];
-            let at = m
-                .parts
-                .iter()
-                .position(|p| p.node == state.control && operated.contains(&p.part.as_str()))?;
-            // The trigger of an accordion goes by the key of its item.
-            let triggers = m.parts[..at].iter().filter(|p| p.part == "Trigger");
-            let nth = triggers.count();
-            let item = m.parts.iter().filter(|p| p.part == "Item").nth(nth);
-            let key = m.parts[at].key.clone();
-            Some(key.or_else(|| item.and_then(|i| i.key.clone())))
-        };
-        // A control with a pattern of its own is no plain button, although it is one as well.
-        let found = matches
-            .iter()
-            .enumerate()
-            .filter_map(|(at, m)| Some((at, of(m)?)))
-            .min_by_key(|(at, _)| matches[*at].primitive == Primitive::Button);
-        let Some((at, key)) = found else {
+        let Some((at, key)) = owner(matches, state.control) else {
             continue;
         };
         let m = &mut matches[at];
+        // What the page has at rest is what the member shows that is on then, however the page
+        // writes it once more.
+        let one = matches!(
+            m.primitive,
+            Primitive::Tabs | Primitive::RadioGroup | Primitive::ToggleGroup
+        ) && !m.props.get("multiple").is_some_and(|v| v == "true");
+        if one && key.is_some() && key.as_ref() == m.props.get("defaultValue") {
+            continue;
+        }
         if m.shown.iter().any(|s| s.key == key) {
+            let shows = added(doc, state).iter().any(|n| holds_something(doc, *n));
+            if shows && clicks_differ(doc, state) {
+                m.gaps.push("what it shows while the pointer is on it is not written: a click does something else".into());
+            }
             continue;
         }
         if m.rule == "navigation-menu.hover-state" {
@@ -900,7 +1133,7 @@ pub(super) fn attach(doc: &Doc, matches: &mut [Match]) {
         testify(doc, m, index);
     }
     // What a window of the page holds is known best once it was seen open.
-    for m in matches {
+    for m in matches.iter_mut() {
         let window_of_its_own = matches!(
             m.primitive,
             Primitive::Dialog | Primitive::AlertDialog | Primitive::Popover
@@ -924,4 +1157,75 @@ pub(super) fn attach(doc: &Doc, matches: &mut [Match]) {
             window(doc, (surface, &roots), state, m);
         }
     }
+    for tip in tips {
+        if let Some((at, _)) = owner(matches, tip.control) {
+            testify(doc, &mut matches[at], tip.state);
+            matches[at].tips.push(tip);
+        }
+    }
+}
+
+/// A window that several buttons open belongs to one of them. The others, which can stand
+/// anywhere on the page, become buttons that open the window of that one.
+pub(super) fn hand_out(doc: &Doc, matches: &mut Vec<Match>) {
+    let mut others: Vec<Match> = Vec::new();
+    let mut first: BTreeMap<NodeId, usize> = BTreeMap::new();
+    for m in matches.iter_mut() {
+        let opens = matches!(
+            m.primitive,
+            Primitive::Dialog | Primitive::AlertDialog | Primitive::Popover | Primitive::Menu
+        );
+        let written = m.js.as_ref().is_some_and(|js| js.state.is_some());
+        let surface = m.parts.iter().find(|p| p.part == "Popup").map(|p| p.node);
+        let Some(surface) = surface.filter(|n| *n < doc.at_rest) else {
+            continue;
+        };
+        if !opens || written || m.rule == NATIVE_DIALOG {
+            continue;
+        }
+        let is_trigger = |p: &Part| p.part == "Trigger";
+        // Two controls name the same element of the page.
+        let of = *first.entry(surface).or_insert(m.id);
+        if of != m.id {
+            if let Some(button) = m.parts.iter().find(|p| is_trigger(p)).map(|p| p.node) {
+                let id = m.id;
+                *m = seen_as_opener(button, doc.node(button).name.clone(), of);
+                m.id = id;
+            }
+            continue;
+        }
+        let triggers: Vec<NodeId> = (m.parts.iter())
+            .filter(|p| is_trigger(p))
+            .map(|p| p.node)
+            .collect();
+        let seen = m.shown.first().map(|s| doc.states()[s.state].control);
+        let own = seen.filter(|c| triggers.contains(c));
+        let Some(own) = own.or(triggers.first().copied()) else {
+            continue;
+        };
+        m.parts.retain(|p| !is_trigger(p) || p.node == own);
+        for other in triggers.into_iter().filter(|t| *t != own) {
+            let label = doc.node(other).name.clone();
+            let mut button = seen_as_opener(other, label, m.id);
+            let states = doc
+                .states()
+                .iter()
+                .position(|s| s.control == other && !s.closes);
+            if let Some(state) = states {
+                testify(doc, &mut button, state);
+            }
+            others.push(button);
+        }
+    }
+    for mut other in others {
+        other.id = matches.len();
+        matches.push(other);
+    }
+}
+
+fn seen_as_opener(button: NodeId, label: Option<String>, of: usize) -> Match {
+    let mut m = seen("recorded.opener", Primitive::Button, button, label);
+    m.parts.push(part("", button));
+    m.opens = Some(of);
+    m
 }

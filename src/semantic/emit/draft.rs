@@ -1,8 +1,9 @@
 //! A component while it is written: what it imports, what it keeps, and the markup so far.
 use super::effects::{Says, Tables};
-use super::jsx::Jsx;
+use super::jsx::{Jsx, one_element};
 use super::patterns::{Comp, Cx, Kind, button, captured_tag, element, import_line, part_with, w};
-use super::region::{Plan, Region};
+use super::region::{Plan, Point, Region};
+use super::ts::ts_string;
 use crate::semantic::ir::NodeId;
 use crate::semantic::patterns::{Match, Primitive};
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,13 +14,17 @@ pub(super) struct Draft<'c, 'a> {
     pub plan: &'c Plan,
     pub jsx: Jsx<'a>,
     hooks: BTreeSet<&'static str>,
-    ui: BTreeMap<Primitive, BTreeSet<String>>,
+    pub ui: BTreeMap<Primitive, BTreeSet<String>>,
+    /// Names that are taken inside the component.
+    names: BTreeSet<String>,
+    /// Where popups go: the variable that holds the element, and whether it is a state.
+    pub places: Vec<(Point, String, bool)>,
+    /// Lines that import something from another component.
+    pub imports: Vec<String>,
     /// Constants and types before the component.
     pub above: String,
     /// Statements before the markup.
     pub before: Vec<String>,
-    /// What a reader should know about it.
-    pub about: Option<String>,
     pub gaps: Vec<String>,
 }
 
@@ -33,9 +38,11 @@ impl<'c, 'a> Draft<'c, 'a> {
             jsx: cx.jsx_of(m),
             hooks: BTreeSet::new(),
             ui: BTreeMap::new(),
+            names: BTreeSet::new(),
+            places: Vec::new(),
+            imports: Vec::new(),
             above: String::new(),
             before: Vec::new(),
-            about: None,
             gaps: m.gaps.iter().chain(&plan.gaps).cloned().collect(),
         }
     }
@@ -55,6 +62,14 @@ impl<'c, 'a> Draft<'c, 'a> {
         self.hooks.insert(hook);
     }
 
+    /// A name for something inside the component, with a number where it is taken.
+    pub fn variable(&mut self, name: &str) -> String {
+        let numbered = (2..).map(|n| format!("{name}{n}"));
+        let mut all = std::iter::once(name.to_owned()).chain(numbered);
+        let free = all.find(|n| self.names.insert(n.clone()));
+        free.unwrap_or_else(|| name.to_owned())
+    }
+
     /// Keep a value: `const [open, setOpen] = useState(false)`.
     pub fn state(&mut self, name: &str, initial: &str) {
         self.hook("useState");
@@ -64,10 +79,23 @@ impl<'c, 'a> Draft<'c, 'a> {
             .push(format!("const [{name}, set{setter}] = useState{initial}"));
     }
 
+    /// Keep which member is on, `chosen` at rest, and write what goes with it.
+    pub fn one_of(&mut self, keys: &[String], chosen: Option<&String>) {
+        let all: Vec<String> = keys.iter().map(|k| ts_string(k)).collect();
+        self.above
+            .push_str(&format!("\ntype Value = {}\n", all.join(" | ")));
+        match chosen {
+            Some(key) => self.state("value", &format!("<Value>({})", ts_string(key))),
+            None => self.state("value", "<Value | null>(null)"),
+        }
+        self.follow(&Says::one_of(self.m, keys, chosen.is_none()));
+    }
+
     /// Write what the control changes besides what it shows.
-    pub fn follow(&mut self, says: &Says<'_>) {
+    pub fn follow(&mut self, says: &Says) {
         let mut tables = Tables::default();
-        self.plan.effects.write(&mut self.jsx, says, &mut tables);
+        let gaps = self.plan.effects.write(&mut self.jsx, says, &mut tables);
+        self.gaps.extend(gaps);
         self.above.push_str(&tables.source());
     }
 
@@ -75,6 +103,7 @@ impl<'c, 'a> Draft<'c, 'a> {
     /// part is told besides what the capture says.
     pub fn put(&mut self, node: NodeId, p: Primitive, part: &str, own: &[String]) {
         let markup = self.written(node, p, part, own, None);
+        let markup = self.tipped(node, markup);
         self.jsx.overrides.insert(node, markup);
     }
 
@@ -102,12 +131,20 @@ impl<'c, 'a> Draft<'c, 'a> {
                 }
                 // Where another library put it and what it is called there.
                 let theirs = cx.doc.node(node).attrs.keys().map(String::as_str);
-                let theirs: Vec<&str> = theirs.filter(|a| of_a_library(a)).collect();
+                let mut theirs: Vec<&str> = theirs.filter(|a| of_a_library(a)).collect();
+                // The root of a field that finds options knows what it holds.
+                theirs.extend((p == Primitive::Combobox && part == "Input").then_some("value"));
                 attrs.extend(part_with(cx, jsx, node, default, kind, (&theirs, &[])));
             }
         }
+        // A link that leads nowhere is no part of Base UI's: it stays as the page has it.
         let disabled = cx.doc.node(node).aria_bool("aria-disabled") == Some(true);
-        if disabled && matches!(kind, Kind::Control | Kind::Link) {
+        let takes = matches!(kind, Kind::Control | Kind::Link) && default != "a";
+        let said = attrs
+            .iter()
+            .any(|a| a == "disabled" || a.starts_with("disabled="));
+        if disabled && takes && !said {
+            attrs.retain(|a| !a.starts_with("aria-disabled"));
             attrs.push("disabled".to_owned());
         }
         let children = jsx.children(node, 1);
@@ -124,22 +161,7 @@ impl<'c, 'a> Draft<'c, 'a> {
 
     /// [`Draft::region`] as the one element a component returns.
     pub fn one(&self, indent: usize) -> String {
-        let markup = self.region(indent);
-        let pad = "  ".repeat(indent);
-        let begins = |l: &&str| {
-            let line = l.strip_prefix(&pad).unwrap_or(l);
-            !line.starts_with([' ', '>']) && !line.starts_with("</") && !line.starts_with("/>")
-        };
-        // Lines at its own indent that begin something; the last line of an expression does not.
-        let all = markup
-            .lines()
-            .filter(begins)
-            .filter(|l| !l.trim_start().starts_with(')'));
-        let one = all.count() == 1 && markup.trim_start().starts_with('<');
-        if one {
-            return markup;
-        }
-        format!("{pad}<>\n{}{pad}</>\n", self.region(indent + 1))
+        one_element(self.region(indent), indent)
     }
 
     /// The component. `markup`: what it returns, at an indent of two.
@@ -152,6 +174,7 @@ impl<'c, 'a> Draft<'c, 'a> {
         for (p, names) in &self.ui {
             source.push_str(&import_line(*p, names));
         }
+        source.extend(self.imports);
         source.push_str(&self.above);
         let props: Vec<(String, String)> =
             self.cx.needs.get(&self.m.id).cloned().unwrap_or_default();
@@ -164,9 +187,6 @@ impl<'c, 'a> Draft<'c, 'a> {
             }
         };
         source.push('\n');
-        if let Some(about) = &self.about {
-            source.push_str(&format!("/** {about} */\n"));
-        }
         source.push_str(&format!("export function {name}({takes}) {{\n"));
         for line in &self.before {
             source.push_str(&format!("  {line}\n"));
@@ -230,6 +250,8 @@ fn default_tag(p: Primitive, part: &str) -> &'static str {
         (_, "Description") => "p",
         (_, "Label") => "label",
         (Primitive::Checkbox | Primitive::RadioGroup, "Root" | "RadioRoot") => "span",
+        (_, "Value" | "Indicator" | "ItemIndicator") => "span",
+        (_, "CheckboxItemIndicator" | "RadioItemIndicator") => "span",
         _ => "div",
     }
 }

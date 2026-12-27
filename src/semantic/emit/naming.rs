@@ -1,12 +1,14 @@
 //! Component names for emitted compositions: `data-component` of the nearest
 //! element, else the root's BEM class block, else the accessible name, else the
 //! `id` of the one panel it opens, else a heading above it, else what it says
-//! first; never an index or a hash. A button and what it opens go by their
-//! accessible name before the class, which is that of any button on the page.
-//! Every name comes with its evidence.
+//! first, else what stands around it; never an index or a hash. A button and what
+//! it opens go by their accessible name before the class, which is that of any
+//! button on the page. Every name comes with its evidence.
 use super::ts::join_words;
 use super::ui::is_wrapper_name;
-use crate::semantic::components::{is_state_class, is_utility_class, words};
+use crate::semantic::components::{
+    is_component_name, is_latin, is_state_class, is_utility_class, words,
+};
 use crate::semantic::ir::{Doc, Node, NodeId, is_blank};
 use crate::semantic::patterns::{Match, Primitive};
 
@@ -75,7 +77,7 @@ pub type Name = (String, String);
 pub struct Names {
     /// What the pattern itself is called.
     pub own: Option<Name>,
-    /// After the headings it stands under, and after what its first members say.
+    /// After the headings it stands under, what its first members say and the elements around it.
     pub others: Vec<Name>,
 }
 
@@ -101,8 +103,30 @@ pub fn names(doc: &Doc, m: &Match) -> Names {
         let source = format!("what it says first, `{said}`");
         others.push((join_words(&[&said, noun]), source));
     }
+    let own_words = own.as_ref().map_or(noun, |(name, _)| name);
+    others.extend(around(doc, m.root).into_iter().map(|around| {
+        let source = format!("the `{around}` it stands in");
+        (join_words(&[&around, own_words]), source)
+    }));
     others.retain(|(name, _)| is_component_name(name) && !is_wrapper_name(name));
     Names { own, others }
+}
+
+/// What the elements around a match are called, nearest first, out to the landmark they stand in.
+fn around(doc: &Doc, id: NodeId) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for around in doc.ancestors(id) {
+        let n = doc.node(around);
+        let mut classes = n.classes.iter();
+        let class = classes.find(|c| c.len() >= 3 && !is_state_class(c) && !is_utility_class(c));
+        let called = n.attr("data-component").or(class.map(String::as_str));
+        out.extend(called.map(str::to_owned));
+        let landmark = ["main", "header", "footer", "nav", "aside"];
+        if landmark.contains(&n.tag.as_str()) {
+            out.push(n.tag.clone());
+        }
+    }
+    out
 }
 
 /// A name that is a ui wrapper's gets the nearest named ancestor in front.
@@ -110,19 +134,13 @@ fn qualified(doc: &Doc, m: &Match, (name, source): Name) -> Option<Name> {
     if !is_wrapper_name(&name) {
         return Some((name, source));
     }
-    let around = doc.ancestors(m.root).find_map(|a| {
-        let n = doc.node(a);
-        let class = || {
-            n.classes
-                .iter()
-                .find(|c| c.len() >= 3 && !is_state_class(c) && !is_utility_class(c))
-        };
-        n.attr("data-component")
-            .or_else(|| class().map(String::as_str))
-    })?;
-    let name = join_words(&[around, &name]);
-    let source = format!("{source}, qualified by ancestor `{around}`");
-    (!is_wrapper_name(&name)).then_some((name, source))
+    let of = |around: String| {
+        let name = join_words(&[&around, &name]);
+        let source = format!("{source}, qualified by ancestor `{around}`");
+        (name, source)
+    };
+    let mut names = around(doc, m.root).into_iter().map(of);
+    names.find(|(name, _)| is_component_name(name) && !is_wrapper_name(name))
 }
 
 fn component_name(doc: &Doc, m: &Match) -> Option<Name> {
@@ -157,33 +175,27 @@ fn component_name(doc: &Doc, m: &Match) -> Option<Name> {
             join_words(&[c, n])
         }
     };
-    let (base, source): Name = if let Some(dc) = own {
-        let label = label.unwrap_or_default();
-        (
-            join_words(&[dc, &label, n]),
-            format!(
-                "data-component `{dc}`{}",
-                if label.is_empty() {
-                    String::new()
-                } else {
-                    format!(" + accessible name `{label}`")
-                }
-            ),
-        )
-    } else if let Some(label) = label.as_ref().filter(|l| goes_by_its_words(m, l)) {
-        (with_noun(label), format!("accessible name `{label}`"))
-    } else if let Some(c) = class {
-        (with_noun(c), format!("root class `{c}`"))
-    } else if let Some(label) = label {
-        (
-            join_words(&[&label, n]),
-            format!("accessible name `{label}`"),
-        )
-    } else {
-        let id = panel_id(doc, m)?;
-        (with_noun(id), format!("panel id `{id}`"))
-    };
-    is_component_name(&base).then_some((base, source))
+    let mut names: Vec<Name> = Vec::new();
+    if let Some(dc) = own {
+        let mut source = format!("data-component `{dc}`");
+        if let Some(label) = &label {
+            source.push_str(&format!(" + accessible name `{label}`"));
+        }
+        let label = label.as_deref().unwrap_or_default();
+        names.push((join_words(&[dc, label, n]), source));
+    }
+    let said = |label: &String| format!("accessible name `{label}`");
+    // What the words of another script sound like says less than a class does.
+    let clear = label.as_ref().filter(|l| is_latin(l));
+    if let Some(label) = clear.filter(|l| goes_by_its_words(m, l)) {
+        names.push((with_noun(label), said(label)));
+    }
+    names.extend(class.map(|c| (with_noun(c), format!("root class `{c}`"))));
+    names.extend(clear.map(|label| (join_words(&[label, n]), said(label))));
+    names.extend(panel_id(doc, m).map(|id| (with_noun(id), format!("panel id `{id}`"))));
+    names.extend(label.map(|label| (with_noun(&label), said(&label))));
+    // A label can begin with a digit, which a component cannot.
+    names.into_iter().find(|(name, _)| is_component_name(name))
 }
 
 /// Is the control called after what it says?
@@ -281,9 +293,4 @@ fn first_words(doc: &Doc, m: &Match) -> Option<String> {
         said.push(label);
     }
     Some(said.join(" ")).filter(|s| !words(s).is_empty())
-}
-
-fn is_component_name(name: &str) -> bool {
-    name.starts_with(|c: char| c.is_ascii_uppercase())
-        && name.chars().all(|c| c.is_ascii_alphanumeric())
 }

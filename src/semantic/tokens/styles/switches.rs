@@ -157,9 +157,11 @@ impl Own {
     }
 }
 
-/// An attribute, or one value of it, as a variant asks for it: `data-open`, `data-[value=tiles]`.
+/// An attribute, or one value of it, as a variant asks for it: `data-open`, `data-[value=tiles]`,
+/// `aria-expanded` where that is true.
 fn asked(attr: &str) -> String {
     match attr.split_once('=') {
+        Some((name, "true")) if name.starts_with("aria-") => name.to_string(),
         Some((name, value)) => format!("data-[{}={value}]", name.trim_start_matches("data-")),
         None => attr.to_string(),
     }
@@ -245,6 +247,7 @@ impl Gate {
         let attr = match attr {
             "open" => attr.to_string(),
             _ if attr.strip_prefix("data-").is_some_and(word) => attr.to_string(),
+            _ if attr.strip_prefix("aria-").is_some_and(word) => format!("{attr}=true"),
             _ => one_value(attr)?,
         };
         Some(Gate {

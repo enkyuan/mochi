@@ -4,10 +4,28 @@ use super::draft::Draft;
 use super::effects::Says;
 use super::jsx::{attr_value, prop};
 use super::patterns::{Comp, Cx, parts};
-use super::ts::ts_string;
-use crate::evidence::operated::{Action, Ends};
+use super::popup::Popup;
+use super::ts::{ident, ts_string};
+use crate::evidence::operated::{Action, Changed, Ends};
 use crate::semantic::ir::{Doc, NodeId, is_blank};
-use crate::semantic::patterns::{Match, Primitive};
+use crate::semantic::patterns::{Match, Primitive, spokesman};
+
+/// What a control is told so that it speaks for itself in a form.
+pub(super) fn in_a_form(doc: &Doc, control: NodeId) -> Vec<String> {
+    let Some(native) = spokesman(doc, control).map(|n| doc.node(n)) else {
+        return Vec::new();
+    };
+    let mut names = ["name", "form"].to_vec();
+    if native.tag == "input" && native.attr("type") == Some("checkbox") {
+        names.push("value");
+    }
+    let given = names.into_iter().filter_map(|name| {
+        let value = native.attr(name).filter(|v| !v.is_empty())?;
+        Some(prop(name, value))
+    });
+    let required = native.has_attr("required").then(|| "required".to_owned());
+    given.chain(required).collect()
+}
 
 /// Of the radio buttons one is chosen.
 pub(super) fn radio_group(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
@@ -23,13 +41,10 @@ pub(super) fn radio_group(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, St
     if draft.plan.effects.is_empty() && draft.plan.sign.is_none() {
         own.extend(chosen.map(|key| prop("defaultValue", key)));
     } else {
-        let first = chosen.unwrap_or(&keys[0]);
-        draft.state("value", &format!("({})", ts_string(first)));
-        let shown = m.shown.iter().filter_map(|s| s.key.clone()).collect();
-        draft.follow(&Says::OneOf(&keys, shown));
+        draft.one_of(&keys, chosen);
         own.extend([
             "value={value}".to_owned(),
-            "onValueChange={(next) => setValue(next as string)}".to_owned(),
+            "onValueChange={(next) => setValue(next as Value)}".to_owned(),
         ]);
         own.extend(draft.plan.sign.map(|_| "data-value={value}".to_owned()));
     }
@@ -40,6 +55,7 @@ pub(super) fn radio_group(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, St
     if cx.doc.node(root.node).attr("aria-orientation") == Some("vertical") {
         own.push("aria-orientation=\"vertical\"".to_owned());
     }
+    own.extend(in_a_form(cx.doc, radios[0].node));
     draft.put(root.node, p, "", &own);
     let markup = draft.one(2);
     Ok(draft.finish(name, &markup))
@@ -50,7 +66,7 @@ pub(super) fn checkbox(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, Strin
     let mut draft = Draft::new(cx, m);
     let node = parts(m, "Root").first().map_or(m.root, |r| r.node);
     let on = cx.doc.node(node).aria_bool("aria-checked") == Some(true);
-    let own = match draft.plan.effects.is_empty() {
+    let mut own = match draft.plan.effects.is_empty() {
         true => vec![format!("defaultChecked={{{on}}}")],
         false => {
             draft.state("checked", &format!("({on})"));
@@ -61,14 +77,21 @@ pub(super) fn checkbox(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, Strin
             ]
         }
     };
+    own.extend(in_a_form(cx.doc, node));
     draft.put(node, p, "Root", &own);
     let markup = draft.one(2);
     Ok(draft.finish(name, &markup))
 }
 
+/// How long a button stays shut that opens again by itself, when nobody measured that.
+const SHUT: u64 = 2000;
+
 /// A button that changes something without being any of the known controls: it copies a command
 /// and says so for a while, or shows more of a text for good.
 pub(super) fn button(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
+    if let Some(of) = m.opens {
+        return opener(cx, m, name, of);
+    }
     let mut draft = Draft::new(cx, m);
     let Some(state) = m.shown.first().map(|s| &cx.doc.states()[s.state]) else {
         return Err("nobody operated the button".into());
@@ -93,6 +116,14 @@ pub(super) fn button(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String>
                     ts_string(text)
                 ));
             }
+            // Nobody can click it again once it is shut.
+            let shut =
+                |c: &&Changed| c.node == node && c.attribute == "disabled" && c.after.is_some();
+            let ends = match ends {
+                Ends::Again if state.changed.iter().any(|c| shut(&c)) => &Ends::Itself(SHUT),
+                ends => ends,
+            };
+            let closer = draft.plan.closer;
             match ends {
                 Ends::Itself(milliseconds) => {
                     does.push(format!("set{setter}(true)"));
@@ -101,6 +132,12 @@ pub(super) fn button(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String>
                     ));
                 }
                 Ends::Never => does.push(format!("set{setter}(true)")),
+                Ends::By(other) if closer == Some(*other) => {
+                    does.push(format!("set{setter}(true)"));
+                    let ends = format!("onClick={{() => set{setter}(false)}}");
+                    let attrs = draft.jsx.extra_attrs.entry(*other).or_default();
+                    attrs.push(ends);
+                }
                 _ => does.push(format!("set{setter}(!{flag})")),
             }
             match &does[..] {
@@ -144,6 +181,29 @@ pub(super) fn button(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String>
         }
     }
     draft.jsx.extra_attrs.entry(node).or_default().extend(own);
+    let has_a_tip = |p: &Popup| p.trigger == node;
+    if draft.plan.tips.iter().any(has_a_tip) {
+        let button = draft.jsx.render(node, 0);
+        let button = draft.tipped(node, button);
+        draft.jsx.overrides.insert(node, button);
+    }
+    let markup = draft.one(2);
+    Ok(draft.finish(name, &markup))
+}
+
+/// A button that opens the window of another control, `of`, wherever on the page that stands.
+fn opener(cx: &Cx<'_>, m: &Match, name: &str, of: usize) -> Result<Comp, String> {
+    let owner = &cx.a.recognition.matches[of];
+    let called = cx.names.get(&of);
+    let called = called.ok_or("what it opens is no component here")?;
+    let mut draft = Draft::new(cx, m);
+    let handle = ident(called);
+    draft.imports.push(format!(
+        "import {{ {handle} }} from '{}'\n",
+        cx.comp_import(called)
+    ));
+    let own = [format!("handle={{{handle}}}")];
+    draft.put(m.root, owner.primitive, "Trigger", &own);
     let markup = draft.one(2);
     Ok(draft.finish(name, &markup))
 }

@@ -130,25 +130,26 @@ fn members(doc: &Doc, m: &Match, control: usize, sign: Option<NodeId>) -> Vec<Sw
         (p.node < doc.at_rest).then(|| holder(p.node, Role::Content, "data-open", "panel"))
     };
     match m.primitive {
-        Primitive::Accordion => parts("Item")
-            .into_iter()
-            .zip(parts("Trigger"))
-            .zip(parts("Panel"))
-            .map(|((item, t), p)| {
+        Primitive::Accordion => {
+            let items = parts("Item");
+            let own = parts("Trigger").into_iter().zip(parts("Panel")).enumerate();
+            own.map(|(at, (t, p))| {
+                // Questions and answers side by side have no elements around them.
+                let item = items.get(at);
+                let holds = item.map(|i| holder(i.node, Role::Root, "data-open", "item"));
                 switch(
                     SwitchKind::Open,
-                    item.key.as_ref(),
-                    on(t.node, "aria-expanded"),
-                    [
-                        holder(item.node, Role::Root, "data-open", "item"),
-                        trigger(t),
-                    ]
-                    .into_iter()
-                    .chain(panel(p))
-                    .collect(),
+                    item.map_or(&t.key, |i| &i.key).as_ref(),
+                    m.is_on(doc, t),
+                    holds
+                        .into_iter()
+                        .chain([trigger(t)])
+                        .chain(panel(p))
+                        .collect(),
                 )
             })
-            .collect(),
+            .collect()
+        }
         Primitive::Collapsible => parts("Root")
             .into_iter()
             .zip(parts("Trigger"))
@@ -157,7 +158,7 @@ fn members(doc: &Doc, m: &Match, control: usize, sign: Option<NodeId>) -> Vec<Sw
                 switch(
                     SwitchKind::Open,
                     None,
-                    on(t.node, "aria-expanded"),
+                    m.is_on(doc, t),
                     [
                         holder(root.node, Role::Root, "data-open", "collapsible"),
                         trigger(t),
@@ -197,12 +198,7 @@ fn members(doc: &Doc, m: &Match, control: usize, sign: Option<NodeId>) -> Vec<Sw
                         (None, Some(own)) => holders.extend(own[i].map(panel)),
                         (None, None) => {}
                     }
-                    switch(
-                        SwitchKind::Select,
-                        t.key.as_ref(),
-                        on(t.node, "aria-selected"),
-                        holders,
-                    )
+                    switch(SwitchKind::Select, t.key.as_ref(), m.is_on(doc, t), holders)
                 })
                 .collect()
         }
@@ -220,12 +216,7 @@ fn members(doc: &Doc, m: &Match, control: usize, sign: Option<NodeId>) -> Vec<Sw
                             .map(|g| holder(g[i], Role::Content, "data-active", "content")),
                     );
                 }
-                switch(
-                    SwitchKind::Select,
-                    t.key.as_ref(),
-                    on(t.node, "aria-pressed"),
-                    holders,
-                )
+                switch(SwitchKind::Select, t.key.as_ref(), m.is_on(doc, t), holders)
             })
             .collect(),
         Primitive::Toggle => parts("")
@@ -276,6 +267,8 @@ fn members(doc: &Doc, m: &Match, control: usize, sign: Option<NodeId>) -> Vec<Sw
                 )
             })
             .collect(),
+        // It opens what another control has: that one says how it looks then.
+        Primitive::Button if m.opens.is_some() => Vec::new(),
         Primitive::Button => parts("")
             .iter()
             .map(|b| {
@@ -312,7 +305,12 @@ fn members(doc: &Doc, m: &Match, control: usize, sign: Option<NodeId>) -> Vec<Sw
         | Primitive::Select
         | Primitive::Tooltip => {
             let controls = m.parts.iter();
-            let controls = controls.filter(|p| matches!(p.part.as_str(), "Trigger" | "Input"));
+            // The button beside a field is no control of its own.
+            let is_control = |p: &&Part| match m.primitive {
+                Primitive::Combobox => p.part == "Input",
+                _ => matches!(p.part.as_str(), "Trigger" | "Input"),
+            };
+            let controls = controls.filter(is_control);
             let of = |t: &Part| {
                 let surface = |p: &&Part| {
                     let list = matches!(m.primitive, Primitive::Select | Primitive::Combobox);
@@ -339,7 +337,13 @@ fn members(doc: &Doc, m: &Match, control: usize, sign: Option<NodeId>) -> Vec<Sw
                     portal: true,
                     ..holder(p.node, Role::Content, "data-open", "backdrop")
                 });
-                let control = holder(t.node, Role::Control, "data-popup-open", "trigger");
+                // Its tip sets the attribute as well.
+                let tipped = m.tips.iter().any(|tip| tip.control == t.node);
+                let says = match tipped {
+                    true => "aria-expanded=true",
+                    false => "data-popup-open",
+                };
+                let control = holder(t.node, Role::Control, says, "trigger");
                 switch(
                     SwitchKind::Open,
                     t.key.as_ref(),

@@ -14,7 +14,7 @@ export function SortBySelect() {
     <SelectRoot items={items} defaultValue="latest" modal={false}>
       <div className="tw-div tw-sort" id="sort-box" ref={place}>
         <SelectTrigger className="tw-button" aria-label="Sort by">
-          <SelectValue render={<span />} className="tw-span" />
+          <SelectValue className="tw-span" />
         </SelectTrigger>
         <SelectPortal container={place} className="contents">
           <SelectPositioner className="contents" alignItemWithTrigger={false}>

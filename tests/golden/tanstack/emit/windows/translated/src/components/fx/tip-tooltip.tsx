@@ -17,7 +17,12 @@ export function TipTooltip() {
       </TooltipTrigger>
       <TooltipPortal container={place} className="contents" keepMounted>
         <TooltipPositioner className="contents">
-          <TooltipPopup role="tooltip" render={<span />} className="tw-span tw-tip">
+          <TooltipPopup
+            role="tooltip"
+            render={<span />}
+            className="tw-span tw-tip"
+            id="iban-tip"
+          >
             The number of a bank account
           </TooltipPopup>
         </TooltipPositioner>

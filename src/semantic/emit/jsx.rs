@@ -3,6 +3,7 @@
 //! drops or rewrites is counted in [`Stats`] and surfaced in the report.
 use crate::references::{map_css, parse_srcset};
 use crate::semantic::ir::{Doc, NodeId, Whitespace, ascii_ws, collapse_ws, is_blank};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
@@ -56,6 +57,58 @@ pub struct Stats {
     pub commands: bool,
 }
 
+/// What stands between the children of an element besides them.
+#[derive(Debug, Clone)]
+pub enum Insert {
+    Markup(String),
+    /// A node that the page at rest does not have.
+    Node(NodeId),
+    /// A node that the page at rest does not have, while an expression is true.
+    While(String, NodeId),
+}
+
+/// When a node of the page is there. It is written where it stands, with everything that was put
+/// in its place or inside it until then.
+#[derive(Debug, Clone)]
+pub struct AtTimes {
+    /// True while it is there, and true while it is not.
+    pub there: String,
+    pub gone: String,
+    /// What stands in its place while it is not.
+    pub instead: Option<NodeId>,
+}
+
+/// How an attribute is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prop {
+    /// What React calls it.
+    pub name: String,
+    /// Can it be written as an attribute? React's types do not know every one, and a page can give
+    /// one a name that is none in TypeScript.
+    typed: bool,
+}
+
+impl Prop {
+    fn typed(name: String) -> Prop {
+        Prop { name, typed: true }
+    }
+
+    fn untyped(name: &str) -> Prop {
+        Prop {
+            name: name.to_owned(),
+            typed: false,
+        }
+    }
+
+    /// The attribute with an expression for its value.
+    pub fn with(&self, value: &str) -> String {
+        match self.typed {
+            true => format!("{}={{{value}}}", self.name),
+            false => format!("{{...({{ {}: {value} }} as object)}}", prop_key(&self.name)),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Jsx<'a> {
     pub doc: &'a Doc,
@@ -73,11 +126,16 @@ pub struct Jsx<'a> {
     /// Attributes replaced by an expression: `(node, attribute name) -> full JSX attribute`, an
     /// empty one to leave the attribute out.
     pub attr_slots: HashMap<(NodeId, String), String>,
-    /// JSX between the children of an element, by the one it goes before (`None`: after them all).
-    pub inserts: HashMap<(NodeId, Option<NodeId>), Vec<String>>,
+    /// What stands between the children of an element, by the one it goes before (`None`: after
+    /// them all).
+    pub inserts: HashMap<(NodeId, Option<NodeId>), Vec<Insert>>,
+    /// Nodes that are not there all the time.
+    pub at_times: HashMap<NodeId, AtTimes>,
     /// Elements that something in the project puts in their place: how they look is written, not
     /// where they are.
     pub placeless: BTreeSet<NodeId>,
+    /// Classes that the component knows better.
+    pub classes: HashMap<NodeId, String>,
     /// Class tokens that encode a state the primitive now owns (dropped).
     pub state_classes: BTreeSet<String>,
     pub stats: Rc<RefCell<Stats>>,
@@ -93,6 +151,187 @@ const INLINE_TAGS: &[&str] = &[
     "a", "abbr", "b", "bdi", "bdo", "button", "cite", "code", "data", "dfn", "em", "i", "img",
     "input", "kbd", "label", "mark", "q", "s", "samp", "select", "small", "span", "strong", "sub",
     "sup", "svg", "textarea", "time", "u", "var", "wbr",
+];
+
+/// The elements that React's types know. The others are declared in the project.
+const TYPED_TAGS: &[&str] = &[
+    "a",
+    "abbr",
+    "address",
+    "area",
+    "article",
+    "aside",
+    "audio",
+    "b",
+    "base",
+    "bdi",
+    "bdo",
+    "big",
+    "blockquote",
+    "body",
+    "br",
+    "button",
+    "canvas",
+    "caption",
+    "center",
+    "cite",
+    "code",
+    "col",
+    "colgroup",
+    "data",
+    "datalist",
+    "dd",
+    "del",
+    "details",
+    "dfn",
+    "dialog",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "embed",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hgroup",
+    "hr",
+    "html",
+    "i",
+    "iframe",
+    "img",
+    "input",
+    "ins",
+    "kbd",
+    "keygen",
+    "label",
+    "legend",
+    "li",
+    "link",
+    "main",
+    "map",
+    "mark",
+    "menu",
+    "menuitem",
+    "meta",
+    "meter",
+    "nav",
+    "noscript",
+    "object",
+    "ol",
+    "optgroup",
+    "option",
+    "output",
+    "p",
+    "param",
+    "picture",
+    "pre",
+    "progress",
+    "q",
+    "rp",
+    "rt",
+    "ruby",
+    "s",
+    "samp",
+    "search",
+    "slot",
+    "script",
+    "section",
+    "select",
+    "small",
+    "source",
+    "span",
+    "strong",
+    "style",
+    "sub",
+    "summary",
+    "sup",
+    "table",
+    "template",
+    "tbody",
+    "td",
+    "textarea",
+    "tfoot",
+    "th",
+    "thead",
+    "time",
+    "title",
+    "tr",
+    "track",
+    "u",
+    "ul",
+    "var",
+    "video",
+    "wbr",
+    "webview",
+    "svg",
+    "animate",
+    "animateMotion",
+    "animateTransform",
+    "circle",
+    "clipPath",
+    "defs",
+    "desc",
+    "ellipse",
+    "feBlend",
+    "feColorMatrix",
+    "feComponentTransfer",
+    "feComposite",
+    "feConvolveMatrix",
+    "feDiffuseLighting",
+    "feDisplacementMap",
+    "feDistantLight",
+    "feDropShadow",
+    "feFlood",
+    "feFuncA",
+    "feFuncB",
+    "feFuncG",
+    "feFuncR",
+    "feGaussianBlur",
+    "feImage",
+    "feMerge",
+    "feMergeNode",
+    "feMorphology",
+    "feOffset",
+    "fePointLight",
+    "feSpecularLighting",
+    "feSpotLight",
+    "feTile",
+    "feTurbulence",
+    "filter",
+    "foreignObject",
+    "g",
+    "image",
+    "line",
+    "linearGradient",
+    "marker",
+    "mask",
+    "metadata",
+    "mpath",
+    "path",
+    "pattern",
+    "polygon",
+    "polyline",
+    "radialGradient",
+    "rect",
+    "set",
+    "stop",
+    "switch",
+    "symbol",
+    "text",
+    "textPath",
+    "tspan",
+    "use",
+    "view",
 ];
 
 /// Does the `<p>` hold content the HTML parser cannot keep inside it? (Not counting what sits in a
@@ -1054,6 +1293,21 @@ fn is_global_attr(name: &str) -> bool {
         || name.starts_with("data-")
 }
 
+/// Can the name stand in TypeScript by itself? A page can call things whatever it likes, also so
+/// that they would be code.
+pub fn is_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The same for the name of an attribute or a tag, which can hold hyphens.
+fn is_jsx_name(name: &str) -> bool {
+    !name.starts_with('-') && is_identifier(&name.replace('-', "_"))
+}
+
 /// The key React's `style` object uses for a CSS property (`clip-path` -> `clipPath`,
 /// `-webkit-x` -> `WebkitX`, `--custom` stays quoted as written).
 fn style_key(name: &str) -> String {
@@ -1075,23 +1329,14 @@ fn style_key(name: &str) -> String {
             out.push(c);
         }
     }
-    if out.chars().all(|c| c.is_alphanumeric()) {
-        out
-    } else {
-        ts_string(&out)
-    }
+    prop_key(&out)
 }
 
-pub(super) fn prop_key(name: &str) -> String {
-    if name
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_alphabetic() || c == '_')
-        && name.chars().all(|c| c.is_alphanumeric() || c == '_')
-    {
-        name.to_owned()
-    } else {
-        ts_string(name)
+/// The key of an object, in quotes where it has to be.
+pub fn prop_key(name: &str) -> String {
+    match is_identifier(name) {
+        true => name.to_owned(),
+        false => ts_string(name),
     }
 }
 
@@ -1150,7 +1395,9 @@ impl<'a> Jsx<'a> {
             text_slots: HashMap::new(),
             attr_slots: HashMap::new(),
             inserts: HashMap::new(),
+            at_times: HashMap::new(),
             placeless: BTreeSet::new(),
+            classes: HashMap::new(),
             state_classes: BTreeSet::new(),
             stats: Rc::new(RefCell::new(Stats::default())),
         }
@@ -1176,6 +1423,9 @@ impl<'a> Jsx<'a> {
     }
 
     fn translated_class(&self, id: NodeId, classes: &[String]) -> String {
+        if let Some(own) = self.classes.get(&id) {
+            return own.clone();
+        }
         let class = translate_classes(self.style, self.doc, id, classes);
         match self.placeless.contains(&id) {
             true => without_place(&class),
@@ -1260,40 +1510,72 @@ impl<'a> Jsx<'a> {
         (text(part), text(own))
     }
 
-    /// The prop an attribute is written as, with one of its values as TypeScript (`None`: the
-    /// element does not have the attribute). Nothing when React does not take it.
-    pub fn prop_value(
+    /// The prop an attribute of an element is written as. `None` for one that is not written.
+    pub fn prop(&self, id: NodeId, name: &str) -> Option<Prop> {
+        // Script of the page (`onclick="…"`): nothing of it runs here. The others mean something
+        // of their own to React.
+        if name.starts_with("on") || matches!(name, "children" | "key" | "ref") {
+            return None;
+        }
+        let n = self.doc.node(id);
+        let in_svg = n.tag == "svg" || self.in_svg(id);
+        let known = match in_svg {
+            true => svg_attr_name(name)?,
+            false => attr_name(name)?,
+        };
+        // React hands an attribute of a custom element on by the name it has here.
+        if n.tag.contains('-') && !in_svg && !is_global_attr(name) {
+            return Some(Prop::untyped(name));
+        }
+        let typed = match in_svg {
+            true => {
+                let element = TYPED_TAGS.contains(&n.tag.as_str());
+                is_typed_svg_prop(&known) && (element || is_global_attr(name))
+            }
+            false => known.contains('-') || is_standard_html_attr(&n.tag, name),
+        };
+        Some(match (n.tag.as_str(), name) {
+            // What a field holds in the capture is what it starts with.
+            ("input", "value") => Prop::typed("defaultValue".to_owned()),
+            ("input", "checked") => Prop::typed("defaultChecked".to_owned()),
+            _ if typed && is_jsx_name(&known) => Prop::typed(known),
+            _ => Prop::untyped(&known),
+        })
+    }
+
+    /// The prop an attribute is written as when its values differ, with each of them as
+    /// TypeScript (`None`: the element does not have the attribute then). Nothing when it is not
+    /// written.
+    pub fn prop_values(
         &self,
         id: NodeId,
         name: &str,
-        value: Option<&str>,
-    ) -> Option<(String, String)> {
-        let n = self.doc.node(id);
-        let in_svg = n.tag == "svg" || self.in_svg(id);
-        let prop = match in_svg {
-            true => svg_attr_name(name).filter(|p| is_typed_svg_prop(p)),
-            false => attr_name(name)
-                .filter(|p| p.contains('-') || is_standard_html_attr(n.tag.as_str(), name)),
-        }?;
-        if name.starts_with("on") || name.contains(':') {
-            return None;
-        }
-        let value = match value {
-            _ if BOOLEAN_ATTRS.contains(&name) => value.is_some_and(|v| v != "false").to_string(),
-            None => "undefined".to_owned(),
-            Some(v @ ("true" | "false")) if name.starts_with("aria-") => v.to_owned(),
-            Some(v) if NUMERIC_ATTRS.contains(&prop.as_str()) => v
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|n| n.is_finite())?
-                .to_string(),
-            Some(v) if accepted_words(&n.tag, &prop).is_some_and(|all| !all.contains(&v)) => {
-                return None;
-            }
-            Some(v) => ts_string(&self.rewrite_url(&n.tag, name, v)),
+        values: &[Option<&str>],
+    ) -> Option<(Prop, Vec<String>)> {
+        let mut prop = self.prop(id, name)?;
+        let tag = self.doc.node(id).tag.as_str();
+        let number = |v: &str| v.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+        let is_number = NUMERIC_ATTRS.contains(&prop.name.as_str());
+        let words = accepted_words(tag, &prop.name);
+        let fits = |v: &&str| match is_number {
+            true => number(v).is_some(),
+            false => words.is_none_or(|all| all.contains(v)),
         };
-        Some((prop, value))
+        if !values.iter().flatten().all(fits) {
+            prop.typed = false;
+        }
+        let value = |value: &Option<&str>| match *value {
+            v if prop.typed && BOOLEAN_ATTRS.contains(&name) => {
+                v.is_some_and(|v| v != "false").to_string()
+            }
+            None => "undefined".to_owned(),
+            Some(_) if BOOLEAN_ATTRS.contains(&name) => "'true'".to_owned(),
+            Some(v @ ("true" | "false")) if prop.typed && name.starts_with("aria-") => v.to_owned(),
+            Some(v) if prop.typed && is_number => number(v).unwrap_or_default().to_string(),
+            Some(v) => ts_string(&self.rewrite_url(tag, name, v)),
+        };
+        let values = values.iter().map(value).collect();
+        Some((prop, values))
     }
 
     /// TypeScript for a text that the text node `id` holds at times, with the space the page shows
@@ -1320,7 +1602,12 @@ impl<'a> Jsx<'a> {
         if tag == "p" && self.holds_block(id) {
             return "div".to_owned();
         }
-        if tag.contains('-') && !self.in_svg(id) {
+        // A name of the page's own that would be code. What the browser does not know is as good
+        // as a `span` to it.
+        if !(is_jsx_name(tag) && tag.starts_with(|c: char| c.is_ascii_lowercase())) {
+            return if self.in_svg(id) { "g" } else { "span" }.to_owned();
+        }
+        if !TYPED_TAGS.contains(&tag.as_str()) {
             self.stats.borrow_mut().custom_elements.insert(tag.clone());
         }
         tag.clone()
@@ -1362,10 +1649,6 @@ impl<'a> Jsx<'a> {
             {
                 continue;
             }
-            // Script of the page (`onclick="…"`): nothing of it runs here.
-            if name.starts_with("on") {
-                continue;
-            }
             if name == "style" {
                 if self.style.translates_inline_styles() {
                     continue;
@@ -1400,52 +1683,33 @@ impl<'a> Jsx<'a> {
                 }
                 continue;
             }
-            let in_svg = n.tag == "svg" || self.in_svg(id);
-            let Some(js_name) = (if in_svg {
-                svg_attr_name(name)
-            } else {
-                attr_name(name)
-            }) else {
+            let Some(Prop {
+                name: js_name,
+                typed,
+            }) = self.prop(id, name)
+            else {
                 continue;
             };
-            // A name that is neither standard HTML nor hyphenated cannot be typed on an
-            // intrinsic element: carry it through an object spread instead of dropping it.
-            let custom_element = n.tag.contains('-') && !in_svg;
-            let untyped_here = custom_element && !is_global_attr(name);
-            // Names TSX cannot write as an attribute (`:class`, `@click`, `xml:lang` on HTML) and
-            // values React's types do not accept cannot be typed either.
+            // Values React's types do not accept cannot be typed, either.
             let numeric = NUMERIC_ATTRS.contains(&js_name.as_str());
             let number = value.trim().parse::<f64>().ok().filter(|n| n.is_finite());
             let misfit = numeric && number.is_none()
                 || accepted_words(&n.tag, &js_name).is_some_and(|w| !w.contains(&value.as_str()));
-            if untyped_here
-                || misfit
-                || (in_svg && !is_typed_svg_prop(&js_name))
-                || (!in_svg
-                    && (name.starts_with([':', '@'])
-                        || (name.contains(':') && !name.starts_with("xlink:"))
-                        || (!js_name.contains('-')
-                            && !name.contains(':')
-                            && !is_standard_html_attr(n.tag.as_str(), name))))
-            {
-                // React knows the name in its own spelling, except on a custom element, and
-                // leaves out one that is on or off when it is empty.
-                let on_off = !untyped_here && BOOLEAN_ATTRS.contains(&name.as_str());
-                let name = if untyped_here { name } else { &js_name };
-                let value = if on_off { "true" } else { value };
-                custom.push(format!("{}: {}", prop_key(name), ts_string(value)));
+            if !typed || misfit {
+                // React leaves out an attribute that is on or off when it is empty, except on a
+                // custom element.
+                let as_it_is = n.tag.contains('-') && !is_global_attr(name);
+                let value = match !as_it_is && BOOLEAN_ATTRS.contains(&name.as_str()) {
+                    true => "true",
+                    false => value,
+                };
+                custom.push(format!("{}: {}", prop_key(&js_name), ts_string(value)));
                 continue;
             }
             if matches!(name.as_str(), "command" | "commandfor") {
                 self.stats.borrow_mut().commands = true;
             }
             let value = &self.rewrite_url(n.tag.as_str(), name, value);
-            // A captured form value is the initial value, not a controlled one.
-            let js_name = match (n.tag.as_str(), name.as_str()) {
-                ("input", "value") => "defaultValue".to_owned(),
-                ("input", "checked") => "defaultChecked".to_owned(),
-                _ => js_name,
-            };
             let written = if BOOLEAN_ATTRS.contains(&name.as_str()) {
                 js_name
             } else if let Some(number) = number.filter(|_| numeric) {
@@ -1524,7 +1788,8 @@ impl<'a> Jsx<'a> {
         let at = siblings.iter().position(|s| *s == id)?;
         let text = |s: &NodeId| {
             let text = self.doc.node(*s).text.as_deref();
-            text.filter(|_| !self.text_slots.contains_key(s))
+            let own = self.text_slots.contains_key(s) || self.at_times.contains_key(s);
+            text.filter(|_| !own)
         };
         let written = |s: &&NodeId| {
             self.doc.node(**s).text.is_some()
@@ -1604,22 +1869,64 @@ impl<'a> Jsx<'a> {
     /// Those of them at these places, with what is inserted around them.
     pub fn some_children(&self, id: NodeId, places: Range<usize>, indent: usize) -> String {
         let mut out = String::new();
+        let first = self.doc.node(id).children.get(places.start).copied();
+        self.inserted(id, first, indent, &mut out);
+        out + &self.next_children(id, places, indent)
+    }
+
+    /// The same after others that are written with what is inserted behind them.
+    pub fn next_children(&self, id: NodeId, places: Range<usize>, indent: usize) -> String {
+        let mut out = String::new();
         let children = &self.doc.node(id).children;
-        for &c in &children[places.clone()] {
-            self.inserted(id, Some(c), indent, &mut out);
-            self.node(c, indent, &mut out);
+        for at in places {
+            self.node(children[at], indent, &mut out);
+            self.inserted(id, children.get(at + 1).copied(), indent, &mut out);
         }
-        self.inserted(id, children.get(places.end).copied(), indent, &mut out);
         out
     }
 
     fn inserted(&self, id: NodeId, before: Option<NodeId>, indent: usize, out: &mut String) {
-        let pad = Self::pad(indent);
-        for jsx in self.inserts.get(&(id, before)).into_iter().flatten() {
-            for line in jsx.lines() {
-                out.push_str(&format!("{pad}{line}\n"));
+        for insert in self.inserts.get(&(id, before)).into_iter().flatten() {
+            match insert {
+                Insert::Markup(jsx) => out.push_str(&indented(jsx, indent)),
+                Insert::Node(node) => self.itself(*node, indent, out),
+                Insert::While(is, node) => self.either([is, ""], [Some(*node), None], indent, out),
             }
         }
+    }
+
+    /// The first of two nodes while the first of two expressions is true, the other one while the
+    /// second is. A node that shows nothing is as good as none.
+    fn either(
+        &self,
+        [is, is_not]: [&str; 2],
+        [one, other]: [Option<NodeId>; 2],
+        indent: usize,
+        out: &mut String,
+    ) {
+        let of = |node: Option<NodeId>| self.expression(node?, indent);
+        let written = match (of(one), of(other)) {
+            (Some(one), Some(other)) => format!("{is} ? {one} : {other}"),
+            (Some(one), None) => format!("{is} && {one}"),
+            (None, Some(other)) => format!("{is_not} && {other}"),
+            (None, None) => return,
+        };
+        out.push_str(&format!("{}{{{written}}}\n", Self::pad(indent)));
+    }
+
+    /// A node as TypeScript: a text as a string, an element in brackets. `None` when it shows
+    /// nothing.
+    fn expression(&self, id: NodeId, indent: usize) -> Option<String> {
+        if let Some(text) = &self.doc.node(id).text {
+            return match self.text_slots.get(&id) {
+                Some(slot) => (!slot.is_empty()).then(|| format!("<>{slot}</>")),
+                None => Some(self.text_value(id, text)).filter(|t| t != "''"),
+            };
+        }
+        let mut markup = String::new();
+        self.itself(id, indent + 1, &mut markup);
+        let markup = one_element(markup, indent + 1);
+        (!markup.is_empty()).then(|| format!("(\n{markup}{})", Self::pad(indent)))
     }
 
     /// Whitespace between table structure, in a flex or grid container, among options or in an svg
@@ -1640,6 +1947,26 @@ impl<'a> Jsx<'a> {
             || n.style("display").is_some_and(structure)
     }
 
+    /// What stands in an element beside `id`, with its place there. One that a control adds stands
+    /// among what the page has then.
+    fn beside(&self, id: NodeId) -> Option<(Cow<'a, [NodeId]>, usize)> {
+        let parent = self.doc.node(id).parent?;
+        let children = &self.doc.node(parent).children;
+        if let Some(at) = children.iter().position(|c| *c == id) {
+            return Some((Cow::Borrowed(children), at));
+        }
+        let state = &self.doc.states()[self.doc.added_by(id)?];
+        let stays = children.iter().filter(|c| !state.removed.contains(c));
+        let mut all: Vec<NodeId> = stays.copied().collect();
+        let here = |n: NodeId| self.doc.node(n).parent == Some(parent);
+        for added in state.added.iter().filter(|a| here(a.node)) {
+            let next = all.iter().position(|c| Some(*c) == added.before);
+            all.insert(next.unwrap_or(all.len()), added.node);
+        }
+        let at = all.iter().position(|c| *c == id)?;
+        Some((Cow::Owned(all), at))
+    }
+
     /// Is the sibling before (or after) `id` rendered inline (text, or an element that is not a
     /// block)? Uses the captured `display` when there is one, the tag otherwise.
     fn inline_neighbour(&self, id: NodeId, after: bool) -> bool {
@@ -1655,8 +1982,7 @@ impl<'a> Jsx<'a> {
             {
                 return false;
             }
-            let kids = &p.children;
-            let Some(at) = kids.iter().position(|k| *k == at_node) else {
+            let Some((kids, at)) = self.beside(at_node) else {
                 return false;
             };
             let mut sibs: Box<dyn Iterator<Item = &NodeId>> = if after {
@@ -1703,6 +2029,14 @@ impl<'a> Jsx<'a> {
     }
 
     fn node(&self, id: NodeId, indent: usize, out: &mut String) {
+        match self.at_times.get(&id) {
+            Some(at) => self.either([&at.gone, &at.there], [at.instead, Some(id)], indent, out),
+            None => self.itself(id, indent, out),
+        }
+    }
+
+    /// A node as if it were there all the time.
+    fn itself(&self, id: NodeId, indent: usize, out: &mut String) {
         let n = self.doc.node(id);
         if indent > MAX_DEPTH {
             out.push_str(&format!(
@@ -1723,9 +2057,7 @@ impl<'a> Jsx<'a> {
             if let Some(c) = self.override_component.get(&id) {
                 self.stats.borrow_mut().used_components.insert(c.clone());
             }
-            for line in o.lines() {
-                out.push_str(&format!("{pad}{line}\n"));
-            }
+            out.push_str(&indented(o, indent));
             return;
         }
         if let Some(reason) = self.dropped(id) {
@@ -1743,7 +2075,7 @@ impl<'a> Jsx<'a> {
         }
         let tag = &self.tag(id);
         let mut attrs = self.attributes(id, &[]);
-        if *tag != n.tag && !n.has_attr("role") {
+        if n.tag == "p" && tag != "p" && !n.has_attr("role") {
             attrs.push("role=\"paragraph\"".to_owned());
         }
         // React takes the text of a field as a prop, and every character of it counts.
@@ -1774,7 +2106,9 @@ impl<'a> Jsx<'a> {
             n.children.clone()
         };
         let has_inserts = self.inserts.keys().any(|(parent, _)| *parent == id);
+        let at_times = kids.iter().any(|k| self.at_times.contains_key(k));
         let meaningful = has_inserts
+            || at_times
             || kids.iter().any(|k| match self.doc.node(*k).is_element() {
                 true => self.dropped(*k).is_none(),
                 false => self.text_line(*k).is_some(),
@@ -1790,7 +2124,8 @@ impl<'a> Jsx<'a> {
             return;
         }
         // A single short text stays on the line of its element.
-        let only_text = !has_inserts && kids.iter().all(|k| self.doc.node(*k).text.is_some());
+        let texts = kids.iter().all(|k| self.doc.node(*k).text.is_some());
+        let only_text = texts && !has_inserts && !at_times;
         if !open.contains('\n') && only_text {
             let short = |k: NodeId| match self.whole_text(k) {
                 Some(t) => self.doc.whitespace(k).shown(&t).len() < 60,
@@ -1811,6 +2146,33 @@ impl<'a> Jsx<'a> {
         out.push_str(&self.children(id, indent + 1));
         out.push_str(&format!("{pad}</{tag}>\n"));
     }
+}
+
+/// Markup so many levels further in.
+pub fn indented(markup: &str, levels: usize) -> String {
+    let pad = "  ".repeat(levels);
+    let line = |l: &str| match l.is_empty() {
+        true => "\n".to_owned(),
+        false => format!("{pad}{l}\n"),
+    };
+    markup.lines().map(line).collect()
+}
+
+/// Markup written at an indent as the one element that TypeScript takes for a value: a fragment
+/// goes around several, and around what is an expression itself.
+pub fn one_element(markup: String, indent: usize) -> String {
+    let pad = "  ".repeat(indent);
+    // Lines at its own indent that begin something; the last line of an expression does not.
+    let begins = |l: &&str| {
+        let line = l.strip_prefix(&pad).unwrap_or(l);
+        let ends = ["</", "/>", ">", ")", " "];
+        !line.is_empty() && !ends.iter().any(|e| line.starts_with(e))
+    };
+    let all = markup.lines().filter(begins).count();
+    if all == 0 || all == 1 && markup.trim_start().starts_with('<') {
+        return markup;
+    }
+    format!("{pad}<>\n{}{pad}</>\n", indented(&markup, 1))
 }
 
 /// Props for a document element (`html`, `body`) as JSX property names and string values.

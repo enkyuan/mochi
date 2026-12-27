@@ -3,13 +3,14 @@
 //! versus what stays application code.
 use super::rules::{Candidate, Ctx, Rule, popup_of};
 use super::{Evidence, EvidenceSource, JsBinding, Match, Part, Primitive, StateModel, recorded};
+use crate::semantic::components::latin;
 use crate::semantic::ir::{Doc, NodeId};
 use crate::semantic::js::{EffectFact, Ex, JsFacts, KeyRef, Lit, Site, StateEffect, StateId};
 use std::collections::BTreeMap;
 
 pub fn slug(s: &str) -> String {
     let mut out = String::new();
-    for c in s.chars() {
+    for c in latin(s).chars() {
         if c.is_alphanumeric() {
             out.extend(c.to_lowercase());
         } else if !out.ends_with('-') && !out.is_empty() {
@@ -403,6 +404,8 @@ fn bound(
         evidence,
         gaps: Vec::new(),
         js: None,
+        opens: None,
+        tips: Vec::new(),
         linked: None,
         shown: Vec::new(),
     }
@@ -665,13 +668,14 @@ fn disclosure(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
     let accordion = m.primitive == Primitive::Accordion;
     let (keys, source) = member_keys(cx, &cand.members);
     m.parts.push(part("Root", cand.root));
-    let mut any_collapsed_panel_present = false;
     for (i, trigger) in cand.members.iter().enumerate() {
         let panel = cand.panels[i].expect("disclosure candidates carry panels");
         let item = doc
             .lowest_common_ancestor(&[*trigger, panel])
             .unwrap_or(cand.root);
-        if accordion {
+        // Without elements around them it is the trigger that goes by the key.
+        let flat = accordion && item == cand.root;
+        if accordion && !flat {
             let mut it = part("Item", item);
             it.key = Some(keys[i].clone());
             it.key_source = Some(source.clone());
@@ -679,18 +683,25 @@ fn disclosure(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
                 it.render_as = Some(doc.node(item).tag.clone());
             }
             m.parts.push(it);
-            if let Some(h) = heading_wrapper(doc, *trigger, item) {
-                let mut hp = part("Header", h);
-                hp.render_as = Some(doc.node(h).tag.clone());
-                m.parts.push(hp);
-            }
         }
-        m.parts.push(part("Trigger", *trigger));
+        if accordion && let Some(h) = heading_wrapper(doc, *trigger, item) {
+            let mut hp = part("Header", h);
+            hp.render_as = Some(doc.node(h).tag.clone());
+            m.parts.push(hp);
+        }
+        let mut t = part("Trigger", *trigger);
+        t.key = flat.then(|| keys[i].clone());
+        t.key_source = flat.then(|| source.clone());
+        m.parts.push(t);
         m.parts.push(part("Panel", panel));
-        if doc.node(*trigger).aria_bool("aria-expanded") == Some(false) {
-            any_collapsed_panel_present = true;
-        }
     }
+    let is_on = |t: NodeId| {
+        let trigger = m.parts.iter().find(|p| p.part == "Trigger" && p.node == t);
+        trigger.is_some_and(|p| m.is_on(doc, p))
+    };
+    let on: Vec<bool> = cand.members.iter().map(|t| is_on(*t)).collect();
+    let mut closed = on.iter().zip(&cand.panels).filter(|(on, _)| !**on);
+    let any_collapsed_panel_present = closed.any(|(_, p)| p.is_some_and(|p| p < doc.at_rest));
     if any_collapsed_panel_present {
         m.props.insert("keepMounted".into(), "true".into());
         dom_evidence(
@@ -701,13 +712,7 @@ fn disclosure(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
             cand.root,
         );
     }
-    let expanded: Vec<usize> = cand
-        .members
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| doc.node(**t).aria_bool("aria-expanded") == Some(true))
-        .map(|(i, _)| i)
-        .collect();
+    let expanded: Vec<usize> = (0..on.len()).filter(|i| on[*i]).collect();
     // Single vs multiple, and whether the open item can be closed again, from the bundle.
     let mut closable: Option<bool> = None;
     let mut single: Option<bool> = None;
@@ -744,7 +749,10 @@ fn disclosure(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
         }
     }
     if accordion {
-        let multiple = match single {
+        let members = cand.members.iter().copied();
+        let members = members.zip(cand.panels.iter().map(|p| p.unwrap_or_default()));
+        let members: Vec<((NodeId, NodeId), bool)> = members.zip(on.iter().copied()).collect();
+        let multiple = match recorded::hides_others(doc, &members).or(single) {
             Some(s) => !s,
             None if expanded.len() > 1 => true,
             None => {
@@ -962,6 +970,29 @@ fn dialog(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {
             app_code: app,
         });
     }
+}
+
+/// The control of the browser that speaks for one of the page's own in a form: it stands beside
+/// that, out of sight and out of reach.
+pub fn spokesman(doc: &Doc, control: NodeId) -> Option<NodeId> {
+    let native = |n: NodeId| {
+        let n = doc.node(n);
+        let field = n.tag == "select" || n.tag == "input" && n.attr("type") != Some("hidden");
+        field && n.aria_bool("aria-hidden") == Some(true) && n.attr("tabindex") == Some("-1")
+    };
+    let n = doc.node(control);
+    let is_own = matches!(n.role(), Some("checkbox" | "switch" | "radio" | "combobox"))
+        || n.attr("aria-haspopup") == Some("listbox");
+    if !is_own || native(control) {
+        return None;
+    }
+    let all: Vec<NodeId> = doc.element_children(n.parent?).collect();
+    let at = all.iter().position(|n| *n == control)?;
+    let beside = [
+        all.get(at + 1),
+        at.checked_sub(1).and_then(|at| all.get(at)),
+    ];
+    beside.into_iter().flatten().copied().find(|n| native(*n))
 }
 
 fn checkable(cx: &Ctx<'_>, cand: &Candidate, m: &mut Match) {

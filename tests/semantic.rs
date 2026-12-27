@@ -575,8 +575,12 @@ fn the_same_control_in_another_look_is_a_component_of_its_own() {
     assert_eq!(names, ["ThemeToggle", "ReadingToggle"], "{:?}", e.skipped);
     assert_eq!(e.components[1].also_matches.len(), 1);
     assert_eq!(e.placed_matches.len(), 3);
-    // Without a name for it the first one stands for it, and the report says so.
+    // Where no heading is above it, it goes by what it stands in.
     let e = emit(format!("<header>{toggle}</header><main>{toggle}</main>"));
+    let names: Vec<_> = e.components.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["ThemeToggle", "MainThemeToggle"], "{:?}", e.skipped);
+    // Without a name for it the first one stands for it, and the report says so.
+    let e = emit(format!("<header>{toggle}</header><div>{toggle}</div>"));
     let gaps = &e.components[0].gaps;
     assert!(
         gaps.iter().any(|g| g.contains("it also stands for")),
@@ -1124,11 +1128,14 @@ fn two_disclosures_sharing_a_root_are_never_silently_merged() {
         "different content must not share a component: {:?}",
         e.components
     );
-    assert!(
-        e.components.len() + e.skipped.len() >= 2,
-        "the second disclosure is emitted or reported: {:?}",
-        e.skipped
-    );
+    // One list of two, each with its own answer.
+    let src = component(&e, Primitive::Accordion);
+    for text in ["Billing", "Security", "x", "y"] {
+        assert!(
+            src.contains(&format!("  {text}\n")),
+            "{text} is missing: {src}"
+        );
+    }
 }
 
 #[test]
@@ -1138,7 +1145,7 @@ fn a_toggle_group_with_several_pressed_buttons_is_multiple() {
     let src = component(&e, Primitive::ToggleGroup);
     assert!(src.contains("multiple={true}"), "{src}");
     assert!(
-        src.contains("[\"red\", \"blue\"]"),
+        src.contains("defaultValue = ['red', 'blue']"),
         "every pressed key is a default: {src}"
     );
     assert!(src.contains("Multiple selection"), "{src}");

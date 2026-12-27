@@ -20,7 +20,9 @@ pub struct Did<'a> {
     removes: Vec<&'a str>,
     changes: Vec<(&'a str, &'a str, Option<&'a str>)>,
     says: Vec<(&'a str, &'a str)>,
+    ticks: Vec<(&'a str, bool)>,
     ends: Value,
+    by: Option<&'a str>,
     closes: bool,
     copied: Option<&'a str>,
 }
@@ -34,7 +36,9 @@ pub fn click(control: &str) -> Did<'_> {
         removes: Vec::new(),
         changes: Vec::new(),
         says: Vec::new(),
+        ticks: Vec::new(),
         ends: json!("again"),
+        by: None,
         closes: false,
         copied: None,
     }
@@ -48,6 +52,8 @@ pub fn hover(control: &str) -> Did<'_> {
     }
 }
 
+// Every test program says of a control what it needs to.
+#[allow(dead_code)]
 impl<'a> Did<'a> {
     /// `html` goes to the end of an element.
     pub fn adds(mut self, into: &'a str, html: &'a str) -> Self {
@@ -82,6 +88,12 @@ impl<'a> Did<'a> {
         self
     }
 
+    /// A box of the browser's own is ticked then.
+    pub fn ticks(mut self, element: &'a str) -> Self {
+        self.ticks.push((element, true));
+        self
+    }
+
     pub fn ends(mut self, how: &str) -> Self {
         self.ends = json!(how);
         self
@@ -90,6 +102,12 @@ impl<'a> Did<'a> {
     /// It is over by itself.
     pub fn for_a_while(mut self, milliseconds: u32) -> Self {
         self.ends = json!({ "itself": milliseconds });
+        self
+    }
+
+    /// Another control ends it.
+    pub fn ended_by(mut self, control: &'a str) -> Self {
+        self.by = Some(control);
         self
     }
 
@@ -231,11 +249,18 @@ pub fn operated(html: &str, states: &[Did<'_>]) -> Doc {
         });
         let texts: Vec<Value> = texts.collect();
         let removed: Vec<usize> = did.removes.iter().map(|e| id(&all, e)).collect();
+        let checked = did.ticks.iter();
+        let checked = checked.map(|(e, on)| json!({"node": id(&all, e), "value": on}));
+        let checked: Vec<Value> = checked.collect();
         let control = id(&all, did.control);
+        let ends = match did.by {
+            Some(other) => json!({ "by": id(&all, other) }),
+            None => did.ends.clone(),
+        };
         written.push(json!({
             "control": control, "action": if did.hovered { "hover" } else { "click" },
             "within": did.within, "added": added, "removed": removed, "changed": changed,
-            "texts": texts, "bounds": all.nodes[control]["bounds"], "ends": did.ends,
+            "texts": texts, "checked": checked, "bounds": all.nodes[control]["bounds"], "ends": ends,
             "closes": did.closes, "copied": did.copied,
         }));
     }

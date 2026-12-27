@@ -2,23 +2,26 @@
 //! optional typed data module, the `ui` primitives it imports and its gaps.
 //! Nothing here invents content: text, links and keys come from the capture;
 //! behavior comes from recovered state machines; what is neither stays a gap.
+use super::calls::{Call, Calls};
 use super::choice;
+use super::disclosure;
 use super::draft::Draft;
 use super::effects::{Says, Tables};
-use super::jsx::{Jsx, prop};
+use super::jsx::{Jsx, indented, one_element, prop, prop_key};
 use super::naming::names;
 use super::plan::{self, do_the_same};
 use super::popup;
 use super::region::{Plan, Region};
-use super::ts::{ex_ts, ident, kebab, ts_string, type_name};
+use super::ts::{comment, entry, ex_ts, ident, kebab, strings, ts_string, type_name};
 use super::ui::{self, wrapper_name};
 use super::{
     EmitOptions, Emitted, EmittedComponent, Intrinsic, PageBody, Placement, PropValue, Skipped,
 };
 use crate::semantic::PageAnalysis;
+use crate::semantic::components::{Group, SlotKind, differing, element_at};
 use crate::semantic::ir::{Doc, Node, NodeId, collapse_ws};
 use crate::semantic::js::{EffectFact, Ex, JsFacts, Lit, StateEffect, StateId};
-use crate::semantic::patterns::{Linked, Links, Match, Part, Primitive, StateModel, UNLINKED};
+use crate::semantic::patterns::{Linked, Links, Match, Part, Primitive, UNLINKED, spokesman};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Default)]
@@ -26,6 +29,8 @@ pub(super) struct Comp {
     pub source: String,
     pub data: Option<(String, String)>,
     pub ui: BTreeSet<Primitive>,
+    /// Parts of others that `source` does not import yet.
+    pub more: BTreeMap<Primitive, BTreeSet<String>>,
     pub gaps: Vec<String>,
     /// Props the component requires from its caller (name, TypeScript type).
     pub props: Vec<(String, String)>,
@@ -38,23 +43,21 @@ pub(super) struct Cx<'a> {
     pub doc: &'a Doc,
     links: Links,
     opts: &'a EmitOptions<'a>,
-    names: BTreeMap<usize, String>,
+    /// The names of the components, by the ids of their matches.
+    pub names: BTreeMap<usize, String>,
     /// What each match becomes, by its id.
     pub plans: BTreeMap<usize, Plan>,
     /// Props that a component takes for others in it, by the id of its match.
     pub needs: BTreeMap<usize, Vec<(String, String)>>,
-    /// Outermost elements that a component writes -> its name and its call, which stands at the
-    /// first of them; empty for the others.
-    group_calls: HashMap<NodeId, (String, String)>,
-    /// Texts beside these.
-    group_texts: BTreeSet<NodeId>,
+    /// What stands on the page for the outermost nodes that components write.
+    calls: Calls,
     /// Elements that a component writes in another place.
     moved: BTreeSet<NodeId>,
     /// Attributes by which the browser operates a window it has itself.
     commands: Vec<(NodeId, String)>,
     state_classes: BTreeSet<String>,
     /// Nested match id -> nodes inside it whose click closes the enclosing dialog.
-    nested_closers: HashMap<usize, Vec<NodeId>>,
+    pub nested_closers: HashMap<usize, Vec<NodeId>>,
     /// Dialog match id -> closing elements that cannot be wired (inside repeated-structure components).
     unwired_closers: HashMap<usize, Vec<NodeId>>,
     stats: std::rc::Rc<std::cell::RefCell<super::jsx::Stats>>,
@@ -62,6 +65,8 @@ pub(super) struct Cx<'a> {
     ns: String,
     /// `id`s that links and labels of the page refer to.
     targets: BTreeSet<&'a str>,
+    /// The `id`s of what describes or names something for those who listen to the page.
+    said_by: BTreeSet<&'a str>,
 }
 
 impl<'a> Cx<'a> {
@@ -72,7 +77,7 @@ impl<'a> Cx<'a> {
             format!("src/components/{}/{}.tsx", self.ns, kebab(name))
         }
     }
-    fn comp_import(&self, name: &str) -> String {
+    pub fn comp_import(&self, name: &str) -> String {
         if self.ns.is_empty() {
             format!("@/components/{}", kebab(name))
         } else {
@@ -106,7 +111,7 @@ impl<'a> Cx<'a> {
     }
 
     /// The class strings hold the looks of every state (see [`StyleBridge::translates_states`]).
-    fn states(&self) -> bool {
+    pub fn states(&self) -> bool {
         self.opts.style.translates_states()
     }
 
@@ -118,22 +123,13 @@ impl<'a> Cx<'a> {
         m.linked.as_ref().filter(|_| self.states())
     }
 
-    fn jsx(&self) -> Jsx<'a> {
+    pub fn jsx(&self) -> Jsx<'a> {
         let mut j = Jsx::new(self.doc, self.opts.style);
-        j.overrides = self
-            .group_calls
-            .iter()
-            .map(|(n, (_, call))| (*n, call.clone()))
-            .collect();
-        j.override_component = self
-            .group_calls
-            .iter()
-            .map(|(n, (name, _))| (*n, name.clone()))
-            .collect();
+        for (node, call) in self.calls.iter() {
+            self.write_call(&mut j, node, Some(call));
+        }
         let gone = self.moved.iter().map(|n| (*n, String::new()));
         j.overrides.extend(gone);
-        let gone = self.group_texts.iter().map(|n| (*n, String::new()));
-        j.text_slots.extend(gone);
         for (node, attributes) in &self.commands {
             j.extra_attrs
                 .entry(*node)
@@ -150,25 +146,41 @@ impl<'a> Cx<'a> {
     /// The same for the component of a match, which writes its own part of the page itself.
     pub fn jsx_of(&self, m: &Match) -> Jsx<'a> {
         let mut j = self.jsx();
-        for node in self.plans[&m.id].region.nodes(self.doc) {
-            j.overrides.remove(&node);
-            j.override_component.remove(&node);
-            j.text_slots.remove(&node);
+        let plan = &self.plans[&m.id];
+        let nodes = plan.region.nodes(self.doc);
+        for node in &nodes {
+            self.write_call(&mut j, *node, self.calls.inside(*node, nodes.len()));
         }
+        plan.effects.write_inside(&mut j);
         j
+    }
+
+    /// Have the call of a component in place of a node, or the node itself.
+    fn write_call(&self, j: &mut Jsx<'a>, node: NodeId, call: Option<&Call>) {
+        let is_element = self.doc.node(node).is_element();
+        match call {
+            Some(call) if is_element => {
+                j.overrides.insert(node, call.markup.clone());
+                j.override_component.insert(node, call.name.clone());
+            }
+            Some(_) => {
+                j.text_slots.insert(node, String::new());
+            }
+            None => {
+                j.overrides.remove(&node);
+                j.override_component.remove(&node);
+                j.text_slots.remove(&node);
+            }
+        }
     }
 
     /// Put the call of a component where the part of the page is that it writes.
     fn call(&mut self, region: &Region, name: &str, call: String) {
         let first = region.call(self.doc);
-        for node in region.nodes(self.doc) {
-            if self.doc.node(node).is_element() {
-                let here = if Some(node) == first { &call } else { "" };
-                self.group_calls
-                    .insert(node, (name.to_owned(), here.to_owned()));
-            } else {
-                self.group_texts.insert(node);
-            }
+        let nodes = region.nodes(self.doc);
+        for node in &nodes {
+            let here = if Some(*node) == first { &call } else { "" };
+            self.calls.insert(*node, nodes.len(), name, here);
         }
     }
 }
@@ -187,6 +199,24 @@ fn targets(doc: &Doc) -> BTreeSet<&str> {
         }
     }
     doc.nodes.iter().filter_map(target).collect()
+}
+
+/// The `id`s of the elements that describe another, or name one that is no part of a control:
+/// parts are tied together by ids of Base UI's own, but not by all that the page ties them by.
+fn said_by<'d>(doc: &'d Doc, matches: &[Match]) -> BTreeSet<&'d str> {
+    let parts: BTreeSet<NodeId> = matches
+        .iter()
+        .flat_map(|m| &m.parts)
+        .map(|p| p.node)
+        .collect();
+    let ids = |n: &'d Node| {
+        let of_tabs = parts.contains(&n.id) || n.role() == Some("tabpanel");
+        let named = (!of_tabs).then_some("aria-labelledby");
+        let described = ["aria-describedby", "aria-details", "aria-errormessage"];
+        let all = described.into_iter().chain(named);
+        all.flat_map(|name| n.id_refs(name)).collect::<Vec<&str>>()
+    };
+    doc.nodes.iter().flat_map(ids).collect()
 }
 
 pub(super) fn parts<'m>(m: &'m Match, name: &str) -> Vec<&'m Part> {
@@ -216,8 +246,15 @@ pub(super) fn element(
     children: Option<&str>,
     indent: usize,
 ) -> String {
+    // What a part is told comes before what the page says of its element.
+    let name = |a: &String| a.split(['=', ' ']).next().unwrap_or("").to_owned();
+    let mut said: BTreeSet<String> = BTreeSet::new();
+    let attrs = attrs
+        .iter()
+        .filter(|a| a.starts_with('{') || said.insert(name(a)));
+    let attrs: Vec<&str> = attrs.map(String::as_str).collect();
     let pad = "  ".repeat(indent);
-    let short = attrs.iter().map(String::len).sum::<usize>() + tag.len() < 72;
+    let short = attrs.iter().map(|a| a.len()).sum::<usize>() + tag.len() < 72;
     let open = if attrs.is_empty() {
         format!("<{tag}")
     } else if short {
@@ -329,7 +366,8 @@ pub(super) fn part_with(
         skip.push("role");
     }
     // Parts refer to each other by ids of Base UI's own. A name from elsewhere on the page stays.
-    if kind != Kind::Frame && !n.attr("id").is_some_and(|id| cx.targets.contains(id)) {
+    let is_named = |id: &str| cx.targets.contains(id) || cx.said_by.contains(id);
+    if kind != Kind::Frame && !n.attr("id").is_some_and(is_named) {
         skip.push("id");
     }
     let label = n.id_refs("aria-labelledby");
@@ -353,7 +391,13 @@ pub(super) fn part_with(
     }
 }
 
-fn part(cx: &Cx<'_>, jsx: &Jsx<'_>, node: NodeId, default: &str, kind: Kind) -> Vec<String> {
+pub(super) fn part(
+    cx: &Cx<'_>,
+    jsx: &Jsx<'_>,
+    node: NodeId,
+    default: &str,
+    kind: Kind,
+) -> Vec<String> {
     part_with(cx, jsx, node, default, kind, (&[], &[]))
 }
 
@@ -388,7 +432,7 @@ pub(super) fn laid_out(doc: &Doc, node: NodeId) -> bool {
 }
 
 /// Is the element out of sight until the reader searches the page for its words?
-fn until_found(doc: &Doc, node: NodeId) -> bool {
+pub(super) fn until_found(doc: &Doc, node: NodeId) -> bool {
     doc.node(node).attr("hidden") == Some("until-found")
 }
 
@@ -404,19 +448,6 @@ pub(super) fn w(p: Primitive, part: &str) -> String {
     wrapper_name(p, part)
 }
 
-pub(super) fn indent_block(s: &str, levels: usize) -> String {
-    let pad = "  ".repeat(levels);
-    s.lines()
-        .map(|l| {
-            if l.is_empty() {
-                "\n".to_owned()
-            } else {
-                format!("{pad}{l}\n")
-            }
-        })
-        .collect()
-}
-
 /// The same markup so many levels further out.
 fn dedent(s: &str, levels: usize) -> String {
     let pad = "  ".repeat(levels);
@@ -427,7 +458,7 @@ fn dedent(s: &str, levels: usize) -> String {
 
 /// The markup of the part of the page a component stands for, with `element` (written at an
 /// indent of two) where the control itself is.
-fn in_its_place(
+pub(super) fn in_its_place(
     cx: &Cx<'_>,
     m: &Match,
     jsx: &mut Jsx<'_>,
@@ -435,17 +466,15 @@ fn in_its_place(
     element: String,
 ) -> String {
     let region = &cx.plans[&m.id].region;
-    if *region == Region::Element(root) {
+    if *region == Region::Element(root) && !jsx.at_times.contains_key(&root) {
         return element;
     }
     jsx.overrides.insert(root, dedent(&element, 2));
-    match region {
+    let markup = match region {
         Region::Element(node) => jsx.render(*node, 2),
-        Region::Span(parent, places) => {
-            let inside = jsx.some_children(*parent, places.clone(), 3);
-            format!("    <>\n{inside}    </>\n")
-        }
-    }
+        Region::Span(parent, places) => jsx.some_children(*parent, places.clone(), 2),
+    };
+    one_element(markup, 2)
 }
 
 /// The panel that every tab shows its content in, when operating them showed what that is.
@@ -480,9 +509,8 @@ fn tabs(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
     let mut tables = Tables::default();
     if keeps {
         let keys: Vec<String> = tabs.iter().filter_map(|t| t.key.clone()).collect();
-        let shown = m.shown.iter().filter_map(|s| s.key.clone()).collect();
-        plan.effects
-            .write(&mut jsx, &Says::OneOf(&keys, shown), &mut tables);
+        let says = Says::one_of(m, &keys, false);
+        gaps.extend(plan.effects.write(&mut jsx, &says, &mut tables));
     }
     if shared.is_some() {
         gaps.retain(|g| !g.contains(UNLINKED));
@@ -519,7 +547,7 @@ fn tabs(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
     let data_file = cx.data_path(name);
     let data = format!(
         "// Tab values and labels read from the capture; `value` keys come from {}.\nexport const {id}Items = [\n{items}] as const\n\nexport type {ty}Value = (typeof {id}Items)[number]['value']\n",
-        tabs[0].key_source.as_deref().unwrap_or("the capture")
+        comment(tabs[0].key_source.as_deref().unwrap_or("the capture"))
     );
     // Styles are read per captured element, so the tab that was selected carries the selected
     // look: every tab takes the class of the first one that was not.
@@ -650,15 +678,18 @@ fn tabs(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
         None => Vec::new(),
     };
     // One that holds more than text (an icon, a wrapper) is no row, nor is one with classes or
-    // attributes of its own: each tab is then written out as the capture has it.
+    // attributes of its own, or one that something stands around or beside: each tab is then
+    // written out as the capture has it.
+    let alone = doc.element_children(list).eq(tabs.iter().map(|t| t.node));
     let rich_tabs = (cx.states() && differing_tab_classes)
+        || !alone
         || tabs.iter().any(|t| {
             doc.element_children(t.node).next().is_some()
                 || href(t).is_some() != href(tabs[0]).is_some()
                 || tab_part(t) != row(t)
         });
     let list_el = if rich_tabs {
-        let mut written = String::new();
+        let mut within = jsx.clone();
         for t in &tabs {
             let key = t.key.clone().ok_or("tab without key")?;
             let mut attrs = vec![prop("value", &key)];
@@ -671,13 +702,11 @@ fn tabs(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
                 attrs.push(format!("className={}", super::jsx::attr_value(&own_class)));
             }
             attrs.extend(tab_part(t));
-            written.push_str(&element(
-                &w(Primitive::Tabs, "Tab"),
-                &attrs,
-                Some(&jsx.children(t.node, 2)),
-                1,
-            ));
+            let inside = jsx.children(t.node, 1);
+            let markup = element(&w(Primitive::Tabs, "Tab"), &attrs, Some(&inside), 0);
+            within.overrides.insert(t.node, markup);
         }
+        let written = within.children(list, 1);
         element(&w(Primitive::Tabs, "List"), &list_attrs, Some(&written), 0)
     } else {
         let list_children = element(
@@ -741,7 +770,7 @@ fn tabs(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
         ));
     }
     let mut inner = if root == list {
-        indent_block(&list_el, 3)
+        indented(&list_el, 3)
     } else {
         body_jsx.children(root, 3)
     };
@@ -787,65 +816,63 @@ fn tabs(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
 // ---------------------------------------------------------------------------
 
 fn toggle_group(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
-    let _doc = cx.doc;
     let plan = &cx.plans[&m.id];
     let mut jsx = cx.jsx_of(m);
     let items = parts(m, "Toggle");
     let keys: Vec<String> = items.iter().filter_map(|t| t.key.clone()).collect();
+    if items.is_empty() || keys.len() < items.len() {
+        return Err("no Toggle parts, or some that cannot be told apart".into());
+    }
+    let mut gaps: Vec<String> = m.gaps.iter().chain(&plan.gaps).cloned().collect();
+    let pressed = items.iter().filter(|t| m.is_on(cx.doc, t));
+    let pressed: Vec<String> = pressed.filter_map(|t| t.key.clone()).collect();
+    let several = m.props.get("multiple").is_some_and(|v| v == "true");
+    // Something besides the toggles goes with them: the component keeps its value.
+    let follows = !plan.effects.is_empty() || plan.sign.is_some() || cx.linked(m).is_some();
     let mut tables = Tables::default();
-    let shown = m.shown.iter().filter_map(|s| s.key.clone()).collect();
-    plan.effects
-        .write(&mut jsx, &Says::OneOf(&keys, shown), &mut tables);
-    if items.is_empty() {
-        return Err("no Toggle parts".into());
+    if follows {
+        let says = match several {
+            true => Says::each(m, &pressed),
+            false => Says::one_of(m, &keys, pressed.is_empty()),
+        };
+        gaps.extend(plan.effects.write(&mut jsx, &says, &mut tables));
     }
     let root = parts(m, "")[0].node;
-    let controlled = matches!(m.state, StateModel::Controlled { .. });
-    let default = m
-        .props
-        .get("defaultValue")
-        .cloned()
-        .unwrap_or_else(|| "[]".into());
     // Toggles replace their nodes; anything else inside the group stays in place.
     let mut group_jsx = jsx.clone();
-    for t in &items {
-        let key = t.key.clone().ok_or("toggle without key")?;
-        let mut attrs = vec![prop("value", &key)];
+    let mut more = BTreeMap::new();
+    for (t, key) in items.iter().zip(&keys) {
+        let mut attrs = vec![prop("value", key)];
         attrs.extend(button(cx, &jsx, t.node, Kind::Control));
-        group_jsx.overrides.insert(
-            t.node,
-            element(
-                &w(Primitive::Toggle, ""),
-                &attrs,
-                Some(&jsx.children(t.node, 1)),
-                0,
-            ),
-        );
+        let inside = jsx.children(t.node, 1);
+        let toggle = element(&w(Primitive::Toggle, ""), &attrs, Some(&inside), 0);
+        let toggle = popup::with_tip(cx, m, t.node, toggle, (&mut more, &mut gaps));
+        group_jsx.overrides.insert(t.node, toggle);
     }
     let mut root_attrs = part(cx, &jsx, root, "div", Kind::Frame);
-    let one = m.props.get("multiple").map(String::as_str) != Some("true");
-    let follows = !plan.effects.is_empty() || plan.sign.is_some();
-    if cx.linked(m).is_some() || (one && follows) {
+    if follows {
         let group = (root, root_attrs, group_jsx.children(root, 1));
-        return Ok(switching_group(cx, m, name, &keys, group, (jsx, tables)));
+        let state = (several, &pressed[..]);
+        let mut comp = switching_group(cx, m, name, (&keys, state), group, (jsx, tables));
+        comp.gaps = gaps;
+        comp.more = more;
+        return Ok(comp);
     }
     let body = group_jsx.children(root, 3);
     let ty = type_name(name);
     // The caller may control it with value/onValueChange; the captured selection is the default.
-    let multiple = m.props.get("multiple").map(String::as_str) == Some("true");
-    root_attrs.push(format!("multiple={{{multiple}}}"));
+    root_attrs.push(format!("multiple={{{several}}}"));
     root_attrs.push("defaultValue={defaultValue}".to_string());
     root_attrs.push("{...props}".into());
     let props_ty = format!(
         "type Props = Omit<ComponentProps<typeof {g}>, 'children' | 'multiple'>",
         g = w(Primitive::ToggleGroup, "")
     );
-    let sig = format!("{{ defaultValue = {default}, ...props }}");
-    let _ = controlled;
+    let sig = format!("{{ defaultValue = {}, ...props }}", strings(&pressed));
     let id = ident(name);
     let root_el = element(&w(Primitive::ToggleGroup, ""), &root_attrs, Some(&body), 2);
     let source = format!(
-        "import type {{ ComponentProps }} from 'react'\n{ig}{it}\nexport const {id}Values = [{vals}] as const\nexport type {ty}Value = (typeof {id}Values)[number]\n\n{props_ty}\n\n/** {selection} */\nexport function {name}({sig}: Props) {{\n  return (\n{root}  )\n}}\n",
+        "import type {{ ComponentProps }} from 'react'\n{ig}{it}\nexport const {id}Values = {vals} as const\nexport type {ty}Value = (typeof {id}Values)[number]\n\n{props_ty}\n\n/** {selection} */\nexport function {name}({sig}: Props) {{\n  return (\n{root}  )\n}}\n",
         ig = import_line(
             Primitive::ToggleGroup,
             &[w(Primitive::ToggleGroup, "")].into_iter().collect()
@@ -854,37 +881,33 @@ fn toggle_group(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
             Primitive::Toggle,
             &[w(Primitive::Toggle, "")].into_iter().collect()
         ),
-        vals = keys
-            .iter()
-            .map(|k| ts_string(k))
-            .collect::<Vec<_>>()
-            .join(", "),
-        selection = if multiple {
+        vals = strings(&keys),
+        selection = if several {
             "Multiple selection (the original had several pressed buttons)."
         } else {
             "Single selection (the original had exactly one pressed button)."
         },
         root = in_its_place(cx, m, &mut jsx, root, root_el),
     );
-    let mut gaps: Vec<String> = m.gaps.iter().chain(&plan.gaps).cloned().collect();
     gaps.push("the state used by the original to switch the visible content is not part of this component; bind it through value/onValueChange".into());
     Ok(Comp {
         source,
         data: None,
         ui: [Primitive::ToggleGroup, Primitive::Toggle].into(),
+        more,
         gaps,
         ..Default::default()
     })
 }
 
-/// A single-choice toggle group together with what it switches: the component keeps the value and
-/// marks the chosen piece with `data-active`, as Base UI marks its own parts. `group` is the
-/// captured group element with its attributes and children.
+/// A toggle group together with what it switches: the component keeps the value and marks the
+/// chosen piece with `data-active`, as Base UI marks its own parts. `group` is the captured group
+/// element with its attributes and children; `several`: any number of toggles can be pressed.
 fn switching_group(
     cx: &Cx<'_>,
     m: &Match,
     name: &str,
-    keys: &[String],
+    (keys, (several, pressed)): (&[String], (bool, &[String])),
     (root, mut group_attrs, toggles): (NodeId, Vec<String>, String),
     (mut jsx, tables): (Jsx<'_>, Tables),
 ) -> Comp {
@@ -894,19 +917,42 @@ fn switching_group(
     if plan.sign.is_some() {
         group_attrs.push("data-value={value}".to_owned());
     }
-    group_attrs.push("value={[value]}".to_owned());
-    // Pressing the pressed toggle would empty the value; the group always shows something.
-    group_attrs.push(format!(
-        "onValueChange={{([next]) => next && setValue(next as {ty}Value)}}"
-    ));
-    let chosen = m
-        .parts
-        .iter()
-        .filter(|p| p.part == "Toggle")
-        .find(|p| doc.node(p.node).aria_bool("aria-pressed") == Some(true))
-        .and_then(|p| p.key.clone())
-        .unwrap_or_else(|| keys[0].clone());
-    for group in cx.linked(m).into_iter().flat_map(|l| &l.groups) {
+    // Content that goes with the toggles by its place always shows one piece.
+    let linked = cx.linked(m).map_or(&[][..], |l| &l.groups);
+    let first = pressed
+        .first()
+        .or(keys.first().filter(|_| !linked.is_empty()));
+    let (about, ty_of_state, chosen) = match (several, first) {
+        (true, _) => {
+            group_attrs.push("multiple".to_owned());
+            group_attrs.push("value={value}".to_owned());
+            group_attrs.push(format!(
+                "onValueChange={{(next) => setValue(next as {ty}Value[])}}"
+            ));
+            let about = "Any number of the toggles can be pressed; what they stand for is shown beside the group.";
+            (about, format!("{ty}Value[]"), strings(pressed))
+        }
+        (false, Some(first)) => {
+            group_attrs.push("value={[value]}".to_owned());
+            // Pressing the pressed toggle would empty the value; the group always shows something.
+            group_attrs.push(format!(
+                "onValueChange={{([next]) => next && setValue(next as {ty}Value)}}"
+            ));
+            let about =
+                "Exactly one toggle is pressed; what it stands for is shown beside the group.";
+            (about, format!("{ty}Value"), ts_string(first))
+        }
+        (false, None) => {
+            group_attrs.push("value={value ? [value] : []}".to_owned());
+            group_attrs.push(format!(
+                "onValueChange={{([next]) => setValue((next ?? null) as {ty}Value | null)}}"
+            ));
+            let about =
+                "At most one toggle is pressed; what it stands for is shown beside the group.";
+            (about, format!("{ty}Value | null"), "null".to_owned())
+        }
+    };
+    for group in linked {
         for (node, key) in group.iter().zip(keys) {
             let shown = format!("value === {}", ts_string(key));
             let mut skip = STATE_ATTRS.to_vec();
@@ -928,19 +974,11 @@ fn switching_group(
             jsx.overrides.insert(*node, el);
         }
     }
-    jsx.overrides.insert(
-        root,
-        element(
-            &w(Primitive::ToggleGroup, ""),
-            &group_attrs,
-            Some(&toggles),
-            0,
-        ),
-    );
-    let group = jsx.overrides[&root].clone();
-    let body = in_its_place(cx, m, &mut jsx, root, indent_block(&group, 2));
+    let group = w(Primitive::ToggleGroup, "");
+    let group = element(&group, &group_attrs, Some(&toggles), 0);
+    let body = in_its_place(cx, m, &mut jsx, root, indented(&group, 2));
     let source = format!(
-        "import {{ useState }} from 'react'\n{ig}{it}{tables}\nexport const {id}Values = [{vals}] as const\nexport type {ty}Value = (typeof {id}Values)[number]\n\n/** Exactly one toggle is pressed; what it stands for is shown beside the group. */\nexport function {name}({{ defaultValue = {chosen} }}: {{ defaultValue?: {ty}Value }}) {{\n  const [value, setValue] = useState<{ty}Value>(defaultValue)\n  return (\n{body}  )\n}}\n",
+        "import {{ useState }} from 'react'\n{ig}{it}{tables}\nexport const {id}Values = {vals} as const\nexport type {ty}Value = (typeof {id}Values)[number]\n\n/** {about} */\nexport function {name}({{ defaultValue = {chosen} }}: {{ defaultValue?: {ty_of_state} }}) {{\n  const [value, setValue] = useState<{ty_of_state}>(defaultValue)\n  return (\n{body}  )\n}}\n",
         ig = import_line(
             Primitive::ToggleGroup,
             &[w(Primitive::ToggleGroup, "")].into_iter().collect()
@@ -949,18 +987,12 @@ fn switching_group(
             Primitive::Toggle,
             &[w(Primitive::Toggle, "")].into_iter().collect()
         ),
-        vals = keys
-            .iter()
-            .map(|k| ts_string(k))
-            .collect::<Vec<_>>()
-            .join(", "),
-        chosen = ts_string(&chosen),
+        vals = strings(keys),
         tables = tables.source(),
     );
     Comp {
         source,
         ui: [Primitive::ToggleGroup, Primitive::Toggle].into(),
-        gaps: m.gaps.iter().chain(&plan.gaps).cloned().collect(),
         interactive: true,
         ..Default::default()
     }
@@ -969,12 +1001,18 @@ fn switching_group(
 fn toggle(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
     let plan = &cx.plans[&m.id];
     let node = parts(m, "")[0].node;
-    if !plan.effects.is_empty() {
+    if !plan.effects.is_empty() || !plan.tips.is_empty() {
         let mut draft = Draft::new(cx, m);
         let on = m.props.get("defaultPressed").is_some_and(|v| v == "true");
-        draft.state("pressed", &format!("({on})"));
-        draft.follow(&Says::flag("pressed", on));
-        let own = ["pressed={pressed}", "onPressedChange={setPressed}"].map(str::to_owned);
+        let own = if plan.effects.is_empty() {
+            vec![format!("defaultPressed={{{on}}}")]
+        } else {
+            draft.state("pressed", &format!("({on})"));
+            draft.follow(&Says::flag("pressed", on));
+            ["pressed={pressed}", "onPressedChange={setPressed}"]
+                .map(str::to_owned)
+                .to_vec()
+        };
         draft.put(node, Primitive::Toggle, "", &own);
         let markup = draft.one(2);
         return Ok(draft.finish(name, &markup));
@@ -1017,284 +1055,6 @@ fn toggle(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
 
 // ---------------------------------------------------------------------------
 
-/// Let `markup` stand where an element is, or where the page has it while a control shows it.
-fn put(jsx: &mut Jsx<'_>, node: NodeId, markup: String) {
-    let doc = jsx.doc;
-    let state = doc.added_by(node).map(|s| &doc.states()[s]);
-    let added = state.and_then(|s| Some((s, s.added.iter().find(|a| a.node == node)?)));
-    match (added, doc.node(node).parent) {
-        (Some((state, added)), Some(parent)) => {
-            let at = (parent, popup::after_added(state, added.before));
-            jsx.inserts.entry(at).or_default().push(markup);
-        }
-        _ => {
-            jsx.overrides.insert(node, markup);
-        }
-    }
-}
-
-fn disclosure(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
-    let doc = cx.doc;
-    let plan = &cx.plans[&m.id];
-    let mut jsx = cx.jsx_of(m);
-    // Links in here close the enclosing dialog in the original: the dialog hands in `onNavigate`.
-    let navigate = m.primitive == Primitive::Accordion && cx.nested_closers.contains_key(&m.id);
-    if navigate {
-        for n in &cx.nested_closers[&m.id] {
-            jsx.extra_attrs
-                .insert(*n, vec!["onClick={onNavigate}".to_owned()]);
-        }
-    }
-    let accordion = m.primitive == Primitive::Accordion;
-    let p = m.primitive;
-    let triggers = parts(m, "Trigger");
-    let panels = parts(m, "Panel");
-    if triggers.is_empty() || triggers.len() != panels.len() {
-        return Err("unequal triggers and panels".into());
-    }
-    // What the original adds when it opens is not there while it is closed.
-    let keep = m.props.contains_key("keepMounted") && panels.iter().any(|p| p.node < doc.at_rest);
-    let root = parts(m, "Root")[0].node;
-    let mut gaps: Vec<String> = m.gaps.iter().chain(&plan.gaps).cloned().collect();
-    // Something besides the panel goes with it: the component keeps its state.
-    let keeps = !accordion && !plan.effects.is_empty();
-    let opened = m.props.get("defaultOpen").is_some_and(|v| v == "true");
-    let mut tables = Tables::default();
-    if keeps {
-        let says = Says::flag("open", opened);
-        plan.effects.write(&mut jsx, &says, &mut tables);
-    }
-    let id = ident(name);
-    let ty = type_name(name);
-    let controlled = matches!(m.state, StateModel::Controlled { .. });
-    // How a closed panel is kept in the capture: for the search of the browser, with its box
-    // (collapsed or transparent), out of the reader's reach while closed, or without any of it.
-    let closed: Vec<NodeId> = triggers
-        .iter()
-        .zip(&panels)
-        .filter(|(t, _)| doc.node(t.node).aria_bool("aria-expanded") != Some(true))
-        .map(|(_, p)| p.node)
-        .filter(|p| *p < doc.at_rest)
-        .collect();
-    let found = closed.iter().any(|n| until_found(doc, *n));
-    let keep_box = cx.states() && keep && !found && closed.iter().any(|n| laid_out(doc, *n));
-    let out_of_reach = |n: NodeId| {
-        let n = doc.node(n);
-        n.has_attr("inert") || n.aria_bool("aria-hidden") == Some(true)
-    };
-    let closed_inert = keep_box && closed.iter().any(|n| out_of_reach(*n));
-    let panel_attrs = |jsx: &Jsx<'_>, node: NodeId| -> Vec<String> {
-        let mut v = part(cx, jsx, node, "div", Kind::Content);
-        if closed_inert {
-            // The function form is told the state: `<section {...panel} inert={!open} />`.
-            let element = match v.first().and_then(|a| a.strip_prefix("render={<")) {
-                Some(_) => v.remove(0)["render={".len()..].to_owned(),
-                None => "<div />}".to_owned(),
-            };
-            let element = element.trim_end_matches(" />}");
-            v.insert(
-                0,
-                format!(
-                    "render={{(panel, {{ open }}) => {element} {{...panel}} inert={{!open}} />}}"
-                ),
-            );
-        }
-        // Base UI makes an accordion panel a region and gives this one no role.
-        if let Some(role) = doc.node(node).attr("role").filter(|_| !accordion) {
-            v.push(format!("role={}", super::jsx::attr_value(role)));
-        }
-        if found {
-            v.push("hiddenUntilFound".into());
-        } else if keep {
-            v.push("keepMounted".into());
-        }
-        if keep_box {
-            v.push("hidden={false}".into());
-        }
-        v
-    };
-    let mut body = String::new();
-    let mut keys = Vec::new();
-    let mut uses_header = false;
-    if accordion {
-        let items = parts(m, "Item");
-        let mut item_src: HashMap<NodeId, String> = HashMap::new();
-        for (i, item) in items.iter().enumerate() {
-            let key = item.key.clone().ok_or("accordion item without key")?;
-            keys.push(key.clone());
-            let mut iattrs = vec![prop("value", &key)];
-            iattrs.extend(part(cx, &jsx, item.node, "div", Kind::Frame));
-            let t = triggers[i];
-            let mut tattrs = button(cx, &jsx, t.node, Kind::Control);
-            tattrs.sort();
-            let trigger_el = element(&w(p, "Trigger"), &tattrs, Some(&jsx.children(t.node, 1)), 0);
-            let header = parts(m, "Header")
-                .into_iter()
-                .find(|h| doc.is_ancestor(h.node, t.node));
-            // The trigger (inside its header, when there is one) and the panel replace their
-            // nodes; the rest of the item (a wrapper div, a visible link beside the button) stays.
-            match header {
-                Some(h) => {
-                    uses_header = true;
-                    let hattrs = part(cx, &jsx, h.node, "h3", Kind::Frame);
-                    let header_el = element(
-                        &w(p, "Header"),
-                        &hattrs,
-                        Some(&indent_block(&trigger_el, 1)),
-                        0,
-                    );
-                    jsx.overrides.insert(h.node, header_el);
-                }
-                None => {
-                    jsx.overrides.insert(t.node, trigger_el);
-                }
-            }
-            let panel_el = element(
-                &w(p, "Panel"),
-                &panel_attrs(&jsx, panels[i].node),
-                Some(&jsx.children(panels[i].node, 1)),
-                0,
-            );
-            put(&mut jsx, panels[i].node, panel_el);
-            item_src.insert(
-                item.node,
-                element(&w(p, "Item"), &iattrs, Some(&jsx.children(item.node, 4)), 3),
-            );
-        }
-        // Children of the root that are not items (links beside the accordion) stay in place.
-        for &c in &doc.node(root).children {
-            match item_src.remove(&c) {
-                Some(src) => body.push_str(&src),
-                None => body.push_str(&jsx.render(c, 3)),
-            }
-        }
-        if !uses_header {
-            gaps.push("the original has no heading around its triggers: Accordion.Header is omitted; runtime behavior of Accordion.Trigger without a Header is not exercised here".into());
-        }
-    } else {
-        let t = triggers[0];
-        let mut tattrs = button(cx, &jsx, t.node, Kind::Control);
-        tattrs.sort();
-        let pattrs = panel_attrs(&jsx, panels[0].node);
-        let trigger_el = element(&w(p, "Trigger"), &tattrs, Some(&jsx.children(t.node, 1)), 0);
-        if root != t.node && doc.is_ancestor(root, panels[0].node) {
-            // Trigger and panel replace their nodes; the rest of the root stays in place.
-            let panel_el = element(
-                &w(p, "Panel"),
-                &pattrs,
-                Some(&jsx.children(panels[0].node, 1)),
-                0,
-            );
-            jsx.overrides.insert(t.node, trigger_el);
-            put(&mut jsx, panels[0].node, panel_el);
-            body.push_str(&jsx.children(root, 3));
-        } else {
-            body.push_str(&indent_block(&trigger_el, 3));
-            body.push_str(&element(
-                &w(p, "Panel"),
-                &pattrs,
-                Some("      {children}\n"),
-                3,
-            ));
-            gaps.push("the panel is not inside this component's root in the DOM (trigger and panel share only a distant ancestor): its content is supplied as `children`, and Collapsible.Root cannot wrap both where the original placed them".into());
-        }
-    }
-    // A root that is the trigger element itself must not lend its attributes to Root.
-    let mut root_attrs = if triggers.iter().any(|t| t.node == root) {
-        Vec::new()
-    } else {
-        part(cx, &jsx, root, "div", Kind::Frame)
-    };
-
-    let source = if accordion {
-        let default = m.props.get("defaultValue").cloned();
-        let multiple = m
-            .props
-            .get("multiple")
-            .cloned()
-            .unwrap_or_else(|| "false".into());
-        root_attrs.push(format!("multiple={{{multiple}}}"));
-
-        // Controlled by the caller when value/onValueChange are passed; the captured
-        // expansion is the default either way.
-        root_attrs.push("defaultValue={defaultValue}".into());
-        root_attrs.push("{...props}".into());
-        let sig = format!(
-            "{{ defaultValue = {}, {}...props }}",
-            default
-                .map(|d| d.replace('"', "'"))
-                .unwrap_or_else(|| "[]".into()),
-            if navigate { "onNavigate, " } else { "" }
-        );
-        let _ = controlled;
-        format!(
-            "import type {{ ComponentProps }} from 'react'\n{imp}\nexport const {id}Items = [{keys}] as const\nexport type {ty}Key = (typeof {id}Items)[number]\n\ntype Props = Omit<ComponentProps<typeof {r}>, 'children' | 'multiple'>{nav_prop}\n\nexport function {name}({sig}: Props) {{\n  return (\n{root}  )\n}}\n",
-            imp = import_line(
-                p,
-                &[
-                    "AccordionItem",
-                    "AccordionPanel",
-                    "AccordionRoot",
-                    "AccordionTrigger"
-                ]
-                .iter()
-                .map(|s| s.to_string())
-                .chain(uses_header.then(|| "AccordionHeader".to_string()))
-                .collect()
-            ),
-            keys = keys
-                .iter()
-                .map(|k| ts_string(k))
-                .collect::<Vec<_>>()
-                .join(", "),
-            r = w(p, "Root"),
-            nav_prop = if navigate {
-                " & { onNavigate?: () => void }"
-            } else {
-                ""
-            },
-            root = element(&w(p, "Root"), &root_attrs, Some(&body), 2),
-        )
-    } else {
-        let imp = import_line(
-            p,
-            &["CollapsibleRoot", "CollapsibleTrigger", "CollapsiblePanel"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-        );
-        if keeps {
-            root_attrs.push("open={open}".into());
-            root_attrs.push("onOpenChange={setOpen}".into());
-            let root_el = element(&w(p, "Root"), &root_attrs, Some(&body), 2);
-            let markup = in_its_place(cx, m, &mut jsx, root, root_el);
-            format!(
-                "import {{ useState }} from 'react'\n{imp}{tables}\nexport function {name}() {{\n  const [open, setOpen] = useState({opened})\n  return (\n{markup}  )\n}}\n",
-                tables = tables.source(),
-            )
-        } else {
-            root_attrs.push(format!("defaultOpen={{{opened}}}"));
-            root_attrs.push("{...props}".into());
-            format!(
-                "import type {{ ComponentProps, ReactNode }} from 'react'\n{imp}\ntype Props = Omit<ComponentProps<typeof {r}>, 'children' | 'defaultOpen'> & {{ children?: ReactNode }}\n\nexport function {name}({{ children, ...props }}: Props) {{\n  return (\n{root}  )\n}}\n",
-                r = w(p, "Root"),
-                root = element(&w(p, "Root"), &root_attrs, Some(&body), 2),
-            )
-        }
-    };
-    Ok(Comp {
-        source,
-        data: None,
-        ui: [p].into(),
-        gaps,
-        // The links that close the enclosing dialog call `onNavigate`.
-        interactive: navigate || keeps,
-        ..Default::default()
-    })
-}
-
-// ---------------------------------------------------------------------------
-
 fn switch(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
     let jsx = cx.jsx();
     let root = parts(m, "Root")[0].node;
@@ -1304,6 +1064,7 @@ fn switch(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
     if cx.doc.node(root).tag == "button" {
         attrs.insert(0, "nativeButton".into());
     }
+    attrs.splice(0..0, choice::in_a_form(cx.doc, root));
     attrs.push(format!(
         "defaultChecked={{{}}}",
         m.props
@@ -1377,14 +1138,7 @@ fn hover_navigation(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> 
         pair.push_str(&element(
             &w(Primitive::NavigationMenu, "Content"),
             &[],
-            Some(&format!(
-                "  {{dropdowns.{}}}\n",
-                if key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                    key.clone()
-                } else {
-                    format!("[{}]", ts_string(key))
-                }
-            )),
+            Some(&format!("  {{{}}}\n", entry("dropdowns", key))),
             0,
         ));
         // The trigger and its dropdown replace the trigger node; the rest of the item stays.
@@ -1417,7 +1171,7 @@ fn hover_navigation(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> 
                 0,
             );
             // `NavigationMenu.Link` needs no `Item`: a wrapper would be an element the capture lacks.
-            body.push_str(&indent_block(&link, 3));
+            body.push_str(&indented(&link, 3));
         } else {
             body.push_str(&jsx.render(c, 3));
         }
@@ -1451,7 +1205,7 @@ fn hover_navigation(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> 
     let list_el = element(
         &w(Primitive::NavigationMenu, "List"),
         &list_attrs,
-        Some(&indent_block(&body, 1)),
+        Some(&indented(&body, 1)),
         3,
     );
     let mut root_attrs: Vec<String> = match split {
@@ -1462,7 +1216,7 @@ fn hover_navigation(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> 
     let mut inner = list_el;
     inner.push_str(&popup);
     let source = format!(
-        "import type {{ ComponentProps, ReactNode }} from 'react'\n{imp}\nexport const {id}Items = [{keys}] as const\nexport type {ty}Key = (typeof {id}Items)[number]\n\ntype Props = Omit<ComponentProps<typeof NavigationMenuRoot>, 'children'> & {{\n  /** Dropdown body per item: rendered by script in the original and absent from the capture. */\n  dropdowns: Record<{ty}Key, ReactNode>\n}}\n\nexport function {name}({{ dropdowns, ...props }}: Props) {{\n  return (\n{root}  )\n}}\n",
+        "import type {{ ComponentProps, ReactNode }} from 'react'\n{imp}\nexport const {id}Items = {keys} as const\nexport type {ty}Key = (typeof {id}Items)[number]\n\ntype Props = Omit<ComponentProps<typeof NavigationMenuRoot>, 'children'> & {{\n  /** Dropdown body per item: rendered by script in the original and absent from the capture. */\n  dropdowns: Record<{ty}Key, ReactNode>\n}}\n\nexport function {name}({{ dropdowns, ...props }}: Props) {{\n  return (\n{root}  )\n}}\n",
         imp = import_line(
             Primitive::NavigationMenu,
             &[
@@ -1485,11 +1239,7 @@ fn hover_navigation(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> 
             .map(|s| s.to_string())
             .collect()
         ),
-        keys = keys
-            .iter()
-            .map(|k| ts_string(k))
-            .collect::<Vec<_>>()
-            .join(", "),
+        keys = strings(&keys),
         root = element("NavigationMenuRoot", &root_attrs, Some(&inner), 2),
     );
     Ok(Comp {
@@ -1649,11 +1399,8 @@ fn dialog(
         {
             continue;
         }
-        if cx.group_calls.contains_key(node)
-            || doc
-                .ancestors(*node)
-                .any(|a| cx.group_calls.contains_key(&a))
-        {
+        let mut around = std::iter::once(*node).chain(doc.ancestors(*node));
+        if around.any(|a| cx.calls.get(a).is_some()) {
             gaps.push(format!(
                 "node {node} closes the dialog on click, but it renders inside a repeated-structure component that has no click prop: the close is not wired"
             ));
@@ -1892,6 +1639,7 @@ fn dialog(
     ));
     Ok((
         Comp {
+            more: BTreeMap::new(),
             source,
             data: None,
             ui: [Primitive::Dialog].into(),
@@ -1908,12 +1656,16 @@ fn dialog(
 
 /// Add imports for the components a file rendered (recorded while rendering, not found by
 /// searching the generated text).
-fn add_imports(cx: &Cx<'_>, source: &str, used: &BTreeSet<String>, own: &str) -> String {
-    let imports: String = used
-        .iter()
-        .filter(|n| n.as_str() != own)
-        .map(|n| format!("import {{ {n} }} from '{}'\n", cx.comp_import(n)))
-        .collect();
+fn add_imports(
+    cx: &Cx<'_>,
+    source: &str,
+    (parts, used): (&BTreeMap<Primitive, BTreeSet<String>>, &BTreeSet<String>),
+    own: &str,
+) -> String {
+    let parts = parts.iter().map(|(p, names)| import_line(*p, names));
+    let used = used.iter().filter(|n| n.as_str() != own);
+    let used = used.map(|n| format!("import {{ {n} }} from '{}'\n", cx.comp_import(n)));
+    let imports: String = parts.chain(used).collect();
     if imports.is_empty() {
         return source.to_owned();
     }
@@ -2034,7 +1786,12 @@ fn twin(cx: &Cx<'_>, a: &Match, b: &Match) -> Twin {
     if first.len() != second.len() || first.iter().any(|n| second.contains(n)) {
         return Twin::No;
     }
-    if !do_the_same(doc, a, b) {
+    // Each window has buttons of its own.
+    let opened = |m: &Match| {
+        let mut all = cx.a.recognition.matches.iter();
+        all.any(|o| o.opens == Some(m.id))
+    };
+    if !do_the_same(doc, a, b) || a.opens != b.opens || opened(a) || opened(b) {
         return Twin::No;
     }
     let own = |id: &str| {
@@ -2142,8 +1899,7 @@ struct IdProp {
     values: Vec<Option<String>>,
 }
 
-fn id_props(cx: &Cx<'_>, g: &crate::semantic::components::Group) -> Vec<IdProp> {
-    use crate::semantic::components::{differing, element_at};
+fn id_props(cx: &Cx<'_>, g: &Group) -> Vec<IdProp> {
     let mut taken: BTreeSet<String> = g.slots.iter().filter_map(|s| s.name.clone()).collect();
     let mut out: Vec<IdProp> = Vec::new();
     for (path, values) in differing(cx.doc, &g.instances, "id") {
@@ -2273,11 +2029,19 @@ fn group_components(cx: &mut Cx<'_>, out: &mut Emitted) {
             let mut props: Vec<String> = own.collect();
             for s in &g.slots {
                 let n = s.name.clone().unwrap();
+                // The component does not write it, either.
+                let first = element_at(doc, g.instances[0], &s.path);
+                if s.attr
+                    .as_ref()
+                    .is_some_and(|a| mapper.prop(first, a).is_none())
+                {
+                    continue;
+                }
                 // A prop that carries an asset URL goes through the same mapping as inline markup,
                 // so the file is copied and the reference points at it.
                 let v = &match (s.kind, s.attr.as_deref()) {
-                    (crate::semantic::components::SlotKind::Attribute, Some(attr)) => {
-                        let el = crate::semantic::components::element_at(doc, *inst, &s.path);
+                    (SlotKind::Attribute, Some(attr)) => {
+                        let el = element_at(doc, *inst, &s.path);
                         mapper.rewrite_url(doc.node(el).tag.as_str(), attr, &s.values[ix])
                     }
                     _ => s.values[ix].clone(),
@@ -2288,13 +2052,8 @@ fn group_components(cx: &mut Cx<'_>, out: &mut Emitted) {
                     format!("{n}={}", super::jsx::attr_value(v))
                 });
             }
-            cx.group_calls.insert(
-                *inst,
-                (
-                    p.name.clone(),
-                    format!("<{} {} />", p.name, props.join(" ")),
-                ),
-            );
+            let call = format!("<{} {} />", p.name, props.join(" "));
+            cx.calls.insert(*inst, 1, &p.name, &call);
         }
     }
     for p in &pending {
@@ -2306,7 +2065,7 @@ fn group_components(cx: &mut Cx<'_>, out: &mut Emitted) {
         let mut fields = Vec::new();
         let mut names = Vec::new();
         for id in &p.ids {
-            let at = crate::semantic::components::element_at(doc, first, &id.path);
+            let at = element_at(doc, first, &id.path);
             let slot = match &id.name {
                 Some(name) => format!("{}={{{name}}}", id.attr),
                 None => String::new(),
@@ -2324,16 +2083,16 @@ fn group_components(cx: &mut Cx<'_>, out: &mut Emitted) {
         }
         for s in &g.slots {
             let n = s.name.clone().unwrap();
-            let at = crate::semantic::components::element_at(doc, first, &s.path);
+            let at = element_at(doc, first, &s.path);
             match (s.kind, s.attr.as_deref()) {
-                (crate::semantic::components::SlotKind::Text, _) => {
+                (SlotKind::Text, _) => {
                     jsx.slot_text(at, &format!("{{{n}}}"));
                 }
                 (_, Some(attr)) => {
-                    if let Some(js) = super::jsx::attr_name(attr) {
-                        jsx.attr_slots
-                            .insert((at, attr.to_owned()), format!("{js}={{{n}}}"));
-                    }
+                    let Some(prop) = jsx.prop(at, attr) else {
+                        continue;
+                    };
+                    jsx.attr_slots.insert((at, attr.to_owned()), prop.with(&n));
                 }
                 _ => {}
             }
@@ -2354,13 +2113,13 @@ export function {n}({{ {list} }}: {n}Props) {{
 }}
 ",
             g.instances.len(),
-            g.name_source.as_deref().unwrap_or(""),
+            comment(g.name_source.as_deref().unwrap_or("")),
             n = p.name,
             fields = fields.join("\n").replace("\\n", "\n"),
             list = names.join(", "),
         );
         let file = cx.comp_path(&p.name);
-        let source = add_imports(cx, &source, &used, &p.name);
+        let source = add_imports(cx, &source, (&BTreeMap::new(), &used), &p.name);
         out.files.insert(file.clone(), source);
         out.group_components.push(super::GroupComponent {
             name: p.name.clone(),
@@ -2498,19 +2257,11 @@ fn render_page(
                     .iter()
                     .filter_map(|p| p.key.clone())
                     .collect();
-                let map = keys
+                let map: Vec<String> = keys
                     .iter()
-                    .map(|k| {
-                        if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                            && !k.starts_with(|c: char| c.is_ascii_digit())
-                        {
-                            format!("{k}: null")
-                        } else {
-                            format!("{}: null", ts_string(k))
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                    .map(|k| format!("{}: null", prop_key(k)))
+                    .collect();
+                let map = map.join(", ");
                 c.node = root;
                 c.props.push((
                     "dropdowns".into(),
@@ -2657,8 +2408,7 @@ fn emit_without(
         names: BTreeMap::new(),
         plans: BTreeMap::new(),
         needs: BTreeMap::new(),
-        group_calls: HashMap::new(),
-        group_texts: BTreeSet::new(),
+        calls: Calls::default(),
         moved: BTreeSet::new(),
         commands: Vec::new(),
         state_classes: a
@@ -2672,10 +2422,12 @@ fn emit_without(
         unwired_closers: HashMap::new(),
         ns: opts.namespace.to_owned(),
         targets: targets(doc),
+        said_by: said_by(doc, matches),
     };
     let mut native: BTreeMap<usize, String> = BTreeMap::new();
+    let mut ids: BTreeSet<String> = BTreeSet::new();
     for m in matches.iter().filter(|m| popup::is_native(m)) {
-        let why = match popup::commands(doc, m) {
+        let why = match popup::commands(doc, m, &mut ids) {
             Ok(commands) => {
                 cx.commands.extend(commands);
                 cx.stats.borrow_mut().commands = true;
@@ -2781,13 +2533,21 @@ fn emit_without(
         });
         cx.moved.extend(lost);
     }
+    // A component speaks for itself in a form.
+    for m in matches.iter().filter(|m| cx.plans.contains_key(&m.id)) {
+        let native = m.parts.iter().filter_map(|p| spokesman(doc, p.node));
+        cx.moved.extend(native);
+    }
     group_components(&mut cx, &mut out);
     // A pattern that needs no props can be rendered by name wherever another component's
     // content contains it (a tab set inside an accordion panel).
+    let written: BTreeSet<usize> = cx.plans.keys().copied().collect();
     let is_part_of_another = |m: &Match, node: NodeId| {
         // A menu that opens from an item of another menu is one of its parts.
         let submenu = |p: &Part| m.primitive == Primitive::Menu && p.part == "Item";
-        let mut others = matches.iter().filter(|o| o.id != m.id);
+        let mut others = matches
+            .iter()
+            .filter(|o| o.id != m.id && written.contains(&o.id));
         others.any(|o| o.parts.iter().any(|p| p.node == node && !submenu(p)))
     };
     let mut usages: Vec<(usize, usize)> = Vec::new();
@@ -2798,10 +2558,12 @@ fn emit_without(
     usages.sort();
     for (id, component) in usages {
         let region = cx.plans[&id].region.clone();
-        let taken = region
-            .nodes(doc)
-            .into_iter()
-            .any(|n| cx.group_calls.contains_key(&n) || is_part_of_another(&matches[id], n));
+        // Another component can stand among the neighbours that this one is written for.
+        let nodes = region.nodes(doc);
+        let own = |n: &NodeId| nodes.len() == 1 || matches[id].parts.iter().any(|p| p.node == *n);
+        let taken = nodes.iter().filter(|n| own(n)).any(|n| {
+            nodes.len() == 1 && cx.calls.is_one(*n) || is_part_of_another(&matches[id], *n)
+        });
         if taken {
             more.insert(
                 id,
@@ -2851,9 +2613,9 @@ fn emit_without(
                         .any(|a| {
                             a != n.root
                                 && cx
-                                    .group_calls
-                                    .get(&a)
-                                    .is_some_and(|(c, _)| !cx.names.values().any(|v| v == c))
+                                    .calls
+                                    .get(a)
+                                    .is_some_and(|c| !cx.names.values().any(|v| *v == c.name))
                         })
                 });
             if !wired.is_empty() {
@@ -2871,7 +2633,8 @@ fn emit_without(
             Primitive::Tabs => tabs(&cx, m, &name),
             Primitive::ToggleGroup => toggle_group(&cx, m, &name),
             Primitive::Toggle => toggle(&cx, m, &name),
-            Primitive::Accordion | Primitive::Collapsible => disclosure(&cx, m, &name),
+            Primitive::Accordion => disclosure::accordion(&cx, m, &name),
+            Primitive::Collapsible => disclosure::collapsible(&cx, m, &name),
             Primitive::Switch => switch(&cx, m, &name),
             Primitive::RadioGroup => choice::radio_group(&cx, m, &name),
             Primitive::Checkbox => choice::checkbox(&cx, m, &name),
@@ -2894,6 +2657,11 @@ fn emit_without(
             }
         };
         c.gaps.extend(twin_gaps.remove(&m.id).unwrap_or_default());
+        let tips = c.ui.contains(&Primitive::Tooltip) || c.more.contains_key(&Primitive::Tooltip);
+        if !cx.plans[&m.id].tips.is_empty() && !tips {
+            c.gaps
+                .push("what it says while the pointer is on it is not written".into());
+        }
         let file = cx.comp_path(&name);
         let mut source = format!(
             "// Generated by `mochi semantic` from rule `{}` (confidence {:.2}).\n// Evidence and gaps: see the semantic report. Original class names are kept until the styles workstream replaces them.\n{}",
@@ -2903,7 +2671,7 @@ fn emit_without(
             source.push('\n');
         }
         let used = std::mem::take(&mut cx.stats.borrow_mut().used_components);
-        let source = add_imports(&cx, &source, &used, &name);
+        let source = add_imports(&cx, &source, (&c.more, &used), &name);
         out.files.insert(file.clone(), source);
         let data_file = c.data.map(|(path, text)| {
             out.files.insert(path.clone(), text);
@@ -2912,7 +2680,8 @@ fn emit_without(
         if plan::needs_page(m) && hand_on(&mut cx, m, &name, &c.props, &emittable) {
             out.placed_matches.insert(m.id);
         }
-        out.ui_primitives.extend(c.ui.iter().copied());
+        out.ui_primitives
+            .extend(c.ui.iter().chain(c.more.keys()).copied());
         infos.push((m.id, name.clone(), c.props));
         out.components.push(EmittedComponent {
             match_id: m.id,
@@ -3026,7 +2795,7 @@ fn hand_on(
     }
     let handed: String = props.iter().map(|(p, _)| format!(" {p}={{{p}}}")).collect();
     let call = format!("<{name}{handed} />");
-    cx.group_calls.insert(trigger, (name.to_owned(), call));
+    cx.calls.insert(trigger, 1, name, &call);
     cx.moved.insert(popup);
     if handed.is_empty() {
         return true;
@@ -3034,9 +2803,9 @@ fn hand_on(
     for id in around {
         cx.needs.insert(id, props.to_vec());
         let name = cx.names[&id].clone();
-        for (called, call) in cx.group_calls.values_mut() {
-            if *called == name && !call.is_empty() {
-                *call = format!("<{name}{handed} />");
+        for call in cx.calls.all_mut() {
+            if call.name == name && !call.markup.is_empty() {
+                call.markup = format!("<{name}{handed} />");
             }
         }
     }

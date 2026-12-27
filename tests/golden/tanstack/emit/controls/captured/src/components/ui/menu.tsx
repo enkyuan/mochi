@@ -81,3 +81,6 @@ export function MenuSubmenuTrigger(props: Primitive.SubmenuTrigger.Props) {
 export function MenuSeparator(props: Primitive.Separator.Props) {
   return <Primitive.Separator {...props} />
 }
+
+/** Ties a button to a root that stands elsewhere: both take it as `handle`. */
+export const createMenuHandle = Primitive.createHandle

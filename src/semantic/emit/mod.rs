@@ -2,9 +2,12 @@
 //! compositions import those wrappers, carry typed props and data modules, and
 //! keep behavior the original implemented by hand and Base UI does not provide
 //! (route-change close, media-query close, accordion reset) as explicit app code.
+mod calls;
 mod choice;
+mod disclosure;
 mod draft;
 mod effects;
+mod items;
 mod jsx;
 mod naming;
 mod patterns;

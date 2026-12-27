@@ -45,3 +45,6 @@ export function PopoverClose(props: Primitive.Close.Props) {
 export function PopoverViewport(props: Primitive.Viewport.Props) {
   return <Primitive.Viewport {...props} />
 }
+
+/** Ties a button to a root that stands elsewhere: both take it as `handle`. */
+export const createPopoverHandle = Primitive.createHandle

@@ -3,12 +3,14 @@
 import { useState } from 'react'
 import { RadioGroup, RadioRoot } from '@/components/ui/radio-group'
 
+type Value = 'rows' | 'tiles'
+
 export function ViewRadioGroup() {
-  const [value, setValue] = useState('rows')
+  const [value, setValue] = useState<Value>('rows')
   return (
     <RadioGroup
       value={value}
-      onValueChange={(next) => setValue(next as string)}
+      onValueChange={(next) => setValue(next as Value)}
       data-value={value}
       className="tw-div"
       aria-label="View"

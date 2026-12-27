@@ -148,6 +148,8 @@ pub(super) struct Plan {
     pub region: Region,
     /// What its controls open.
     pub popups: Vec<Popup>,
+    /// What stands beside them while the pointer is on them.
+    pub tips: Vec<Popup>,
     /// What its controls change besides.
     pub effects: Effects,
     /// The element of a control with several members that says which one is on, because something
@@ -156,6 +158,8 @@ pub(super) struct Plan {
     pub gaps: Vec<String>,
     /// The nodes that belong to the control and what it changes: no other component writes them.
     pub written: Vec<NodeId>,
+    /// The other control that ends what this one started: a "Cancel" beside a form.
+    pub closer: Option<NodeId>,
     /// The component needs something that only the page has.
     pub needs_page: bool,
     /// What a component inside it needs from the page it hands on.
@@ -172,20 +176,48 @@ const MAX_AROUND: usize = 150;
 pub(super) fn settle(doc: &Doc, plans: &mut BTreeMap<usize, Plan>) {
     let ids: Vec<usize> = plans.keys().copied().collect();
     for id in &ids {
-        for at in 0..plans[id].popups.len() {
-            let Some(place) = plans[id].popups[at].place else {
+        let popups = plans[id].popups.len();
+        for at in 0..popups + plans[id].tips.len() {
+            let all = |plan: &Plan| plan.popups.iter().chain(&plan.tips).nth(at)?.place;
+            let Some(place) = all(&plans[id]) else {
                 continue;
             };
             let region = widened(doc, plans, *id, place);
             let plan = plans.get_mut(id).expect("a plan for every match");
             match region {
                 Some(region) => plan.region = region,
-                None => plan.popups[at].place = None,
+                None if at < popups => plan.popups[at].place = None,
+                None => plan.tips[at - popups].place = None,
+            }
+        }
+    }
+    for id in &ids {
+        for (shown, at) in plans[id].effects.places_inside() {
+            // What stands in what it shows and is a component by itself writes its own.
+            let inside = |p: &Plan| {
+                p.region
+                    .nodes(doc)
+                    .iter()
+                    .all(|n| doc.is_ancestor(shown, *n))
+            };
+            let mut others = plans.iter().filter(|(other, _)| *other != id);
+            if others.any(|(_, p)| inside(p) && p.region.writes(doc, at)) {
+                let what = at.describe(doc);
+                let plan = plans.get_mut(id).expect("a plan for every match");
+                plan.effects.leave_inside(at);
+                plan.gaps.push(format!(
+                    "operating it also changes {what}, which another component writes: not written"
+                ));
             }
         }
     }
     for id in &ids {
         for at in plans[id].effects.places() {
+            // What a popup is written with stands where that is.
+            let mut roots = plans[id].popups.iter().flat_map(|p| &p.roots);
+            if roots.any(|r| *r == at.node() || doc.is_ancestor(*r, at.node())) {
+                continue;
+            }
             let region = match plans[id].effects.is_unseen(at) {
                 // Not worth a larger component.
                 true => Some(plans[id].region.clone()).filter(|r| r.writes(doc, at)),
@@ -209,6 +241,39 @@ pub(super) fn settle(doc: &Doc, plans: &mut BTreeMap<usize, Plan>) {
             }
         }
     }
+    for id in &ids {
+        let Some(closer) = plans[id].closer else {
+            continue;
+        };
+        let region = with_closer(doc, plans, *id, closer);
+        let plan = plans.get_mut(id).expect("a plan for every match");
+        match region {
+            Some(region) => {
+                plan.region = region;
+                plan.written.push(closer);
+            }
+            None => {
+                plan.closer = None;
+                plan.gaps.push("another control ends it on the original, and that stands too far from it or in another component: here a second click does".into());
+            }
+        }
+    }
+}
+
+/// The region of a component that writes the control that ends what it does, too.
+fn with_closer(
+    doc: &Doc,
+    plans: &BTreeMap<usize, Plan>,
+    id: usize,
+    closer: NodeId,
+) -> Option<Region> {
+    if closer < doc.at_rest {
+        return widened(doc, plans, id, Point::Node(closer));
+    }
+    let mut others = plans.iter().filter(|(other, _)| **other != id);
+    let own = &plans[&id];
+    let free = !others.any(|(_, p)| p.region.holds(doc, closer));
+    (free && own.effects.brings(doc, closer)).then(|| own.region.clone())
 }
 
 /// The region of a component that writes one more thing, if there is room for it beside the
@@ -274,8 +339,10 @@ mod tests {
             },
             region,
             popups: Vec::new(),
+            tips: Vec::new(),
             effects: Effects::default(),
             sign: None,
+            closer: None,
             gaps: Vec::new(),
             needs_page: false,
             hands_on: true,

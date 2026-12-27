@@ -37,3 +37,6 @@ export function AlertDialogDescription(props: Primitive.Description.Props) {
 export function AlertDialogClose(props: Primitive.Close.Props) {
   return <Primitive.Close {...props} />
 }
+
+/** Ties a button to a root that stands elsewhere: both take it as `handle`. */
+export const createAlertDialogHandle = Primitive.createHandle

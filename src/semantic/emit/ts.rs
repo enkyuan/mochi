@@ -3,10 +3,32 @@ use crate::semantic::components::{camel, pascal};
 use crate::semantic::js::{Ex, Lit, StateId};
 use std::collections::HashMap;
 
+use super::jsx::is_identifier;
 pub use super::jsx::ts_string;
 
 pub fn kebab(s: &str) -> String {
     crate::semantic::components::words(s).join("-")
+}
+
+/// A text of the page in a comment: on one line, with nothing in it that ends the comment.
+pub fn comment(text: &str) -> String {
+    let ends = |c: char| c.is_whitespace() || c.is_control();
+    let words: Vec<&str> = text.split(ends).filter(|w| !w.is_empty()).collect();
+    words.join(" ").replace("*/", "* /")
+}
+
+/// An entry of an object by its key: `menus.docs`, `menus['on-sale']`.
+pub fn entry(object: &str, key: &str) -> String {
+    match is_identifier(key) {
+        true => format!("{object}.{key}"),
+        false => format!("{object}[{}]", ts_string(key)),
+    }
+}
+
+/// Texts of the page as a list.
+pub fn strings(texts: &[String]) -> String {
+    let texts: Vec<String> = texts.iter().map(|t| ts_string(t)).collect();
+    format!("[{}]", texts.join(", "))
 }
 
 pub fn ident(s: &str) -> String {

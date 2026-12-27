@@ -4,12 +4,57 @@
 //! `prop_N` or hash-derived names are ever produced.
 use super::{Group, Slot, SlotKind, is_state_class, is_utility_class};
 use crate::semantic::ir::{Doc, NodeId};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
+
+/// A text in the letters that names of components, files and classes are written in: `Menü` is
+/// `Menu`, `Меню` is `Meniu`. What is neither letter nor digit is a space.
+pub fn latin(s: &str) -> Cow<'_, str> {
+    if s.is_ascii() {
+        return Cow::Borrowed(s);
+    }
+    // Japanese reads the characters it shares with Chinese in ways of its own.
+    let kana = |c: char| matches!(c, '\u{3041}'..='\u{30ff}');
+    let shared = |c: char| matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}');
+    if s.contains(kana) && s.contains(shared) {
+        return Cow::Borrowed("");
+    }
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match deunicode::deunicode_char(c) {
+            _ if c.is_ascii() => out.push(c),
+            // An accent by itself, or a sign that only says where a word can be broken.
+            Some("") => {}
+            Some(letters) if c.is_alphanumeric() => {
+                let known = |c: &char| c.is_ascii_alphanumeric() || *c == ' ';
+                out.extend(letters.chars().filter(known));
+            }
+            _ => out.push(' '),
+        }
+    }
+    // One capital can be two letters, `Zh`.
+    match s.contains(char::is_lowercase) || !s.contains(char::is_uppercase) {
+        true => Cow::Owned(out),
+        false => Cow::Owned(out.to_uppercase()),
+    }
+}
+
+/// Is a text written in Latin letters, if any?
+pub fn is_latin(s: &str) -> bool {
+    let latin = |c: char| c < '\u{250}' || matches!(c, '\u{1e00}'..='\u{1eff}');
+    s.chars().filter(|c| c.is_alphabetic()).all(latin)
+}
+
+/// Can a component go by this name?
+pub fn is_component_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_uppercase())
+        && name.chars().all(|c| c.is_ascii_alphanumeric())
+}
 
 /// Split an identifier-ish string into lowercase words: separators, camelCase humps
 /// and acronym boundaries (`APIExplorer` -> `api`, `explorer`).
 pub fn words(s: &str) -> Vec<String> {
-    let chars: Vec<char> = s.chars().collect();
+    let chars: Vec<char> = latin(s).chars().collect();
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
     for (i, &c) in chars.iter().enumerate() {
@@ -50,9 +95,10 @@ pub fn pascal(s: &str) -> String {
 
 /// A PascalCase identifier is kept verbatim (`APIExplorer`); anything else is converted.
 pub fn identifier_or_pascal(s: &str) -> String {
-    let ident =
-        s.chars().next().is_some_and(char::is_uppercase) && s.chars().all(char::is_alphanumeric);
-    if ident { s.to_owned() } else { pascal(s) }
+    match is_component_name(s) {
+        true => s.to_owned(),
+        false => pascal(s),
+    }
 }
 
 pub fn camel(s: &str) -> String {
@@ -167,42 +213,43 @@ fn tag_noun(tag: &str, role: Option<&str>) -> Option<&'static str> {
 }
 
 fn name_component(doc: &Doc, instances: &[NodeId]) -> Option<(String, String)> {
-    let dc: Vec<&str> = instances
+    let mut names: Vec<(String, String)> = Vec::new();
+    let mut called = instances
         .iter()
-        .map(|i| doc.node(*i).attr("data-component").unwrap_or(""))
-        .collect();
-    if !dc[0].is_empty() && dc.iter().all(|d| *d == dc[0]) {
-        return Some((
-            identifier_or_pascal(dc[0]),
-            format!("data-component=\"{}\"", dc[0]),
-        ));
+        .map(|i| doc.node(*i).attr("data-component").unwrap_or(""));
+    if let Some(name) = called.next()
+        && called.all(|other| other == name)
+    {
+        let source = format!("data-component=\"{name}\"");
+        names.push((identifier_or_pascal(name), source));
     }
     let common = common_classes(doc, instances);
     // Prefer a `block__element` class: its full name is the most specific.
-    if let Some(c) = common
-        .iter()
-        .filter(|c| c.contains("__"))
-        .max_by_key(|c| c.len())
-    {
-        return Some((pascal(c), format!("class `{c}`")));
-    }
-    if let Some(c) = common.iter().max_by_key(|c| c.len())
-        && c.len() > 3
-    {
-        return Some((pascal(c), format!("class `{c}`")));
-    }
+    let element = common.iter().filter(|c| c.contains("__"));
+    let longest = common.iter().filter(|c| c.len() > 3);
+    let classes = [
+        element.max_by_key(|c| c.len()),
+        longest.max_by_key(|c| c.len()),
+    ];
+    names.extend(
+        classes
+            .iter()
+            .flatten()
+            .map(|c| (pascal(c), format!("class `{c}`"))),
+    );
     // Nearest ancestor with a data-component / BEM block, plus the element's noun.
     let first = doc.node(instances[0]);
-    let noun = tag_noun(&first.tag, first.role())?;
-    let owner = doc.ancestors(instances[0]).find_map(|a| {
-        let n = doc.node(a);
-        n.attr("data-component")
-            .map(|d| (d.to_owned(), "data-component"))
-    })?;
-    Some((
-        format!("{}{}", pascal(&owner.0), noun),
-        format!("ancestor {} `{}` + <{}>", owner.1, owner.0, first.tag),
-    ))
+    let owner = doc
+        .ancestors(instances[0])
+        .find_map(|a| doc.node(a).attr("data-component"));
+    if let (Some(noun), Some(owner)) = (tag_noun(&first.tag, first.role()), owner) {
+        names.push((
+            format!("{}{noun}", pascal(owner)),
+            format!("ancestor data-component `{owner}` + <{}>", first.tag),
+        ));
+    }
+    // A class can begin with a digit, which a component cannot.
+    names.into_iter().find(|(name, _)| is_component_name(name))
 }
 
 pub fn element_at(doc: &Doc, instance: NodeId, path: &[usize]) -> NodeId {

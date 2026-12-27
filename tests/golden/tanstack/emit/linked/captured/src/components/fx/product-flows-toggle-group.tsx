@@ -10,7 +10,7 @@ export type ProductFlowsToggleGroupValue = (typeof productFlowsToggleGroupValues
 type Props = Omit<ComponentProps<typeof ToggleGroup>, 'children' | 'multiple'>
 
 /** Single selection (the original had exactly one pressed button). */
-export function ProductFlowsToggleGroup({ defaultValue = ["hold-funds"], ...props }: Props) {
+export function ProductFlowsToggleGroup({ defaultValue = ['hold-funds'], ...props }: Props) {
   return (
     <ToggleGroup
       className="flows-buttons"

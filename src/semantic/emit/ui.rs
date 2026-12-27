@@ -40,9 +40,20 @@ pub fn namespace(p: Primitive) -> &'static str {
 /// The buttons of a radio group, which Base UI has in a module of their own.
 const RADIO: (&str, &str) = ("RadioRoot", "@base-ui/react/radio");
 
+/// What makes the tie between a window and a button that stands elsewhere on the page.
+const HANDLE: &str = "Handle";
+
+fn has_handles(p: Primitive) -> bool {
+    matches!(
+        p,
+        Primitive::AlertDialog | Primitive::Dialog | Primitive::Menu | Primitive::Popover
+    )
+}
+
 /// Exported wrapper name of a part: `Tabs` + `Root` -> `TabsRoot`; single components keep their name.
 pub fn wrapper_name(p: Primitive, part: &str) -> String {
     match single(p) {
+        _ if part == HANDLE => format!("create{}{HANDLE}", namespace(p)),
         Some((_, name)) if part.is_empty() => name.to_owned(),
         Some(_) if part == RADIO.0 => part.to_owned(),
         _ => format!("{}{}", namespace(p), part),
@@ -89,6 +100,12 @@ pub fn file(p: Primitive) -> Option<(String, String)> {
         };
         out.push_str(&format!(
             "\nexport function {name}{types}({props}) {{\n  return <Primitive.{part} {{...props}} />\n}}\n",
+        ));
+    }
+    if has_handles(p) {
+        let name = wrapper_name(p, HANDLE);
+        out.push_str(&format!(
+            "\n/** Ties a button to a root that stands elsewhere: both take it as `handle`. */\nexport const {name} = Primitive.createHandle\n"
         ));
     }
     Some((format!("src/components/ui/{}.tsx", p.ui_file()), out))

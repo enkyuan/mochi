@@ -14,7 +14,7 @@ export function LanguageSelect() {
     <SelectRoot items={items} defaultValue="english" modal={false}>
       <div className="holder">
         <SelectTrigger aria-label="Language">
-          <SelectValue render={<span />} />
+          <SelectValue />
         </SelectTrigger>
         <SelectPortal container={place} className="contents">
           <SelectPositioner className="contents" alignItemWithTrigger={false}>

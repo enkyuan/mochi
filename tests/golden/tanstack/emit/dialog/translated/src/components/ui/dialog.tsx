@@ -37,3 +37,6 @@ export function DialogDescription(props: Primitive.Description.Props) {
 export function DialogClose(props: Primitive.Close.Props) {
   return <Primitive.Close {...props} />
 }
+
+/** Ties a button to a root that stands elsewhere: both take it as `handle`. */
+export const createDialogHandle = Primitive.createHandle

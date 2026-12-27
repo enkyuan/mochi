@@ -12,7 +12,9 @@ use super::ir::{Doc, NodeId};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-pub use naming::{camel, element_at, identifier_or_pascal, pascal, words};
+pub use naming::{
+    camel, element_at, identifier_or_pascal, is_component_name, is_latin, latin, pascal, words,
+};
 pub use ted::{TreeEdit, tree_edit_distance};
 
 const FNV_OFFSET: u64 = 0xcbf29ce484222325;

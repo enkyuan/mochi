@@ -14,7 +14,7 @@ export function SortBySelect() {
     <SelectRoot items={items} defaultValue="latest" modal={false}>
       <div className="sort" id="sort-box" ref={place}>
         <SelectTrigger aria-label="Sort by">
-          <SelectValue render={<span />} />
+          <SelectValue />
         </SelectTrigger>
         <SelectPortal container={place} className="contents">
           <SelectPositioner className="contents" alignItemWithTrigger={false}>
