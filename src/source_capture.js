@@ -1,4 +1,6 @@
 async (limits) => {
+  // Old libraries teach lists to write themselves as text: this answer is JSON.
+  for (const {prototype} of [Object, Array, String, Number]) delete prototype.toJSON;
   window.__mochiCapturedNodes=[];
   const nodes = [], styles = [], sheets = [], fonts = [], resources = [], issues = [], notes = [], surfaces = {}, animation_states = {};
   const styleIds = new Map(), seenSheets = new Set(), strings = [], stringIds = new Map();

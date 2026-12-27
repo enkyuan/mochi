@@ -410,6 +410,8 @@ impl Operated {
         }
         // Every added node belongs to the state that added its outermost one.
         let mut roots = BTreeSet::new();
+        let added = self.states.iter().flat_map(|s| &s.added);
+        let all: BTreeSet<usize> = added.map(|a| a.node).collect();
         for (index, state) in self.states.iter().enumerate() {
             ensure!(
                 state.within.is_none_or(|outer| outer < index),
@@ -426,16 +428,20 @@ impl Operated {
             );
             ensure!(is_element(state.control), "a state has no control");
             for added in &state.added {
-                ensure!(
-                    added.node >= base && roots.insert(added.node),
-                    "a node is added twice"
-                );
                 let parent = |id: usize| node(id).and_then(|n| n.parent);
+                // One that is there before the state: none stands before itself in the end.
+                let is_there = |id: usize| !all.contains(&id) || roots.contains(&id);
                 ensure!(
-                    added.before.is_none_or(|next| next != added.node
+                    added.before.is_none_or(|next| is_there(next)
                         && parent(next).is_some()
                         && parent(next) == parent(added.node)),
                     "an added node does not stand before its sibling"
+                );
+            }
+            for added in &state.added {
+                ensure!(
+                    added.node >= base && roots.insert(added.node),
+                    "a node is added twice"
                 );
             }
             let attributes = state.changed.iter().all(|c| {
@@ -882,6 +888,19 @@ mod tests {
         refused(&|o| o.states[1].added[0].node = 5, "added twice");
         refused(
             &|o| o.states[0].added[0].before = Some(4),
+            "before its sibling",
+        );
+        // Two that stand before each other: whoever puts them in order would never end.
+        let paragraph = nodes(vec![element(Some(1), "p", json!({}))]).remove(0);
+        refused(
+            &|o| {
+                o.nodes.push(paragraph.clone());
+                let before = |node, next| Added {
+                    node,
+                    before: Some(next),
+                };
+                o.states[0].added = vec![before(5, 9), before(9, 5)];
+            },
             "before its sibling",
         );
         refused(&|o| o.states[0].added.clear(), "belongs to no state");

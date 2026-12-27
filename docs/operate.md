@@ -24,7 +24,8 @@ the capture has its answer. A second run replaces the files of the first.
 Every page is loaded once more for it, at every captured size, in a browser profile of its own. The
 snapshots stay as they were. mochi waits for the page to come to rest, scrolls through it once and
 gives its elements the numbers they have in the snapshot. When less than 70% of them are there, the
-page is not the captured one and nothing is recorded.
+page is not the captured one and nothing is recorded. Then it watches the page for a moment: what
+moves by itself is nobody's doing.
 
 Then, for each control:
 
@@ -36,8 +37,15 @@ Then, for each control:
    again, Escape, a click beside it, a button that closes, or some seconds of waiting. That way is
    recorded too: it says whether a click toggles something, shows it for a moment or for good.
 5. Up to ten controls in what it shows are operated the same way, but not those in what these show.
+   When one of them closes it, it is opened again for the next.
 
-When the page does not come back, it is loaded again, up to eight times.
+The page is back when the control is as it was, nothing that came is in sight, and nothing that was
+in sight is gone. What a script leaves behind does not count: a style that changes nothing, or a
+window that is only hidden, which is recorded again for every control that shows it.
+
+What changes at once when a control is clicked, or stands beside it, is its doing. Something that
+comes later and elsewhere may come by itself, so the control is clicked a second time to see whether
+it comes again. When an effect cannot be undone, the page is loaded again, up to eight times in all.
 
 A site is asked for one page after the other, and after the pause that its `robots.txt` asks for.
 On this machine, for `mochi operate` or a site on `localhost`, three pages are open at a time.
@@ -46,18 +54,29 @@ On this machine, for `mochi operate` or a site on `localhost`, three pages are o
 everything with `aria-expanded`, `aria-haspopup`, `aria-pressed` or `popovertarget`. Links in a
 header or a navigation are hovered, as they may open a menu.
 
-**A visit changes nothing on the site.**
+**Operating a control only reads from the site.** From the moment a page has loaded:
 
-- Links are not followed, and forms are not sent. Nothing that a menu offers is chosen, and cookie
-  banners are left alone.
-- No request but `GET`, `HEAD` and `OPTIONS` goes out. The addresses that were asked for otherwise
+- Links are not followed, and forms are not sent. A window or a tab that the page opens is closed
+  before it has asked for anything.
+- No request but `GET`, `HEAD` and `OPTIONS` goes out, and nothing is said on a WebSocket. That holds
+  for the frames of the page and for its workers too. The addresses that were asked for otherwise
   are listed with the control, since what it shows without an answer may not be what a visitor sees.
-- Nothing is downloaded, opened in a window or put on the clipboard. What would have been copied is
-  recorded.
+- Nothing is downloaded or put on the clipboard. What would have been copied is recorded.
+- Entries of a menu are not chosen, whether the page says that it is a menu or it only is a list of
+  buttons that a click shows. Bars and windows that ask for consent to cookies are not answered.
 
-**Each control is operated once.** One that is there at several sizes is operated at the largest,
-and one in a header or footer on the first page that has it. When two buttons of a kind do nothing,
-the others of that kind are not tried. One page at one size gets two minutes.
+This is not the whole of a visit. What a page sends by itself **while it loads**, such as a count of
+its visitors, goes out as it does for everybody, and for this the page is loaded up to eight times
+at each size. A site that changes something when it is only read, with a `GET` behind a button, is
+changed by it. `--controls 0` operates nothing.
+
+**Each control is operated once.** One that is there at several sizes is operated at the largest
+where the pointer reaches it, and one in the header, the footer or the navigation of the site on the
+first page that has it. When two buttons of a kind do nothing, the others of that kind are not tried.
+One page at one size gets two minutes.
+
+**A problem stays where it is.** When a control fails, or shows more than a file can hold, the reason
+is noted and the others go on. When a page cannot be operated, its snapshot stays as it is.
 
 ## What is written
 
@@ -69,7 +88,7 @@ the others of that kind are not tried. One page at one size gets two minutes.
 | `source` | `live` for the site, `replay` for the copy |
 | `nodes`, `styles` | The elements and texts that only a control brings, with computed styles and boxes. Their numbers go on after those of the snapshot |
 | `states` | What each control did, one entry for hovering and one for clicking |
-| `skipped` | The controls that were not operated, each with the reason |
+| `skipped` | The controls that were not operated, or do nothing that can be written down, each with the reason |
 | `issues` | What went wrong with the page as a whole |
 
 A state names its `control`, the `action` (`hover` or `click`) and, for a control in a menu or a
@@ -80,7 +99,7 @@ attributes that `changed`, `texts` with another value, and radio buttons and che
 | Field | What it says |
 | --- | --- |
 | `ends` | What brought the page back: `leave`, `again`, `escape`, `outside`, `{"by": 41}` for another control, `{"itself": 2000}` for that many milliseconds, or `never` |
-| `closes` | The control closes what `within` shows, and does nothing else |
+| `closes` | The control closes what `within` shows. If `unplaced` is not 0, it shows or changes something else as well |
 | `copied` | The text it copies |
 | `left` | The address it leads to, which was not opened |
 | `refused` | Requests that were not sent |
@@ -94,7 +113,8 @@ attributes that `changed`, `texts` with another value, and radio buttons and che
   is typed. Nothing is dragged, and the keyboard is only used for Escape.
 - The styles in between: a panel is recorded once it has come to rest.
 - What starts later than about half a second after a click, unless the page still loads something
-  for it, and what a control does the second time.
+  for it, and what a control does the second time: of a button with three looks, the first.
+- The order of a list. A button that only sorts one is listed as skipped.
 - What changes without a control, such as a carousel that moves by itself. It is told from the
   effects by watching the page first, which can miss something that moves rarely.
 - What only a visitor who is signed in would see.

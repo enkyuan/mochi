@@ -10,6 +10,8 @@ use mochi::{
     operate,
 };
 use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -24,27 +26,115 @@ async fn serve(app: Router) -> String {
 
 /// Capture one page at two sizes, controls included.
 async fn capture(url: String, out: PathBuf) {
-    tokio::task::spawn_blocking(move || {
-        let options = crawl::Options {
-            max_pages: 1,
-            extract: false,
-            keep_trackers: false,
-            ignore_robots: false,
-        };
-        let sizes: Vec<Viewport> = ["1440x900", "375x812"].map(|v| v.parse().unwrap()).into();
-        let report = crawl::clone_with_controls(
-            &url,
-            &out,
-            &options,
-            &crawl::PipelineOptions::default(),
-            &evidence::CaptureOptions { viewports: sizes },
-            &operate::Options::default(),
-        )
-        .unwrap();
-        assert!(report.failures.is_empty(), "{:?}", report.failures);
-    })
-    .await
+    let done = move || capture_pages(&url, &out, 1, &["1440x900", "375x812"]);
+    tokio::task::spawn_blocking(done).await.unwrap();
+}
+
+fn capture_pages(url: &str, out: &Path, max_pages: usize, sizes: &[&str]) {
+    let options = crawl::Options {
+        max_pages,
+        extract: false,
+        keep_trackers: false,
+        ignore_robots: false,
+    };
+    let sizes: Vec<Viewport> = sizes.iter().map(|v| v.parse().unwrap()).collect();
+    let report = crawl::clone_with_controls(
+        url,
+        out,
+        &options,
+        &crawl::PipelineOptions::default(),
+        &evidence::CaptureOptions { viewports: sizes },
+        &operate::Options::default(),
+    )
     .unwrap();
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+}
+
+/// A few files, and a server for them that writes down what it is asked for and what its sockets
+/// are told.
+struct Site {
+    port: u16,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+type Files = &'static [(&'static str, &'static str)];
+
+impl Site {
+    fn serve(files: Files) -> Site {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = Arc::<Mutex<Vec<String>>>::default();
+        let log = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let log = Arc::clone(&log);
+                std::thread::spawn(move || drop(answer(stream, files, &log)));
+            }
+        });
+        Site { port, asked }
+    }
+
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/", self.port)
+    }
+
+    /// Everything that was not only read.
+    fn sent(&self) -> Vec<String> {
+        let mut asked = self.asked.lock().unwrap().clone();
+        asked.retain(|a| !a.starts_with("GET "));
+        asked.sort();
+        asked.dedup();
+        asked
+    }
+}
+
+fn answer(mut stream: TcpStream, files: Files, asked: &Mutex<Vec<String>>) -> std::io::Result<()> {
+    let note = |what: String| asked.lock().unwrap().push(what);
+    // A request for a socket is read by the one who opens it.
+    let mut head = [0; 2048];
+    let length = stream.peek(&mut head)?;
+    if length == 0 {
+        // Opened in advance, and not needed.
+        return Ok(());
+    }
+    let head = String::from_utf8_lossy(&head[..length]).into_owned();
+    let mut words = head.split(' ');
+    let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+    if head.to_lowercase().contains("upgrade: websocket") {
+        let mut socket = tungstenite::accept(stream).map_err(std::io::Error::other)?;
+        while let Ok(message) = socket.read() {
+            if message.is_text() {
+                note(format!("SOCKET {path} {message}"));
+            }
+        }
+        return Ok(());
+    }
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        let line = line.trim().to_lowercase();
+        if line.is_empty() {
+            break;
+        }
+        if let Some(n) = line.strip_prefix("content-length:") {
+            length = n.trim().parse().unwrap_or(0);
+        }
+    }
+    reader.read_exact(&mut vec![0; length])?;
+    note(format!("{method} {path}"));
+    let file = files.iter().find(|(name, _)| *name == path);
+    let body = file.map_or("", |(_, body)| *body);
+    let kind = match path.ends_with(".js") {
+        true => "text/javascript",
+        false => "text/html; charset=utf-8",
+    };
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
 }
 
 /// A snapshot and what its controls did.
@@ -55,7 +145,11 @@ struct Page {
 
 impl Page {
     fn load(root: &Path, size: &str) -> Page {
-        let snapshot = format!("reconstruction/pages/page-00000-{size}.json");
+        Page::nth(root, 0, size)
+    }
+
+    fn nth(root: &Path, page: usize, size: &str) -> Page {
+        let snapshot = format!("reconstruction/pages/page-{page:05}-{size}.json");
         let capture = evidence::load(root, Path::new(&snapshot)).unwrap();
         let out = operated::load(root, Path::new(&snapshot)).unwrap().unwrap();
         assert!(out.issues.is_empty(), "{:?}", out.issues);
@@ -382,4 +476,322 @@ async fn a_page_stays_where_it_is_and_nothing_is_sent() {
         assert!(!state.changed.iter().any(|c| moving(c.node)), "{state:?}");
         assert!(!state.texts.iter().any(|t| moving(t.node)), "{state:?}");
     }
+}
+
+const SENDS: &str = r##"<!doctype html><html lang="en"><head><title>Sends</title></head><body><main>
+<button type="button" class="a" id="socket">Vote</button>
+<button type="button" class="b" id="worker">Ask a worker</button>
+<button type="button" class="c" id="shared">Ask all tabs</button>
+<button type="button" class="d" id="service">Ask the service worker</button>
+<button type="button" class="e" id="tab">Prices in a new tab</button>
+<button type="button" class="f" id="window">Pay in a window</button>
+<button type="button" class="g" id="sink">Sign up</button>
+<button type="button" class="h" id="other">Watch the film</button>
+<form id="form" method="post" action="/form"><input type="hidden" name="a" value="1"></form>
+<iframe name="inside" src="about:blank" style="width:10px;height:10px"></iframe></main>
+<script>
+const one = (id) => document.getElementById(id)
+// What a page sends by itself while it loads is sent for every visitor.
+fetch('/at-load', { method: 'POST' })
+const socket = new WebSocket(`ws://${location.host}/votes`)
+const code = `const s = new WebSocket('ws://${location.host}/worker')
+onmessage = () => { fetch('http://${location.host}/from-worker', { method: 'POST' }); s.send('from a worker') }`
+const worker = new Worker(URL.createObjectURL(new Blob([code])))
+const shared = new SharedWorker('/shared.js')
+shared.port.start()
+navigator.serviceWorker.register('/service.js')
+one('socket').onclick = () => socket.send('a vote')
+one('worker').onclick = () => worker.postMessage('go')
+one('shared').onclick = () => shared.port.postMessage('go')
+one('service').onclick = async () => (await navigator.serviceWorker.ready).active.postMessage('go')
+one('tab').onclick = () => {
+  const link = Object.assign(document.createElement('a'), { href: '/prices.html', target: '_blank' })
+  link.click()
+}
+const send = (action, target) => Object.assign(one('form'), { action, target }).submit()
+one('window').onclick = () => send('/pay', 'pay')
+one('sink').onclick = () => send('/sign-up', 'inside')
+one('other').onclick = () => {
+  const frame = document.createElement('iframe')
+  frame.src = `http://localhost:${location.port}/film.html`
+  one('other').after(frame)
+}
+</script></body></html>"##;
+
+const FILM: &str = r##"<!doctype html><title>Film</title><p>Film</p><script>
+fetch('/seen', { method: 'POST' })
+const socket = new WebSocket(`ws://${location.host}/film`)
+socket.onopen = () => socket.send('from a frame')
+</script>"##;
+
+const SHARED: &str = r##"onconnect = ({ ports: [port] }) => {
+  port.onmessage = () => fetch('/from-shared', { method: 'POST' })
+}"##;
+
+const SERVICE: &str = r##"oninstall = () => skipWaiting()
+onactivate = (event) => event.waitUntil(clients.claim())
+onmessage = () => fetch('/from-service', { method: 'POST' })"##;
+
+/// Sockets, workers, windows and frames are held back like the page itself.
+#[test]
+#[ignore = "requires installed Chrome; run cargo test --test operate_browser -- --ignored"]
+fn only_what_reads_something_leaves_a_page() {
+    let site = Site::serve(&[
+        ("/", SENDS),
+        ("/film.html", FILM),
+        ("/shared.js", SHARED),
+        ("/service.js", SERVICE),
+        (
+            "/prices.html",
+            "<!doctype html><title>Prices</title><script>fetch('/visited', { method: 'POST' })</script>",
+        ),
+    ]);
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("clone");
+    capture_pages(&site.url(), &out, 1, &["1440x900"]);
+    assert_eq!(site.sent(), ["POST /at-load"]);
+
+    let page = Page::load(&out, "1440x900");
+    println!("{:#?}", page.summary());
+    let held = |path: &str| {
+        let scheme = if path.starts_with('/') { "http" } else { "ws" };
+        let path = path.trim_start_matches('/');
+        let address = format!("{scheme}://127.0.0.1:{}/{path}", site.port);
+        [format!("what it sends is held back: {address}")]
+    };
+    assert_eq!(page.skipped("Vote"), held("votes"));
+    assert_eq!(page.skipped("Ask a worker").len(), 1);
+    assert_eq!(page.skipped("Ask all tabs"), held("/from-shared"));
+    assert_eq!(
+        page.skipped("Ask the service worker"),
+        held("/from-service")
+    );
+    let left = |name: &str| page.state(name, Action::Click).left.clone().unwrap();
+    assert_eq!(left("Prices in a new tab"), site.url() + "prices.html");
+    assert_eq!(left("Pay in a window"), site.url() + "pay");
+    let sink = page.state("Sign up", Action::Click);
+    assert_eq!(sink.refused, [site.url() + "sign-up"]);
+}
+
+/// A page whose controls are easily taken for something else than they are.
+const TRICKY: &str = r##"<!doctype html><html lang="en"><head><title>Tricky</title><style>
+body { font: 16px/1.5 sans-serif; margin: 20px } button { margin: 2px }
+.answer { display: none } .layer { position: absolute; left: 500px; top: 60px; width: 300px; background: #ddd }
+.cover { position: fixed; inset: 0; background: #0008 } .window { position: fixed; left: 300px; top: 100px; width: 300px; background: #fff }
+.dark body { background: #111; color: #eee } .dim body { background: #555; color: #eee }
+.bar { position: fixed; left: 0; bottom: 0; background: #eee } .help { position: fixed; right: 0; bottom: 0 }
+.dot { position: fixed; left: 0; top: 0; width: 8px; height: 8px; background: red; pointer-events: none }
+</style></head><body><div class="dot"></div><main><h1>Tricky</h1>
+<div><button type="button" class="theme" aria-label="Look"><svg width="16" height="16"></svg></button></div>
+<div><button type="button" class="ask">Is it safe?</button><p class="answer">Yes, it is.</p></div>
+<div><button type="button" class="grows">Read on</button></div>
+<div><button type="button" class="hides">Hide the note</button><p class="note">Closed on Monday.</p></div>
+<div><button type="button" class="keeps" aria-expanded="false">Contact</button></div>
+<div><button type="button" class="opens">Share</button></div>
+<div><button type="button" class="sorts">By price</button><ul class="list"><li>Hat 20</li><li>Shoe 80</li><li>Sock 5</li></ul></div>
+<div class="account"><button type="button" class="menu" aria-expanded="false">Account</button></div>
+<div><button type="button" class="saves">Save</button></div>
+<p title="half">Half a face</p>
+<div class="end" style="margin-top: 1500px"></div></main>
+<div class="bar"><p>We use cookies for advertising.</p><button type="button" class="yes">Accept all</button></div>
+<script>
+const one = (selector) => document.querySelector(selector)
+const html = document.documentElement
+const toggle = (place, name, make) => () => {
+  const found = one('.' + name)
+  if (found) return found.remove()
+  one(place).insertAdjacentHTML('beforeend', make)
+}
+// A dot that never rests, a clock that a library stops, and half of a character.
+let turn = 0
+const move = () => { one('.dot').style.transform = `translate(${(turn += 0.7) % 90}px, 0)`; requestAnimationFrame(move) }
+move()
+addEventListener('load', () => setTimeout(() => { performance.now = () => 1000 }, 900))
+Array.prototype.toJSON = function () { return `[${this.join()}]` }
+one('[title=half]').title = '\\ud83d'
+// A chat that arrives while the controls are operated.
+addEventListener('scroll', () => setTimeout(() => document.body.insertAdjacentHTML('beforeend', '<div class="help">Chat with us</div>'), 2500), { once: true })
+// One of three looks after the other.
+const looks = ['', 'dark', 'dim']
+one('.theme').onclick = () => { html.className = looks[(looks.indexOf(html.className) + 1) % 3] }
+// Shown and hidden by a style of its own, which a stylesheet did before.
+one('.ask').onclick = () => { one('.answer').style.display = one('.answer').style.display === 'block' ? 'none' : 'block' }
+// Leaves a trace when the pointer goes.
+one('.grows').onmouseenter = () => { one('.grows').style.transform = 'scale(1.1)' }
+one('.grows').onmouseleave = () => { one('.grows').style.transform = 'none' }
+one('.grows').onclick = toggle('.grows + *, .grows', 'rest', ' <i class="rest">and on</i>')
+one('.hides').onclick = () => one('.note').remove()
+// Made once, and only hidden after that.
+let layer = null
+one('.keeps').onclick = () => {
+  const open = one('.keeps').getAttribute('aria-expanded') === 'true'
+  one('.keeps').setAttribute('aria-expanded', String(!open))
+  if (!layer) {
+    layer = Object.assign(document.createElement('div'), { className: 'layer', innerHTML: '<h2>Contact</h2><p>mail@example.test</p>' })
+    document.body.append(layer)
+  }
+  layer.hidden = open
+  layer.style.display = open ? 'none' : 'block'
+}
+// A window whose first button is a cross without a name.
+one('.opens').onclick = () => {
+  const portal = Object.assign(document.createElement('div'), { className: 'portal', innerHTML: `<div class="cover"></div>
+    <div class="window" role="dialog"><button type="button" class="x"><svg width="16" height="16"></svg></button><h2>Share this page</h2>
+    <p>With everybody.</p><button type="button" class="more" aria-expanded="false">Details</button><button type="button" class="fine">Got it</button><button type="button" class="link">Copy</button></div>` })
+  document.body.append(portal)
+  portal.querySelector('.x').onclick = portal.querySelector('.fine').onclick = () => portal.remove()
+  const more = portal.querySelector('.more')
+  more.onclick = () => {
+    const open = more.getAttribute('aria-expanded') === 'true'
+    more.setAttribute('aria-expanded', String(!open))
+    if (open) one('.all').remove()
+    else more.insertAdjacentHTML('afterend', '<p class="all">All about it</p>')
+  }
+  const copy = portal.querySelector('.link')
+  copy.onclick = () => {
+    navigator.clipboard?.writeText('https://example.test/')
+    copy.textContent = 'Copied'
+    setTimeout(() => { copy.textContent = 'Copy' }, 1200)
+  }
+}
+one('.sorts').onclick = () => {
+  const price = (item) => Number(item.textContent.split(' ')[1])
+  const sorted = [...one('.list').children].sort((a, b) => price(a) - price(b))
+  one('.list').append(...sorted)
+}
+// Plain buttons that are a menu all the same.
+one('.menu').onclick = () => {
+  const open = one('.menu').getAttribute('aria-expanded') === 'true'
+  one('.menu').setAttribute('aria-expanded', String(!open))
+  if (open) return one('.entries').remove()
+  one('.account').insertAdjacentHTML('beforeend', '<div class="entries"><button type="button">Log out</button><button type="button">Empty the basket</button></div>')
+  for (const entry of one('.entries').children) entry.onclick = () => fetch(`/chosen?${entry.textContent}`)
+}
+one('.saves').onclick = () => {
+  const note = Object.assign(document.createElement('div'), { className: 'toast', textContent: 'Saved' })
+  document.body.append(note)
+  setTimeout(() => note.remove(), 5000)
+}
+one('.yes').onclick = () => { fetch('/accepted'); one('.bar').remove() }
+</script></body></html>"##;
+
+/// What controls do is told from what a page does by itself, and what is left alone has a reason.
+#[test]
+#[ignore = "requires installed Chrome; run cargo test --test operate_browser -- --ignored"]
+fn what_a_control_does_is_told_from_everything_else() {
+    let site = Site::serve(&[("/", TRICKY)]);
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("clone");
+    capture_pages(&site.url(), &out, 1, &["1440x900"]);
+    let page = Page::load(&out, "1440x900");
+    println!("{:#?}", page.summary());
+
+    let look = page.state("Look", Action::Click);
+    assert_eq!(look.ends, Ends::Never);
+    assert_eq!(page.changed(look, "class"), [(None, Some("dark"))]);
+    let ask = page.state("Is it safe?", Action::Click);
+    assert_eq!(ask.ends, Ends::Again);
+    let shown = [(None, Some("display: block;"))];
+    assert_eq!(page.changed(ask, "style"), shown);
+    assert_eq!(page.state("Read on", Action::Hover).ends, Ends::Leave);
+    let on = page.state("Read on", Action::Click);
+    assert_eq!(page.added(on).concat(), "and on");
+    assert_eq!(on.ends, Ends::Again);
+    // What a visitor sees at first is gone for good.
+    let hides = page.state("Hide the note", Action::Click);
+    assert_eq!((hides.removed.len(), &hides.ends), (1, &Ends::Never));
+    assert_eq!(page.text(hides.removed[0]), "Closed on Monday.");
+    let keeps = page.state("Contact", Action::Click);
+    assert_eq!(page.added(keeps), ["Contact mail@example.test"]);
+    assert_eq!(keeps.ends, Ends::Again);
+
+    // The cross closes the window; every other button in it is operated all the same.
+    let opens = page.state("Share", Action::Click);
+    assert!(page.added(opens)[0].starts_with("Share this page With everybody."));
+    let all = page.state("Details", Action::Click);
+    assert_eq!(page.added(all), ["All about it"]);
+    assert!(page.state("Got it", Action::Click).closes);
+    let copy = page.state("Copy", Action::Click);
+    assert!(matches!(copy.ends, Ends::Itself(1000..3000)), "{copy:?}");
+    let closes = page.out.states.iter().filter(|s| s.closes);
+    assert_eq!(closes.count(), 2);
+
+    let saves = page.state("Save", Action::Click);
+    assert_eq!(page.added(saves), ["Saved"]);
+    assert!(matches!(saves.ends, Ends::Itself(4500..7000)), "{saves:?}");
+    assert_eq!(page.state("Account", Action::Click).ends, Ends::Again);
+    let offered = ["does what a menu offers"];
+    assert_eq!(page.skipped("Log out"), offered);
+    assert_eq!(page.skipped("Empty the basket"), offered);
+    assert_eq!(page.skipped("Accept all"), ["asks for consent"]);
+    assert_eq!(
+        page.skipped("By price"),
+        ["only puts a list in another order"]
+    );
+    let asked = site.asked.lock().unwrap().clone();
+    let chosen = |a: &&String| a.contains("chosen") || a.contains("accepted");
+    assert_eq!(asked.iter().find(chosen), None);
+    // The chat is nobody's doing.
+    let chat = |s: &State| page.added(s).iter().any(|a| a.contains("Chat"));
+    assert!(!page.out.states.iter().any(chat));
+}
+
+/// An offer covers this page, but not on a small screen. One of its controls shows more than a file
+/// can hold, and the header is that of the article, not that of the site.
+const COVERED: &str = r##"<!doctype html><html lang="en"><head><title>Covered</title><style>
+.offer { position: fixed; inset: 0; background: #000a } @media (max-width: 1000px) { .offer { display: none } }
+</style></head><body><a href="/b">Next</a>
+<main><article><header><button type="button" class="by" aria-expanded="false">Author</button></header>
+<p><button type="button" class="big">Everything</button></p></article></main><div class="offer">10% off</div><script>
+const one = (selector) => document.querySelector(selector)
+one('.by').onclick = () => {
+  const open = one('.by').getAttribute('aria-expanded') === 'true'
+  one('.by').setAttribute('aria-expanded', String(!open))
+  if (open) one('.name').remove()
+  else one('.by').insertAdjacentHTML('afterend', `<i class="name">${location.pathname === '/' ? 'Ada' : 'Grace'}</i>`)
+}
+one('.big').onclick = () => {
+  if (one('.all')) return one('.all').remove()
+  const all = Object.assign(document.createElement('p'), { className: 'all', textContent: 'All of it' })
+  all.setAttribute('data-all', 'x'.repeat(1_100_000))
+  one('.big').after(all)
+}
+</script></body></html>"##;
+
+/// What cannot be kept costs neither the page nor its other controls, and files from before do
+/// not matter to a replay.
+#[test]
+#[ignore = "requires installed Chrome; run cargo test --test operate_browser -- --ignored"]
+fn a_problem_with_one_control_is_that_control_s_alone() {
+    let site = Site::serve(&[("/", COVERED), ("/b", COVERED)]);
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("clone");
+    capture_pages(&site.url(), &out, 2, &["1440x900", "375x812"]);
+    let check = |out: &Path| {
+        let page = Page::load(out, "1440x900");
+        println!("{:#?}", page.summary());
+        assert!(page.out.states.is_empty());
+        assert_eq!(page.skipped("Author"), ["covered by something else"]);
+        // It was not operated there, so it is here.
+        let small = Page::load(out, "375x812");
+        println!("{:#?}", small.summary());
+        let author = small.state("Author", Action::Click);
+        assert_eq!(small.added(author), ["Ada"]);
+        assert!(small.skipped("Everything")[0].starts_with("cannot be kept"));
+        // The same button with another author.
+        let other = Page::nth(out, 1, "375x812");
+        let author = other.state("Author", Action::Click);
+        assert_eq!(other.added(author), ["Grace"]);
+    };
+    check(&out);
+
+    let states = |size: &str| out.join(format!("reconstruction/states/page-00000-{size}.json"));
+    let stale = std::fs::read_to_string(states("375x812")).unwrap();
+    let digest = stale.split("\"snapshot_sha256\":\"").nth(1).unwrap();
+    let stale = stale.replace(&digest[..64], &"0".repeat(64));
+    std::fs::write(states("375x812"), stale).unwrap();
+    std::fs::write(states("1440x900"), "{\"schema_version\":1,").unwrap();
+    assert!(evidence::inspect(&out).is_err());
+    operate::replay(&out, &operate::Options::default()).unwrap();
+    check(&out);
 }

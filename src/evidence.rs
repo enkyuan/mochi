@@ -845,8 +845,10 @@ pub fn capture_page(
                 .context("reset document before viewport change")?;
             tab.call_method(metrics).context("set capture viewport")?;
             // Every size is a visit of its own, and a site can start to refuse between two.
-            let status = crate::crawl::visit(tab, &url::Url::parse(&page_url)?)
-                .context("load document at capture viewport")?;
+            let status = crate::crawl::visit(&url::Url::parse(&page_url)?, |url| {
+                crate::crawl::navigate_dom(tab, url)
+            })
+            .context("load document at capture viewport")?;
             ensure!(
                 status < 400,
                 "HTTP {status} at {}x{}",
@@ -1328,6 +1330,13 @@ pub fn inspect(root: &Path) -> Result<Report> {
 
 /// Read and verify the inventory without modifying the clone.
 pub(crate) fn inventory(root: &Path) -> Result<Report> {
+    let mut report = snapshots(root)?;
+    report.operated = operated::inventory(&root.canonicalize()?, &report.captures)?;
+    Ok(report)
+}
+
+/// The inventory without what the controls do.
+pub(crate) fn snapshots(root: &Path) -> Result<Report> {
     let root = root.canonicalize()?;
     let directory = util::checked_path(&root, &root.join("reconstruction/manifests"))?;
     ensure!(
@@ -1457,6 +1466,5 @@ pub(crate) fn inventory(root: &Path) -> Result<Report> {
         });
     }
     report.scrolled = scrolled_inventory(&root, &report.captures, manifest_sha256.as_deref())?;
-    report.operated = operated::inventory(&root, &report.captures)?;
     Ok(report)
 }

@@ -112,10 +112,11 @@ pub(crate) fn navigate_dom(tab: &headless_chrome::Tab, url: &Url) -> Result<Opti
 
 /// Load a page at the pace its site asks for and return the HTTP status, 0 when unknown. An answer
 /// that asks to come back later or checks for a bot is not the page; neither is ever captured.
-pub(crate) fn visit(tab: &headless_chrome::Tab, url: &Url) -> Result<u16> {
+/// `go`: how to get there; it returns what the server answered for the document, if it was asked.
+pub(crate) fn visit(url: &Url, mut go: impl FnMut(&Url) -> Result<Option<Seen>>) -> Result<u16> {
     for _ in 0..pace::TRIES {
         let sent = pace::shared().turn(url)?;
-        let seen = navigate_dom(tab, url)?.unwrap_or_default();
+        let seen = go(url)?.unwrap_or_default();
         if !pace::shared().refused(url, sent, &seen)? {
             return Ok(seen.status);
         }
@@ -135,7 +136,7 @@ fn needs_webgl(url: &Url) -> Result<bool> {
     let browser = Browser::new(launch.build().map_err(|e| anyhow::anyhow!(e))?)?;
     let tab = browser.new_tab()?;
     tab.call_method(headless_chrome::protocol::cdp::Page::AddScriptToEvaluateOnNewDocument{source:"(()=>{const get=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(kind,options){if(/^webgl2?$|^experimental-webgl$/.test(kind))window.__mochiUsesWebgl=true;return get.call(this,kind,options)}})()".into(),world_name:None,include_command_line_api:None,run_immediately:None})?;
-    visit(&tab, url)?;
+    visit(url, |url| navigate_dom(&tab, url))?;
     tab.evaluate("new Promise(resolve=>setTimeout(resolve,1500))", true)?;
     Ok(tab.evaluate("window.__mochiUsesWebgl===true", false)?.value == Some(json!(true)))
 }
@@ -168,7 +169,7 @@ pub(crate) fn launch(software_gpu: bool, hide_scrollbars: bool) -> Result<Browse
 }
 
 /// Whether a page and the files it names were loaded within three seconds.
-pub(crate) fn wait_until_complete(tab: &headless_chrome::Tab) -> bool {
+fn wait_until_complete(tab: &headless_chrome::Tab) -> bool {
     (0..10).any(|_| {
         std::thread::sleep(Duration::from_millis(300));
         let state = tab.evaluate("document.readyState==='complete'", false);
@@ -415,27 +416,27 @@ fn clone_internal(
     let assets = Arc::new(Mutex::new(BTreeSet::new()));
     let external = Arc::new(Mutex::new(BTreeSet::new()));
     // What a page loads, to be mirrored; of other hosts only the names.
-    let listen = |tab: &headless_chrome::Tab| -> Result<()> {
+    let saw = {
         let (a, e, b) = (assets.clone(), external.clone(), base.clone());
-        tab.register_response_handling(
-            "capture",
-            Box::new(move |event, _| {
-                if let Ok(u) = Url::parse(&event.response.url) {
-                    if mirror::same_site(&u, &b) {
-                        if let Ok(mut a) = a.lock()
-                            && a.len() < 100_000
-                        {
-                            a.insert(u);
-                        }
-                    } else if let Ok(mut e) = e.lock() {
-                        e.insert(u.host_str().unwrap_or("").to_string());
+        Arc::new(move |address: &str| {
+            if let Ok(u) = Url::parse(address) {
+                if mirror::same_site(&u, &b) {
+                    if let Ok(mut a) = a.lock()
+                        && a.len() < 100_000
+                    {
+                        a.insert(u);
                     }
+                } else if let Ok(mut e) = e.lock() {
+                    e.insert(u.host_str().unwrap_or("").to_string());
                 }
-            }),
-        )?;
-        Ok(())
+            }
+        })
     };
-    listen(&tab)?;
+    let tell = Arc::clone(&saw);
+    tab.register_response_handling(
+        "capture",
+        Box::new(move |event, _| tell(&event.response.url)),
+    )?;
     let mut pages = Vec::new();
     let mut metadata = Vec::new();
     let mut skipped = Vec::new();
@@ -482,7 +483,8 @@ fn clone_internal(
         let result = (|| -> Result<()> {
             let mut stable = false;
             for _ in 0..2 {
-                let status = visit(&tab, &u).context("navigate source document")?;
+                let status =
+                    visit(&u, |u| navigate_dom(&tab, u)).context("navigate source document")?;
                 ensure!(status < 400, "HTTP {status}");
                 stable = wait_until_complete(&tab);
                 if stable {
@@ -618,19 +620,30 @@ fn clone_internal(
         let paths = page["source_evidence"].as_array().into_iter().flatten();
         paths.filter_map(Value::as_str).map(str::to_owned).collect()
     };
+    // Provenance for collectors that run after the clone (scripts/tokens/collect-scrolled-state.mjs):
+    // the engine that took the snapshots and when the last page was captured, in Unix milliseconds.
+    let browser_version = browser.get_version().ok().map(|v| v.product);
+    let captured_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
     if let Some(controls) = controls
         && stopped.is_none()
     {
         println!("  Operating the controls of {} pages", pages.len());
         let operator = operate::Operator {
-            browser: &browser,
+            browser: browser.get_ws_url(),
             root: out,
             options: controls,
             place: operate::Place::Live(operate::Pause::of(&base, delay)),
-            listen: &listen,
+            saw: &*saw,
         };
         let captured: Vec<Vec<String>> = metadata.iter().map(snapshots_of).collect();
-        operator.run(&captured).context("operate the controls")?;
+        // The pages are captured, whatever becomes of their controls.
+        if let Err(error) = operator.run(&captured) {
+            println!("  The controls were not operated: {error:#}");
+        }
+        // A host that has had enough of it is still asked for the files of the pages.
+        pace::shared().reopen();
     }
     if let Some(why) = stopped {
         println!("Stopped: {why}; {untried} pages were not tried (see manifest.json)");
@@ -639,12 +652,6 @@ fn clone_internal(
     }
     tab.deregister_response_handling_all()?;
     drop(tab);
-    // Provenance for collectors that run after the clone (scripts/tokens/collect-scrolled-state.mjs):
-    // the engine that took the snapshots and when the last page was captured, in Unix milliseconds.
-    let browser_version = browser.get_version().ok().map(|v| v.product);
-    let captured_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
     drop(browser);
     ensure!(!pages.is_empty(), "no pages loaded: {skipped:?}");
     let mut assets = assets
