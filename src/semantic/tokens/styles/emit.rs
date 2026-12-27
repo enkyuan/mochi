@@ -3,17 +3,14 @@
 
 use super::super::css;
 use super::classes::{self, Theme};
-use super::layers::{Layer, Placed, REVERT, State, implied, overlaps};
+use super::layers::{Layer, Placed, REVERT, State, Widths, implied, overlaps};
 use super::switches::Gate;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// `min-[600px]:data-open:hover:`; reduced motion is a condition of the page and comes before the
 /// element's own.
-pub fn variant_prefix(min: Option<u32>, state: Option<State>, gate: Option<&Gate>) -> String {
-    let mut out = String::new();
-    if let Some(w) = min {
-        out.push_str(&format!("min-[{w}px]:"));
-    }
+pub fn variant_prefix(widths: Widths, state: Option<State>, gate: Option<&Gate>) -> String {
+    let mut out = widths.variants();
     let mut variants = vec![
         gate.map(Gate::variant),
         state.map(|s| s.variant().to_string()),
@@ -93,17 +90,17 @@ fn render_one(prop: &str, value: &Option<String>, theme: &Theme) -> Option<Strin
 /// Utilities for a set of placements, sorted deterministically. `None` when some value has no
 /// safe class spelling (the element then goes to a plain-CSS recipe).
 pub fn render_classes(placed: &[Placed], theme: &Theme) -> Option<Vec<String>> {
-    type Variant<'a> = (Option<&'a Gate>, Option<u32>, Option<State>);
+    type Variant<'a> = (Option<&'a Gate>, Widths, Option<State>);
     let mut groups: BTreeMap<Variant<'_>, BTreeMap<&str, &Option<String>>> = BTreeMap::new();
     for p in placed {
         groups
-            .entry((p.gate.as_ref(), p.min, p.state))
+            .entry((p.gate.as_ref(), p.widths, p.state))
             .or_default()
             .insert(p.prop.as_str(), &p.value);
     }
     let mut out = Vec::new();
-    for ((gate, min, state), mut props) in groups {
-        let prefix = variant_prefix(min, state, gate);
+    for ((gate, widths, state), mut props) in groups {
+        let prefix = variant_prefix(widths, state, gate);
         for (short, sides) in SIDES {
             let first: Option<&Option<String>> = props.get(sides[0]).copied();
             let all_equal = first.is_some_and(|f| {
@@ -196,14 +193,22 @@ fn ordered(layer: &Layer, previous: Option<&Layer>) -> Vec<(String, String)> {
     )
 }
 
-fn wrap(min: Option<u32>, inner: String) -> String {
-    match min {
-        None => inner,
-        Some(w) => {
-            let indented: String = inner.lines().map(|l| format!("  {l}\n")).collect();
-            format!("@media (width >= {w}px) {{\n{indented}}}\n")
+fn wrap(condition: &str, inner: &str) -> String {
+    let indented: String = inner.lines().map(|l| format!("  {l}\n")).collect();
+    format!("@media {condition} {{\n{indented}}}\n")
+}
+
+/// Rules that follow each other and are for the same widths share an `@media`.
+fn written(blocks: &[Block], class: &str, pseudo: &str) -> String {
+    let together = blocks.chunk_by(|a, b| a.widths == b.widths);
+    let css = together.map(|blocks| {
+        let rules: String = blocks.iter().map(|b| b.css(class, pseudo)).collect();
+        match blocks[0].widths.media() {
+            Some(condition) => wrap(&condition, &rules),
+            None => rules,
         }
-    }
+    });
+    css.collect()
 }
 
 /// The layers of an element behind one gate, per width interval and per forced state.
@@ -216,14 +221,15 @@ pub struct GateLayers {
 
 /// One rule of a recipe: where it applies, how strong it is and what it declares.
 struct Block {
-    min: Option<u32>,
+    widths: Widths,
     state: Option<State>,
     gate: Option<Gate>,
     decls: Vec<(String, String)>,
 }
 
 impl Block {
-    /// `pseudo` is written after every condition on the element: `.icon[data-open]::after`.
+    /// Without its widths. `pseudo` is written after every condition on the element:
+    /// `.icon[data-open]::after`.
     fn css(&self, class: &str, pseudo: &str) -> String {
         let mut own = match &self.gate {
             Some(g) => g.selector(class),
@@ -240,10 +246,9 @@ impl Block {
             _ => None,
         };
         if let Some(condition) = condition {
-            let indented: String = css.lines().map(|l| format!("  {l}\n")).collect();
-            css = format!("@media {condition} {{\n{indented}}}\n");
+            css = wrap(condition, &css);
         }
-        wrap(self.min, css)
+        css
     }
 
     fn strength(&self) -> u32 {
@@ -252,52 +257,126 @@ impl Block {
     }
 }
 
-/// The blocks a gate needs after the ones already written: at every width, at rest and in every
-/// state, what those do not give while the gate holds.
-fn gate_blocks(bounds: &[u32], written: &mut Vec<Block>, gated: &GateLayers) {
-    let environments = std::iter::once((None, &gated.rest)).chain(
-        State::ALL
-            .iter()
-            .filter_map(|s| gated.states.get(s).map(|l| (Some(*s), l))),
-    );
-    for (state, layers) in environments {
-        let holding = implied(state);
-        for (i, layer) in layers.iter().enumerate() {
-            // The winners in force, weakest first: specificity, then source order.
-            let mut applied: Vec<(u32, usize, usize, &String, &String)> = Vec::new();
-            for (at, b) in written.iter().enumerate() {
-                if b.min.is_some_and(|m| m > bounds[i])
-                    || b.state.is_some_and(|s| !holding.contains(&s))
-                    || b.gate.as_ref().is_some_and(|g| *g != gated.gate)
+/// The declarations that the blocks give an element at one width, in one state, while `gate`
+/// holds, and their order: the winners by specificity, then by source order. One that something
+/// written later took a part of is empty here: it has to be written again.
+fn in_force(
+    written: &[Block],
+    width: u32,
+    states: &[State],
+    gate: Option<&Gate>,
+) -> (BTreeMap<String, String>, Vec<String>) {
+    let applies = |b: &&Block| {
+        b.widths.hold(width)
+            && b.state.is_none_or(|s| states.contains(&s))
+            && b.gate.as_ref().is_none_or(|g| Some(g) == gate)
+    };
+    let mut applied: Vec<&Block> = written.iter().filter(applies).collect();
+    applied.sort_by_key(|b| b.strength());
+    let mut now: BTreeMap<String, String> = BTreeMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for (p, v) in applied.iter().flat_map(|b| &b.decls) {
+        order.retain(|q| q != p);
+        if v != REVERT {
+            now.insert(p.clone(), v.clone());
+            order.push(p.clone());
+            continue;
+        }
+        now.remove(p);
+        for q in order.iter().filter(|q| overlaps(p, q)) {
+            now.insert(q.clone(), String::new());
+        }
+    }
+    (now, order)
+}
+
+/// The blocks that an element needs in one state and behind one gate after the ones already
+/// written, for the widths at which it does ([`super::layers::place`] says why).
+fn state_blocks(
+    bounds: &[u32],
+    written: &mut Vec<Block>,
+    state: Option<State>,
+    gate: Option<&Gate>,
+    layers: &[Layer],
+) {
+    let holding = implied(state);
+    type Declared = (String, String);
+    // By interval, what is to be written on top of the blocks so far.
+    let needed: Vec<Vec<Declared>> = (bounds.iter().zip(layers))
+        .map(|(&width, layer)| {
+            let (now, order) = in_force(written, width, &holding, gate);
+            delta(&layer.order, &layer.decls, &now, &order)
+        })
+        .collect();
+    // Declarations that write to the same longhand stay together, in their order.
+    let names: BTreeSet<&str> = needed.iter().flatten().map(|(p, _)| p.as_str()).collect();
+    let bound: BTreeSet<&str> = (names.iter().copied())
+        .filter(|p| names.iter().any(|q| q != p && overlaps(p, q)))
+        .collect();
+    let together: Vec<Vec<&Declared>> = (needed.iter())
+        .map(|all| {
+            all.iter()
+                .filter(|(p, _)| bound.contains(p.as_str()))
+                .collect()
+        })
+        .collect();
+    let value_at = |i: usize, prop: &str| {
+        let found = needed.get(i)?.iter().find(|(p, _)| p == prop);
+        found.map(|(_, value)| value)
+    };
+    // Where the value that a property has at an interval ends; one that the next interval has
+    // anyway may as well go on through it.
+    let end_of = |from: usize, prop: &str| {
+        let mut last = value_at(from, prop);
+        let mut end = from + 1;
+        while end < layers.len() {
+            let goes_on = value_at(end, prop).or_else(|| {
+                let same = last.filter(|v| *v != REVERT);
+                same.filter(|v| layers[end].decls.get(prop) == Some(*v))
+            });
+            if goes_on.is_none() {
+                break;
+            }
+            last = goes_on;
+            end += 1;
+        }
+        end
+    };
+    let mut carried: BTreeMap<&str, (&str, usize)> = BTreeMap::new();
+    for (i, all) in needed.iter().enumerate() {
+        carried.retain(|_, (_, end)| *end > i);
+        let mut blocks: BTreeMap<usize, Vec<Declared>> = BTreeMap::new();
+        let repeated = i > 0 && together[i] == together[i - 1];
+        let same = together[i..].iter().take_while(|t| **t == together[i]);
+        let until = i + same.count();
+        for (prop, value) in all {
+            let end = if bound.contains(prop.as_str()) {
+                if repeated {
+                    continue;
+                }
+                until
+            } else {
+                let end = carried.get(prop.as_str()).map(|(_, end)| *end);
+                let end = end.unwrap_or_else(|| end_of(i, prop));
+                if carried
+                    .insert(prop, (value, end))
+                    .is_some_and(|(v, _)| v == value)
                 {
                     continue;
                 }
-                for (n, (p, v)) in b.decls.iter().enumerate() {
-                    applied.push((b.strength(), at, n, p, v));
-                }
-            }
-            applied.sort_unstable_by_key(|(strength, at, n, ..)| (*strength, *at, *n));
-            let mut prev: BTreeMap<String, String> = BTreeMap::new();
-            let mut order: Vec<String> = Vec::new();
-            for (.., p, v) in applied {
-                order.retain(|q| q != p);
-                if v == REVERT {
-                    prev.remove(p);
-                } else {
-                    prev.insert(p.clone(), v.clone());
-                    order.push(p.clone());
-                }
-            }
-            let decls = delta(&layer.order, &layer.decls, &prev, &order);
-            if !decls.is_empty() {
-                written.push(Block {
-                    min: (i > 0).then(|| bounds[i]),
-                    state,
-                    gate: Some(gated.gate.clone()),
-                    decls,
-                });
-            }
+                end
+            };
+            blocks
+                .entry(end)
+                .or_default()
+                .push((prop.clone(), value.clone()));
         }
+        written.extend(blocks.into_iter().map(|(end, decls)| Block {
+            widths: Widths::of(bounds, i, end),
+            state,
+            gate: gate.cloned(),
+            decls,
+        }));
     }
 }
 
@@ -309,11 +388,11 @@ pub fn recipe_css(
     states: &BTreeMap<State, Vec<Layer>>,
     gates: &[GateLayers],
 ) -> String {
-    let class = format!(".{name}");
-    blocks(bounds, rest, states, gates)
-        .iter()
-        .map(|b| b.css(&class, ""))
-        .collect()
+    written(
+        &blocks(bounds, rest, states, gates),
+        &format!(".{name}"),
+        "",
+    )
 }
 
 /// Plain CSS for a pseudo-element of an element (`::before`, `::after`), at rest and behind each
@@ -325,15 +404,18 @@ pub fn pseudo_css(
     layers: &[Layer],
     gates: &[GateLayers],
 ) -> String {
-    let (class, pseudo) = (format!(".{name}"), format!("::{pseudo}"));
-    blocks(bounds, layers, &BTreeMap::new(), gates)
-        .iter()
-        .map(|b| b.css(&class, &pseudo))
-        .collect()
+    let blocks = blocks(bounds, layers, &BTreeMap::new(), gates);
+    written(&blocks, &format!(".{name}"), &format!("::{pseudo}"))
 }
 
-/// Every width interval as a full layer, then each forced state as the declarations that differ,
-/// then the same for the look behind each gate.
+/// The states an element was resolved in: one that builds on another comes after it.
+fn in_order(states: &BTreeMap<State, Vec<Layer>>) -> impl Iterator<Item = (State, &Vec<Layer>)> {
+    let all = State::ALL.into_iter();
+    all.filter_map(|s| Some((s, states.get(&s)?)))
+}
+
+/// Every width interval as the declarations that differ from the one before, then each forced
+/// state as those that differ from the look at rest, then the same for the look behind each gate.
 fn blocks(
     bounds: &[u32],
     rest: &[Layer],
@@ -341,57 +423,28 @@ fn blocks(
     gates: &[GateLayers],
 ) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
-    let min_of = |i: usize| (i > 0).then(|| bounds[i]);
     for (i, layer) in rest.iter().enumerate() {
         let decls = ordered(layer, if i == 0 { None } else { Some(&rest[i - 1]) });
         if !decls.is_empty() {
             blocks.push(Block {
-                min: min_of(i),
+                widths: Widths {
+                    min: (i > 0).then(|| bounds[i]),
+                    max: None,
+                },
                 state: None,
                 gate: None,
                 decls,
             });
         }
     }
-    let mut carried: BTreeMap<State, BTreeMap<String, Option<String>>> = BTreeMap::new();
-    for state in State::ALL {
-        let Some(layers) = states.get(&state) else {
-            continue;
-        };
-        for (i, layer) in layers.iter().enumerate() {
-            // What is in force when this state applies: the state it builds on (its full layer at
-            // this interval) or the plain layer, plus what earlier intervals of this state carried.
-            let mut effective = match state.parent().and_then(|p| states.get(&p)) {
-                Some(parent) => parent[i].decls.clone(),
-                None => rest[i].decls.clone(),
-            };
-            for (p, v) in carried.get(&state).into_iter().flatten() {
-                match v {
-                    Some(v) => {
-                        effective.insert(p.clone(), v.clone());
-                    }
-                    None => {
-                        effective.remove(p);
-                    }
-                }
-            }
-            let decls = delta(&layer.order, &layer.decls, &effective, &[]);
-            let entry = carried.entry(state).or_default();
-            for (p, v) in &decls {
-                entry.insert(p.clone(), (v != REVERT).then(|| v.clone()));
-            }
-            if !decls.is_empty() {
-                blocks.push(Block {
-                    min: min_of(i),
-                    state: Some(state),
-                    gate: None,
-                    decls,
-                });
-            }
-        }
-    }
-    for gated in gates {
-        gate_blocks(bounds, &mut blocks, gated);
+    let ungated = in_order(states).map(|(state, layers)| (None, Some(state), layers));
+    let gated = gates.iter().flat_map(|g| {
+        let states = in_order(&g.states).map(|(state, layers)| (Some(state), layers));
+        let looks = std::iter::once((None, &g.rest)).chain(states);
+        looks.map(|(state, layers)| (Some(&g.gate), state, layers))
+    });
+    for (gate, state, layers) in ungated.chain(gated) {
+        state_blocks(bounds, &mut blocks, state, gate, layers);
     }
     blocks
 }
@@ -487,7 +540,7 @@ mod tests {
     #[test]
     fn unsafe_values_have_no_class_and_recipes_keep_order_and_reverts() {
         let placed = vec![Placed {
-            min: None,
+            widths: Widths::default(),
             state: None,
             gate: None,
             prop: "background".into(),
@@ -509,7 +562,10 @@ mod tests {
     #[test]
     fn a_gate_is_written_on_the_part_or_through_its_group() {
         let gate = |variant: &str| Gate::parse(variant);
-        let prefix = |min, state, g: &str| variant_prefix(min, state, gate(g).as_ref());
+        let prefix = |min, state, g: &str| {
+            let widths = Widths { min, max: None };
+            variant_prefix(widths, state, gate(g).as_ref())
+        };
         assert_eq!(prefix(None, None, "data-open"), "data-open:");
         assert_eq!(
             prefix(Some(600), Some(State::Hover), "group-data-open/item"),
@@ -551,19 +607,41 @@ mod tests {
             )]),
         };
         let css = recipe_css("hero", &[0, 600], &rest, &states, &[open]);
-        let inside = ":where(.group\\/item)[data-open] .hero";
-        assert!(
-            css.contains(&format!("{inside} {{\n  background-color: white;\n}}")),
-            "{css}"
-        );
-        assert!(
-            css.contains(&format!("  {inside}:hover {{\n    background-color: pink;")),
-            "{css}"
-        );
-        assert!(
-            css.contains(&format!("  {inside} {{\n    background-color: revert;\n    background: green;\n    opacity: 1;")),
-            "{css}"
-        );
+        let expected = r"
+.hero {
+  background: red;
+  background-color: blue;
+}
+@media (width >= 600px) {
+  .hero {
+    background-color: revert;
+    background: green;
+  }
+}
+@media (width < 600px) {
+  @media (hover: hover) {
+    .hero:hover {
+      background-color: pink;
+    }
+  }
+  :where(.group\/item)[data-open] .hero {
+    background-color: white;
+  }
+}
+@media (width >= 600px) {
+  :where(.group\/item)[data-open] .hero {
+    opacity: 1;
+  }
+}
+@media (width < 600px) {
+  @media (hover: hover) {
+    :where(.group\/item)[data-open] .hero:hover {
+      background-color: pink;
+    }
+  }
+}
+";
+        assert_eq!(css, expected.trim_start());
         let own = GateLayers {
             gate: Gate::parse("data-open").unwrap(),
             rest: vec![layer(&[("content", "'-'")])],
@@ -579,6 +657,70 @@ mod tests {
             ),
             ".icon::after {\n  content: '+';\n}\n.icon[data-open]::after {\n  content: '-';\n}\n"
         );
+    }
+
+    /// `border-left-width: revert` leaves nothing of the width that a weaker `border-left` gave,
+    /// and what holds at some widths only is not said again for the others.
+    #[test]
+    fn a_shorthand_is_written_again_where_a_part_of_it_was_taken_back() {
+        let one = |pairs: &[(&str, &str)]| vec![layer(pairs)];
+        let open = |rest: Vec<Layer>, hover: Vec<Layer>| GateLayers {
+            gate: Gate::parse("data-open").unwrap(),
+            rest,
+            states: BTreeMap::from([(State::Hover, hover)]),
+        };
+        let css = recipe_css(
+            "tab",
+            &[0],
+            &one(&[("border-left", "6px solid"), ("border-left-width", "1px")]),
+            &BTreeMap::new(),
+            &[open(
+                one(&[("border-left", "6px solid")]),
+                one(&[("border-left", "6px solid"), ("color", "red")]),
+            )],
+        );
+        let gated = css.split_once("}\n").expect("two rules").1;
+        assert_eq!(
+            gated,
+            ".tab[data-open] {\n  border-left-width: revert;\n  border-left: 6px solid;\n}\n\
+             @media (hover: hover) {\n  .tab[data-open]:hover {\n    color: red;\n  }\n}\n"
+        );
+        let bounds = [0, 600, 900];
+        let plain = || layer(&[("color", "red")]);
+        let both = |width: &str| {
+            layer(&[
+                ("color", "red"),
+                ("border", "1px solid"),
+                ("border-width", width),
+            ])
+        };
+        let css = recipe_css(
+            "tab",
+            &bounds,
+            &[plain(), plain(), plain()],
+            &BTreeMap::new(),
+            &[open(
+                vec![both("2px"), both("2px"), plain()],
+                vec![both("2px"), both("4px"), plain()],
+            )],
+        );
+        let gated = css.split_once("}\n").expect("rules").1;
+        let expected = "
+@media (width < 900px) {
+  .tab[data-open] {
+    border: 1px solid;
+    border-width: 2px;
+  }
+}
+@media (width >= 600px) and (width < 900px) {
+  @media (hover: hover) {
+    .tab[data-open]:hover {
+      border-width: 4px;
+    }
+  }
+}
+";
+        assert_eq!(gated, expected.trim_start());
     }
 
     #[test]

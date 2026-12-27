@@ -83,7 +83,7 @@ fn plan_operated(pages: &[Page<'_>], switches: Vec<Switch>, recorded: Recorded) 
         std::fs::write(out.join(name(page)), page.json().to_string()).unwrap();
     }
     let options = StyleOptions {
-        switches,
+        controls: switches.into(),
         recorded: recorded.into(),
         ..StyleOptions::standard()
     };
@@ -1190,7 +1190,11 @@ fn an_open_panel_closes_like_the_others() {
         ],
     );
     let p = with(".css-c1 { height: auto; padding: 16px }", nodes);
-    has(&p, 4, &["hidden", "data-open:[display:revert]"]);
+    has(
+        &p,
+        4,
+        &["hidden", "max-[1200px]:data-open:[display:revert]"],
+    );
 
     // `hidden="until-found"` stays with the parts that open: Base UI writes it itself.
     let mut found = nodes.to_vec();

@@ -221,8 +221,10 @@ fn disclosure_candidates(doc: &Doc, claimed: &BTreeSet<NodeId>) -> Vec<Candidate
             }
             continue;
         };
-        // An item must stay small: a remote panel makes the element around both the page.
-        let key = match doc.descendants(root).len() > MAX_ITEM {
+        // An item must stay small: a remote panel makes the element around both the page, or the
+        // trigger is all that is known of it.
+        let remote = root == item.trigger || doc.descendants(root).len() > MAX_ITEM;
+        let key = match remote {
             true => item.trigger,
             false => doc.node(root).parent.unwrap_or(root),
         };

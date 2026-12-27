@@ -25,6 +25,11 @@ pub trait StyleBridge {
     fn translates_states(&self) -> bool {
         false
     }
+    /// Does the look of something else depend on which member of a control is on, as this element
+    /// around the members can say?
+    fn asks_which(&self, _node: NodeId) -> bool {
+        false
+    }
 }
 
 /// Maps an asset URL as written in the capture to the path the project serves it from.

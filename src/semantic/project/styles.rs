@@ -7,7 +7,7 @@ use super::routes::RoutePlan;
 use crate::evidence::operated::Recorded;
 use crate::semantic::tokens::css;
 use crate::semantic::tokens::styles::run::{StyleOptions, StylePlan, translate};
-use crate::semantic::tokens::styles::switches::Switch;
+use crate::semantic::tokens::styles::switches::Controls;
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ pub struct Translation {
 
 /// The controls the project rebuilds on a page, and what operating them showed.
 pub struct Rebuilt {
-    pub switches: Vec<Switch>,
+    pub controls: Controls,
     pub recorded: Arc<Recorded>,
 }
 
@@ -39,7 +39,9 @@ pub fn translate_routes(
     rebuilt: Vec<Rebuilt>,
     tailwind_dir: Option<PathBuf>,
 ) -> Result<Translation> {
-    let mut reserved: BTreeSet<String> = BTreeSet::new();
+    // What names a control on one page may not bring it the look of an element of another one.
+    let switches = rebuilt.iter().flat_map(|r| &r.controls.switches);
+    let mut reserved: BTreeSet<String> = switches.filter_map(|s| s.called.clone()).collect();
     let mut out: Vec<StylePlan> = Vec::new();
     let mut gaps = Vec::new();
     let mut statuses = Vec::new();
@@ -55,7 +57,7 @@ pub fn translate_routes(
             &StyleOptions {
                 tailwind_dir: tailwind_dir.clone(),
                 reserved_names: reserved.clone(),
-                switches: rebuilt.switches,
+                controls: rebuilt.controls,
                 recorded: rebuilt.recorded,
                 ..StyleOptions::standard()
             },

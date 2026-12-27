@@ -24,7 +24,12 @@ export function FrameworkTabs({ defaultValue = 'react' }: Props) {
       value={value}
       onValueChange={setValue}
     >
-      <TabsList className="tw-div" aria-label="Framework" id="frameworks">
+      <TabsList
+        className="tw-div"
+        aria-label="Framework"
+        id="frameworks"
+        data-value={value}
+      >
         {frameworkTabsItems.map((tab) => (
             <TabsTab key={tab.value} value={tab.value} className="tw-button">
             {tab.label}

@@ -156,10 +156,10 @@ pub struct Emitted {
     /// Windows of the browser's own, which buttons of the page tell it to open.
     #[serde(skip)]
     pub native: BTreeSet<usize>,
-    /// The element that says which member of such a component is on (`data-value`), by match:
-    /// something outside the members looks different with each.
+    /// The element that says which member of such a component is on, by match, and the attribute
+    /// it says it in: something outside the members looks different with each.
     #[serde(skip)]
-    pub signs: BTreeMap<usize, crate::semantic::ir::NodeId>,
+    pub signs: BTreeMap<usize, (crate::semantic::ir::NodeId, &'static str)>,
     /// What a component puts at the end of the page although the page has it somewhere else.
     #[serde(skip)]
     pub portaled: BTreeSet<crate::semantic::ir::NodeId>,

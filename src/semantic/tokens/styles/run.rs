@@ -15,12 +15,12 @@ use super::classes::Theme;
 use super::closing::Closing;
 use super::emit::{GateLayers, apply_css, pseudo_css, recipe_css, render_classes};
 use super::layers::{
-    AtWidth, ElementLayers, ForcedDom, Layer, Overlay, Settle, State, layer_for, layer_of, place,
-    place_gate, reveal_plan, scrolled_plan, settle_plan, undecided_plan, width_breakpoints,
+    AtWidth, ElementLayers, ForcedDom, Layer, Overlay, Settle, State, Widths, layer_for, layer_of,
+    place, place_gate, reveal_plan, scrolled_plan, settle_plan, undecided_plan, width_breakpoints,
 };
 use super::par;
 use super::switches::{
-    EditedDom, Look, Overrides, Slot, Switch, SwitchPlan, hides, native_details, shown_value,
+    Controls, EditedDom, Look, Overrides, Slot, SwitchPlan, hides, native_details, shown_value,
 };
 use super::tailwind;
 use super::verify::{Expected, RevealRanges, StyleCheck, check, unreachable_state_rules};
@@ -47,7 +47,7 @@ pub struct StyleOptions {
     pub viewport_overlays: bool,
     /// The controls the project rebuilds, with the attribute each part carries at run time: their
     /// open and selected looks become variants on those attributes. `<details>` needs no entry.
-    pub switches: Vec<Switch>,
+    pub controls: Controls,
     /// What operating the controls of the page showed: the switches say which state is theirs.
     pub recorded: Arc<Recorded>,
 }
@@ -60,7 +60,7 @@ impl StyleOptions {
             min_share: 2,
             reserved_names: BTreeSet::new(),
             viewport_overlays: true,
-            switches: Vec::new(),
+            controls: Controls::default(),
             recorded: Arc::default(),
         }
     }
@@ -400,8 +400,12 @@ pub struct StylePlan {
     pub files: BTreeMap<String, String>,
     pub report: StyleReport,
     pub tokens: TokenSet,
-    /// Names of the recipes `recipes.css` defines.
+    /// Names of the recipes `recipes.css` defines, and of the controls that classes ask for: they
+    /// mean something on this page, and are for no other one.
     pub recipe_names: BTreeSet<String>,
+    /// The elements around the members of a control that have to say which one is on: a look
+    /// asks for it.
+    pub signs: BTreeSet<usize>,
 }
 
 const SKIPPED_TAGS: &[&str] = &[
@@ -667,7 +671,10 @@ fn has_pseudo(snap: &Snapshot, node: usize, pseudo: &str) -> bool {
         "placeholder" => {
             matches!(tag, "input" | "textarea") && snap.attr(node, "placeholder").is_some()
         }
-        "marker" => matches!(tag, "li" | "summary"),
+        "marker" => {
+            let display = snap.computed(node).and_then(|c| c.get("display"));
+            matches!(tag, "li" | "summary") || display.is_some_and(|d| d.contains("list-item"))
+        }
         _ => false,
     }
 }
@@ -914,10 +921,12 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     // The controls of the page: what the original changes when one is operated, and the page's
     // DOM in every combination an element has to be resolved in.
     let switch_plan = {
-        let mut switches = opts.switches.clone();
-        let next = switches.iter().map(|s| s.control + 1).max().unwrap_or(0);
-        switches.extend(native_details(snap, next));
-        SwitchPlan::new(snap, &cascades[0], switches)
+        let mut controls = opts.controls.clone();
+        let numbers = controls.switches.iter().map(|s| s.control + 1);
+        let next = numbers.max().unwrap_or(0);
+        controls.switches.extend(native_details(snap, next));
+        controls.name(snap, &opts.reserved_names);
+        SwitchPlan::new(snap, &cascades[0], controls)
     };
     let nodes: Vec<usize> = snap
         .elements()
@@ -1043,6 +1052,19 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         let shown_other = switch_plan.shown_in(other, |n| place.get(&n).copied());
         let pages_other = switch_plan.pages(other, &shown_other, |n| place.get(&n).copied());
         let states_wanted: Vec<State> = states_in_play.iter().copied().collect();
+        let partly = switch_plan.partly(snap, |n| place.get(&n).copied());
+        let of_primary = || -> [Vec<Cascade>; 2] {
+            let mut env = environment(snap);
+            env.width = f64::from(reps[ix]);
+            [false, true].map(|reduced| {
+                env.reduced_motion = reduced;
+                let wanted = !reduced || states_in_play.contains(&State::ReducedMotion);
+                wanted
+                    .then(|| Cascade::build(&inputs, &env))
+                    .into_iter()
+                    .collect()
+            })
+        };
         let layers = par::map_with(
             &items,
             || {
@@ -1053,9 +1075,9 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 let reduced = states_wanted
                     .contains(&State::ReducedMotion)
                     .then(|| Cascade::build(&inputs_other, &env));
-                (normal, reduced)
+                (normal, reduced, None)
             },
-            |(cascade, reduced), &(w, o)| {
+            |(cascade, reduced, primary), &(w, o)| {
                 let recover = other.computed(o);
                 // The paired element resolved on its own DOM and cascade: at rest, in every forced
                 // state and under reduced motion (never guessed from the primary's layers).
@@ -1093,6 +1115,35 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                     .iter()
                     .map(|(_, on)| resolve(pages_other.at(&switch_plan, w, on)))
                     .collect();
+                // What a control adds to the page is not in this capture, nor what it does to
+                // the rest: the primary shows what looks different then.
+                for (at, (_, on)) in switch_plan.looks(w).iter().enumerate().skip(1) {
+                    let decls = |(layer, states): &AtWidth| -> Vec<BTreeMap<String, String>> {
+                        let all = std::iter::once(layer).chain(states.values());
+                        all.map(|l| l.decls.clone()).collect()
+                    };
+                    if !partly[switch_plan.gates(w)[at - 1].switch]
+                        || decls(&looks[at]) != decls(&looks[0])
+                    {
+                        continue;
+                    }
+                    let [cascades, reduced] = primary.get_or_insert_with(of_primary);
+                    let resolver = Resolver {
+                        snap,
+                        cascades,
+                        reduced,
+                        rep_of: &[0],
+                        states: &states_in_play,
+                    };
+                    let layers = |on: &[usize]| resolver.layers(pages.at(&switch_plan, w, on), w);
+                    let (from, to) = (layers(&switch_plan.looks(w)[0].1), layers(on));
+                    let (rest, states) = &looks[0];
+                    let states = states.iter().map(|(state, layer)| {
+                        let changed = layer.changed_as(&from.1[state][0], &to.1[state][0]);
+                        (*state, changed)
+                    });
+                    looks[at] = (rest.changed_as(&from.0[0], &to.0[0]), states.collect());
+                }
                 let captured = switch_plan.captured_look(w, &shown_other).map(Look::index);
                 let shows = switch_plan.shown_by.contains_key(&w);
                 let animated = other.animated.contains(&o);
@@ -1117,7 +1168,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 let mut scrolled = (0, 0);
                 if let Some(c) = recover {
                     if !settles.is_empty() {
-                        settle = settle_plan(&at_capture, c, animated);
+                        settle = settle_plan(&at_capture, c, animated, other.is_displayed(o));
                     }
                     if let (Some(entries), false) = (other.scrolled.get(&o), shows) {
                         let (measured, stale) = scrolled_plan(&at_capture, entries, c);
@@ -1252,7 +1303,9 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             let rests = looks.iter().map(|(.., (rest, _))| &rest[captured_ix]);
             let settles = settled_looks(rests, &at_capture, captured, shows.is_some());
             let settle: Vec<Settle> = match recover {
-                Some(c) if !settles.is_empty() => settle_plan(&at_capture, c, animated),
+                Some(c) if !settles.is_empty() => {
+                    settle_plan(&at_capture, c, animated, snap.is_displayed(node))
+                }
                 _ => Vec::new(),
             };
             at_capture.apply_settle(&settle);
@@ -1547,10 +1600,13 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             let t_pseudo = std::time::Instant::now();
             let mut pseudo = Vec::new();
             let mut keys: BTreeSet<&str> = element.pseudo.keys().map(String::as_str).collect();
-            if !gates.is_empty() {
-                // One that is only there while a control is on is not in the capture.
-                keys.extend(["before", "after"]);
-            }
+            // The capture lacks those that are only there while a control is on, or at another
+            // width.
+            keys.extend(["before", "after"].into_iter().filter(|pseudo| {
+                let widths = rep_of.iter().enumerate().filter(|(i, rep)| i == *rep);
+                let mut cascades = widths.map(|(i, _)| &cascades[i]);
+                !gates.is_empty() || cascades.any(|c| c.makes(snap, node, pseudo))
+            }));
             // The capture has no styles of these, and they show without any content of their own.
             let made = MADE_BY_THE_BROWSER.into_iter();
             keys.extend(made.filter(|p| named_pseudo.contains(*p) && has_pseudo(snap, node, p)));
@@ -1769,23 +1825,30 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
 
     // Phase 2: names Tailwind itself generates CSS for (`collapse`, `list-item`, ...) would be
     // styled twice by the project; refuse them. Asked of the real Tailwind when present.
-    // Numbered fallbacks (`order-2`) are names too: at most one per pending recipe plus the clash
-    // candidates can be taken before a free one is found.
-    let mut per_base: HashMap<&str, usize> = HashMap::new();
-    for p in &pending {
-        *per_base.entry(p.base.as_str()).or_default() += 1;
-    }
-    let universe: Vec<String> = pending
+    // Numbered fallbacks (`card-2`) are names too: as many of them as others can have taken.
+    let numbers: HashMap<&str, usize> = pending
         .iter()
-        .flat_map(|p| {
-            let numbers = (2..=per_base[p.base.as_str()] + 4).map(|n| format!("{}-{n}", p.base));
-            p.candidates
-                .iter()
-                .cloned()
-                .chain(std::iter::once(p.base.clone()))
-                .chain(numbers)
-                .collect::<Vec<_>>()
+        .map(|p| {
+            let number = |name: &&String| {
+                let rest = name.strip_prefix(p.base.as_str());
+                let number = rest.and_then(|rest| rest.strip_prefix('-'));
+                number.is_some_and(|n| n.parse::<u32>().is_ok())
+            };
+            let candidates = pending.iter().flat_map(|p| &p.candidates);
+            let others = candidates.chain(&opts.reserved_names).filter(number);
+            let same = pending.iter().filter(|other| other.base == p.base);
+            (p.base.as_str(), others.count() + same.count() + 2)
         })
+        .collect();
+    let numbered = |stem: &str, up_to: usize| -> Vec<String> {
+        let all = (2..=up_to).map(|n| format!("{stem}-{n}"));
+        all.collect()
+    };
+    let candidates = pending.iter().flat_map(|p| p.candidates.iter().cloned());
+    let universe: Vec<String> = numbers
+        .iter()
+        .flat_map(|(base, up_to)| numbered(base, *up_to))
+        .chain(candidates)
         .filter(|n| valid_recipe_name(n))
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -1805,30 +1868,25 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     forbidden.extend(switch_plan.called(&used_gates).into_values());
     let mut taken: BTreeSet<String> = opts.reserved_names.clone();
     let mut recipe_of: HashMap<String, String> = HashMap::new();
-    for p in pending {
-        let mut name = p
-            .candidates
-            .iter()
-            .find(|c| !taken.contains(*c) && !forbidden.contains(*c))
-            .cloned()
-            .unwrap_or_else(|| p.base.clone());
-        if taken.contains(&name) || forbidden.contains(&name) || !valid_recipe_name(&name) {
-            recipes.numbered_names += 1;
-            let mut n = 2;
-            loop {
-                name = format!("{}-{n}", p.base);
-                if valid_recipe_name(&name) && !taken.contains(&name) && !forbidden.contains(&name)
-                {
-                    break;
+    for p in &pending {
+        let free = |name: &String| !taken.contains(name) && !forbidden.contains(name);
+        let name = match p.candidates.iter().find(|c| free(c)) {
+            Some(name) => name.clone(),
+            None => {
+                recipes.numbered_names += 1;
+                // Where Tailwind makes something of one number (`col-2`), it does of any other.
+                let mut own = numbered(&p.base, numbers[p.base.as_str()]);
+                if own.iter().any(|name| forbidden.contains(name)) {
+                    own.clear();
                 }
-                n += 1;
-                if n > 100_000 {
-                    bail!("no free recipe name for {}", p.base);
-                }
+                let stem = format!("styled-{}", p.base);
+                let more = (2..).map(|n| format!("{stem}-{n}"));
+                let mut names = own.into_iter().chain(more);
+                names.find(free).context("no free recipe name")?
             }
-        }
+        };
         taken.insert(name.clone());
-        recipe_of.insert(p.key, name);
+        recipe_of.insert(p.key.clone(), name);
     }
 
     lap("names");
@@ -2114,7 +2172,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     for c in &all_classes {
         let body = tailwind::parse_class(c).map_or(c.as_str(), |p| p.body);
         if tailwind::parse_class(c)
-            .is_some_and(|p| p.min.is_some() || p.state.is_some() || p.gate.is_some())
+            .is_some_and(|p| p.widths != Widths::default() || p.state.is_some() || p.gate.is_some())
         {
             stats.variant_classes += 1;
         }
@@ -2315,7 +2373,10 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         files,
         report,
         tokens: out.tokens,
-        recipe_names: recipe_of.into_values().collect(),
+        signs: switch_plan.signs(&used_gates),
+        recipe_names: (recipe_of.into_values())
+            .chain(switch_plan.called(&used_gates).into_values())
+            .collect(),
     })
 }
 

@@ -33,6 +33,10 @@ impl StyleBridge for TailwindBridge<'_> {
         true
     }
 
+    fn asks_which(&self, node: NodeId) -> bool {
+        self.plan.signs.contains(&node)
+    }
+
     fn class_name(&self, _doc: &Doc, node: NodeId, original: &[String]) -> String {
         match self.plan.classes.get(&node) {
             Some(classes) => classes.clone(),

@@ -678,6 +678,17 @@ impl Cascade {
         out
     }
 
+    /// Can an element have this pseudo-element here: does a rule give it any content?
+    pub fn makes<D: Dom + ?Sized>(&self, dom: &D, node: usize, pseudo: &str) -> bool {
+        self.candidates(dom, node).into_iter().any(|at| {
+            let rule = &self.rules[at];
+            rule.active != Tri::No
+                && rule.complex.pseudo_element() == Some(pseudo)
+                && rule.decls.iter().any(|d| d.name == "content")
+                && selector::complex_match(&rule.complex, dom, node) != Tri::No
+        })
+    }
+
     /// Rules that could make this element visible later than the capture shows it: they declare a
     /// non-zero `opacity`, their last compound can match the element, and they are not already
     /// part of its cascade. Classified by the words in their selector: a hover/focus/open/active

@@ -140,7 +140,9 @@
       "also_matches": [],
       "data_file": null,
       "file": "src/components/fx/view-radio-group.tsx",
-      "gaps": [],
+      "gaps": [
+        "what looks different elsewhere on the page with each choice is not written"
+      ],
       "match_id": 13,
       "name": "ViewRadioGroup",
       "name_source": "accessible name `View`",

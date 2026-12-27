@@ -683,6 +683,15 @@ impl Snapshot {
         self.element(node).map(|e| &self.styles[e.style])
     }
 
+    /// Has the element a box? Not below `display: none`.
+    pub fn is_displayed(&self, node: usize) -> bool {
+        let mut up = std::iter::successors(Some(node), |&n| self.parent(n));
+        !up.any(|n| {
+            let display = self.computed(n).and_then(|c| c.get("display"));
+            display.is_some_and(|d| d == "none")
+        })
+    }
+
     pub fn root_font_size_px(&self) -> Option<f64> {
         let root = self
             .elements()

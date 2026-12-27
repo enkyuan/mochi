@@ -22,9 +22,10 @@ use super::super::css::{self, Component, Declaration, Tok};
 use super::super::eval::{self, Expansion};
 use super::super::inventory::{looks_like_utility, semantic_class};
 use super::super::selector::{
-    AttrOp, Complex, Compound, Dom, SelectorList, Simple, Tri, complex_match,
+    AttrOp, Combinator, Complex, Compound, Dom, SelectorList, Simple, Tri, complex_match,
 };
 use super::super::value::{self, Color};
+use super::par;
 use crate::evidence::operated::Changed;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -96,6 +97,56 @@ impl Switch {
             (!control.inverted).then(|| (control.node, control.attr.to_string()))
         };
         self.sign.clone().or_else(operated)
+    }
+}
+
+/// What the project makes of the controls of a page.
+#[derive(Debug, Clone, Default)]
+pub struct Controls {
+    pub switches: Vec<Switch>,
+    /// Attributes that the components also write, by element: what opens a menu carries
+    /// `data-pressed` as a button does. A look that asks for one must not take it for the other.
+    pub carried: Vec<(usize, &'static str)>,
+    /// What stands at the end of the page at run time, wherever the capture has it.
+    pub portaled: BTreeSet<usize>,
+}
+
+impl Controls {
+    /// Give every control that has no name yet one that nothing else goes by. `taken`: what means
+    /// something on the other pages.
+    pub fn name(&mut self, snap: &Snapshot, taken: &BTreeSet<String>) {
+        let classes = snap.elements().filter_map(|n| snap.attr(n, "class"));
+        let mut taken: HashSet<String> = classes
+            .flat_map(|c| c.split_ascii_whitespace().map(str::to_string))
+            .chain(taken.iter().cloned())
+            .chain(self.switches.iter().filter_map(|s| s.called.clone()))
+            .collect();
+        let mut names: HashMap<usize, String> = HashMap::new();
+        for s in self.switches.iter_mut().filter(|s| s.called.is_none()) {
+            let Some(part) = s.holders.first() else {
+                continue;
+            };
+            let name = names.entry(s.control).or_insert_with(|| {
+                let base = match own_name(snap, part.node) {
+                    Some(name) => format!("{name}-{}", part.noun),
+                    None => part.noun.to_string(),
+                };
+                let numbered = (2..).map(|n| format!("{base}-{n}"));
+                let mut names = std::iter::once(base.clone()).chain(numbered);
+                let free = names.find(|name| taken.insert(name.clone()));
+                free.unwrap_or(base)
+            });
+            s.called = Some(name.clone());
+        }
+    }
+}
+
+impl From<Vec<Switch>> for Controls {
+    fn from(switches: Vec<Switch>) -> Controls {
+        Controls {
+            switches,
+            ..Default::default()
+        }
     }
 }
 
@@ -360,17 +411,27 @@ impl<D: Dom + ?Sized> Dom for EditedDom<'_, D> {
         }
     }
     fn state(&self, node: usize, name: &str) -> Tri {
-        if name == "open"
-            && self
-                .overrides
-                .get(node)
-                .is_some_and(|m| m.contains_key(name))
-        {
-            return (matches!(self.tag(node), "details" | "dialog")
-                && self.attr(node, name).is_some())
-            .into();
+        let Some(own) = self.overrides.get(node) else {
+            return self.inner.state(node, name);
+        };
+        // `:popover-open` and `:checked`, which no attribute stands for.
+        if let Some(holds) = own.get(&format!(":{name}")) {
+            return holds.is_some().into();
         }
-        self.inner.state(node, name)
+        let attribute = match name {
+            "open" => "open",
+            "disabled" | "enabled" => "disabled",
+            "required" | "optional" => "required",
+            _ => return self.inner.state(node, name),
+        };
+        let Some(there) = own.get(attribute).map(Option::is_some) else {
+            return self.inner.state(node, name);
+        };
+        let of_it = match attribute {
+            "open" => matches!(self.tag(node), "details" | "dialog"),
+            _ => matches!(self.tag(node), "input" | "select" | "textarea" | "button"),
+        };
+        (of_it && there == (attribute == name)).into()
     }
 }
 
@@ -982,12 +1043,17 @@ fn ancestors(snap: &Snapshot, node: usize) -> impl Iterator<Item = usize> + '_ {
 }
 
 impl<'a> Finder<'a> {
-    fn new(snap: &'a Snapshot, cascade: &'a Cascade, switches: &'a [Switch]) -> Finder<'a> {
-        let portals: HashSet<usize> = switches
-            .iter()
-            .flat_map(|s| s.holders.iter())
+    fn new(
+        snap: &'a Snapshot,
+        cascade: &'a Cascade,
+        switches: &'a [Switch],
+        portaled: &BTreeSet<usize>,
+    ) -> Finder<'a> {
+        let holders = switches.iter().flat_map(|s| s.holders.iter());
+        let portals: HashSet<usize> = holders
             .filter(|h| h.portal)
             .map(|h| h.node)
+            .chain(portaled.iter().copied())
             .collect();
         let mut seats: HashMap<usize, Vec<Seat>> = HashMap::new();
         let mut regions = Vec::new();
@@ -1930,7 +1996,16 @@ impl<'a> Finder<'a> {
                 continue;
             };
             out.entry(m).or_default();
-            for change in &state.changed {
+            let ticked = state.checked.iter().map(|c| {
+                let there = |yes: bool| yes.then(String::new);
+                Changed {
+                    node: c.node,
+                    attribute: ":checked".into(),
+                    before: there(!c.value),
+                    after: there(c.value),
+                }
+            });
+            for change in state.changed.iter().cloned().chain(ticked) {
                 let seats = self.seats.get(&change.node).into_iter().flatten();
                 let mut within = seats.map(|s| s.switch).filter(|s| members.contains(s));
                 // Selecting one tab changes the one the capture shows selected as well.
@@ -1942,7 +2017,7 @@ impl<'a> Finder<'a> {
                     continue;
                 }
                 let edits = out.entry(owner).or_default();
-                for (slot, before, mut after) in slots(change) {
+                for (slot, before, mut after) in slots(&change) {
                     if let (Slot::Style(prop), Some(value)) = (&slot, &after)
                         && let Some(fits) = self.fitted(s.state, change.node, prop, value)
                     {
@@ -1981,10 +2056,14 @@ impl<'a> Finder<'a> {
         let px = |value: &str| value.strip_suffix("px")?.parse::<f64>().ok();
         let height = px(value).filter(|h| *h > 0.0)?;
         let then = standing(self.snap, state.into_iter());
-        let children = match then.get(&node) {
-            Some((children, _)) => children,
-            None => self.snap.element_children(node),
+        let (children, empty) = match then.get(&node) {
+            Some((children, empty)) => (children.as_slice(), *empty),
+            None => (self.snap.element_children(node), self.snap.is_empty(node)),
         };
+        // The bar of a chart: there is nothing in it to measure.
+        if empty {
+            return None;
+        }
         let boxes = children
             .iter()
             .filter_map(|c| self.snap.element(*c)?.bounds);
@@ -2002,90 +2081,6 @@ impl<'a> Finder<'a> {
         // Text alone, or what has no box while it is closed, was measured all the same.
         let inside = bottom - top;
         (inside <= 0.0 || (inside - 1.0..=inside + around + 1.0).contains(&height)).then_some(fits)
-    }
-
-    /// The elements outside a member for which another rule holds while its switch is on, or on
-    /// which its script then writes a style, each with what changes. The other members of its
-    /// control are off: what one does is then the same whichever the capture shows on.
-    fn elsewhere(&self, switch: usize, edits: &[Vec<Edit>]) -> Elsewhere {
-        let s = &self.switches[switch];
-        let own = |node: usize| {
-            let seats = self.seats.get(&node).into_iter().flatten();
-            seats.map(|seat| seat.switch).any(|at| at == switch)
-        };
-        let resting = |node: usize| node < self.snap.recorded.at_rest;
-        let mut out = Elsewhere::new();
-        for e in &edits[switch] {
-            if let Slot::Style(property) = &e.slot
-                && resting(e.node)
-                && !own(e.node)
-            {
-                let change = Change::Style(property.clone(), e.on.clone());
-                out.entry(e.node).or_default().insert(change);
-            }
-        }
-        let others: Vec<usize> = (0..self.switches.len())
-            .filter(|&o| {
-                let other = &self.switches[o];
-                o != switch && other.control == s.control && other.on
-            })
-            .collect();
-        let page = |on: bool| {
-            let off = others.iter().map(|o| (edits[*o].as_slice(), false));
-            let lists: Vec<(&[Edit], bool)> = off.chain([(edits[switch].as_slice(), on)]).collect();
-            let turned = others.iter().filter_map(|o| self.switches[*o].state);
-            let turned = turned.chain(s.state.filter(|_| on != s.on));
-            Overrides {
-                on: write(self.snap, &lists, Some),
-                children: standing(self.snap, turned),
-                ..Default::default()
-            }
-        };
-        let (off, on) = (page(false), page(true));
-        let names: HashSet<String> = (edits[switch].iter())
-            .filter_map(|e| match &e.slot {
-                Slot::Class(token) => Some(format!(".{token}")),
-                Slot::Attr(name) => Some(format!("[{name}")),
-                Slot::Style(_) => None,
-            })
-            .collect();
-        // What stands beside or around something that was added or taken away.
-        let mut near: BTreeSet<usize> = BTreeSet::new();
-        let parents = off.children.keys().chain(on.children.keys());
-        for &parent in parents.filter(|p| resting(**p)) {
-            near.extend(ancestors(self.snap, parent));
-            let mut stack = vec![parent];
-            while let Some(node) = stack.pop() {
-                near.insert(node);
-                stack.extend(self.snap.element_children(node));
-            }
-        }
-        let [off, on] = [&off, &on].map(|overrides| EditedDom {
-            inner: self.snap,
-            overrides,
-        });
-        for (at, rule) in self.cascade.rules.iter().enumerate() {
-            let named = asks_for(&rule.complex).any(|name| names.contains(&name));
-            let fits = match near.is_empty() {
-                true => Fits::Same,
-                false => follows_place(&rule.complex),
-            };
-            if !named && fits == Fits::Same {
-                continue;
-            }
-            let complex = relaxed(&rule.complex);
-            let nodes: Box<dyn Iterator<Item = usize>> = match named || fits == Fits::Any {
-                true => Box::new(self.snap.resting()),
-                false => Box::new(near.iter().copied()),
-            };
-            for node in nodes.filter(|n| !own(*n)) {
-                let holds = complex_match(&complex, &on, node);
-                if holds != complex_match(&complex, &off, node) {
-                    out.entry(node).or_default().insert(Change::Rule(at, holds));
-                }
-            }
-        }
-        out
     }
 
     fn edits(&self) -> Vec<Vec<Edit>> {
@@ -2141,15 +2136,215 @@ enum Change {
 
 type Elsewhere = BTreeMap<usize, BTreeSet<Change>>;
 
-/// Every element that carries an attribute at some time, with the switch it belongs to.
-fn signs_like(switches: &[Switch], attr: &str) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    for (at, s) in switches.iter().enumerate() {
-        let holders = s.holders.iter().filter(|h| h.attr == attr);
-        out.extend(holders.map(|h| (h.node, at)));
-        let sign = s.sign.iter().filter(|(_, a)| a == attr);
-        out.extend(sign.map(|(node, _)| (*node, at)));
+/// What a rule asks for, as far as controls can change it.
+struct Asking {
+    rule: usize,
+    complex: Complex,
+    /// The classes and attributes.
+    names: Vec<String>,
+    /// Whose fit changes with one of these on an element, and with the nodes in a parent.
+    named: Fits,
+    placed: Fits,
+}
+
+/// What operating a control changes outside of it.
+struct Outside<'a> {
+    snap: &'a Snapshot,
+    switches: &'a [Switch],
+    seats: &'a HashMap<usize, Vec<Seat>>,
+    edits: &'a [Vec<Edit>],
+    rules: Vec<Asking>,
+    /// The children of the elements that any state adds some to.
+    added: HashMap<usize, Vec<usize>>,
+}
+
+impl<'a> Outside<'a> {
+    fn new(finder: &'a Finder<'a>, edits: &'a [Vec<Edit>]) -> Outside<'a> {
+        let snap = finder.snap;
+        let mut added: HashMap<usize, Vec<usize>> = HashMap::new();
+        let all = snap.recorded.states.iter().flat_map(|s| &s.added);
+        for node in all.map(|a| a.node).filter(|n| snap.element(*n).is_some()) {
+            if let Some(parent) = snap.parent(node) {
+                added.entry(parent).or_default().push(node);
+            }
+        }
+        let rules = finder
+            .cascade
+            .rules
+            .iter()
+            .enumerate()
+            .map(|(rule, r)| Asking {
+                rule,
+                complex: relaxed(&r.complex),
+                names: asks_for(&r.complex).collect(),
+                named: follows_names(&r.complex),
+                placed: follows_place(&r.complex),
+            });
+        Outside {
+            snap: finder.snap,
+            switches: finder.switches,
+            seats: &finder.seats,
+            edits,
+            rules: rules
+                .filter(|r| !r.names.is_empty() || r.placed != Fits::Same)
+                .collect(),
+            added,
+        }
     }
+
+    /// The elements outside a member for which another rule holds while its switch is on, or on
+    /// which its script then writes a style, each with what changes. The other members of its
+    /// control are off: what one does is then the same whichever the capture shows on.
+    fn of(&self, switch: usize) -> Elsewhere {
+        let snap = self.snap;
+        let s = &self.switches[switch];
+        // A control in what another one shows is only operated while that is there.
+        let around: Vec<usize> = s.state.map_or(Vec::new(), |state| {
+            let mut chain = snap.recorded.chain(state);
+            chain.pop();
+            chain
+        });
+        // What the control itself adds looks as it was seen.
+        let own = self.switches.iter().filter(|o| o.control == s.control);
+        let own: Vec<usize> = own.filter_map(|o| o.state).collect();
+        let outside = |node: usize| {
+            let seats = self.seats.get(&node).into_iter().flatten();
+            let its = |state| {
+                let chain = snap.recorded.chain(state);
+                chain.iter().any(|state| own.contains(state))
+            };
+            !snap.added_by(node).is_some_and(its)
+                && !seats.map(|seat| seat.switch).any(|at| at == switch)
+        };
+        let mut out = Elsewhere::new();
+        for e in self.edits[switch].iter().filter(|e| outside(e.node)) {
+            if let Slot::Style(property) = &e.slot {
+                let change = Change::Style(property.clone(), e.on.clone());
+                out.entry(e.node).or_default().insert(change);
+            }
+        }
+        let others: Vec<usize> = (0..self.switches.len())
+            .filter(|&o| {
+                let other = &self.switches[o];
+                o != switch && other.control == s.control && other.on
+            })
+            .collect();
+        let page = |on: bool| {
+            let off = others.iter().map(|o| (self.edits[*o].as_slice(), false));
+            let own = (self.edits[switch].as_slice(), on);
+            let lists: Vec<(&[Edit], bool)> = off.chain([own]).collect();
+            let turned = others.iter().filter_map(|o| self.switches[*o].state);
+            let turned = turned.chain(s.state.filter(|_| on != s.on));
+            Overrides {
+                on: write(snap, &lists, Some),
+                children: standing(snap, turned.chain(around.iter().copied())),
+                ..Default::default()
+            }
+        };
+        let (off, on) = (page(false), page(true));
+        let names: HashSet<String> = (self.edits[switch].iter())
+            .filter_map(|e| match &e.slot {
+                Slot::Class(token) => Some(format!(".{token}")),
+                Slot::Attr(name) => Some(format!("[{name}")),
+                Slot::Style(_) => None,
+            })
+            .collect();
+        let written: BTreeSet<usize> = self.edits[switch].iter().map(|e| e.node).collect();
+        let parents = off.children.keys().chain(on.children.keys());
+        let parents: BTreeSet<usize> = parents
+            .filter(|p| off.children.get(p) != on.children.get(p))
+            .copied()
+            .collect();
+        let [off, on] = [&off, &on].map(|overrides| EditedDom {
+            inner: snap,
+            overrides,
+        });
+        let below = |roots: &mut dyn Iterator<Item = usize>| {
+            let mut found: BTreeSet<usize> = BTreeSet::new();
+            let mut stack: Vec<usize> = roots.collect();
+            while let Some(node) = stack.pop() {
+                if found.insert(node) {
+                    stack.extend(off.element_children(node));
+                    stack.extend(on.element_children(node));
+                    stack.extend(self.added.get(&node).into_iter().flatten());
+                }
+            }
+            found
+        };
+        let reached = |at: &BTreeSet<usize>, fits: Fits| -> Vec<usize> {
+            let mut each = at.iter().copied();
+            let found: BTreeSet<usize> = match fits {
+                Fits::Same => BTreeSet::new(),
+                Fits::Children => at
+                    .iter()
+                    .flat_map(|n| {
+                        off.element_children(*n)
+                            .iter()
+                            .chain(on.element_children(*n))
+                    })
+                    .chain(at)
+                    .copied()
+                    .collect(),
+                Fits::Inside => below(&mut each),
+                Fits::Beside => below(&mut each.map(|n| snap.parent(n).unwrap_or(n))),
+                Fits::Around => {
+                    let above = at.iter().flat_map(|n| ancestors(snap, *n));
+                    above.chain(below(&mut each)).collect()
+                }
+                Fits::Any => snap.elements().collect(),
+            };
+            found.into_iter().filter(|n| outside(*n)).collect()
+        };
+        let mut known: HashMap<(bool, Fits), Vec<usize>> = HashMap::new();
+        for asking in &self.rules {
+            let named = asking.names.iter().any(|name| names.contains(name));
+            for (applies, by_name, at, fits) in [
+                (named, true, &written, asking.named),
+                (!parents.is_empty(), false, &parents, asking.placed),
+            ] {
+                if !applies || fits == Fits::Same {
+                    continue;
+                }
+                let nodes = known.entry((by_name, fits));
+                for &node in nodes.or_insert_with(|| reached(at, fits)).iter() {
+                    let holds = complex_match(&asking.complex, &on, node);
+                    if holds != complex_match(&asking.complex, &off, node) {
+                        let change = Change::Rule(asking.rule, holds);
+                        out.entry(node).or_default().insert(change);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Every element that carries an attribute at some time, with the switch that says when, as far
+/// as one does.
+fn signs_like(snap: &Snapshot, controls: &Controls, attr: &str) -> Vec<(usize, Option<usize>)> {
+    let mut out: Vec<(usize, Option<usize>)> = Vec::new();
+    for (at, s) in controls.switches.iter().enumerate() {
+        let holders = s.holders.iter().filter(|h| h.attr == attr);
+        out.extend(holders.map(|h| (h.node, Some(at))));
+        let sign = s.sign.iter().filter(|(_, a)| a == attr);
+        out.extend(sign.map(|(node, _)| (*node, Some(at))));
+    }
+    let known: BTreeSet<usize> = out.iter().map(|(node, _)| *node).collect();
+    let carried = controls.carried.iter().filter(|(_, a)| *a == attr);
+    let (name, value) = match attr.split_once('=') {
+        Some((name, value)) => (name, Some(value)),
+        None => (attr, None),
+    };
+    // Of the page itself, and what Tailwind takes for `open`.
+    let own = snap.elements().filter(|&n| {
+        let has = snap.attr(n, name);
+        has.is_some_and(|has| value.is_none_or(|v| v == has))
+            || attr == "open"
+                && (snap.attr(n, "popover").is_some()
+                    || matches!(snap.tag(n), "details" | "dialog" | "select"))
+    });
+    let more: BTreeSet<usize> = carried.map(|(node, _)| *node).chain(own).collect();
+    out.extend(more.difference(&known).map(|n| (*n, None)));
     out
 }
 
@@ -2206,8 +2401,7 @@ fn slots(change: &Changed) -> Vec<(Slot, Option<String>, Option<String>)> {
                 })
                 .collect()
         }
-        // A pseudo-class, which no attribute stands for.
-        name if name.starts_with(':') => Vec::new(),
+        // `:popover-open` among them, a pseudo-class that no attribute stands for.
         name => vec![(
             Slot::Attr(name.to_ascii_lowercase()),
             change.before.clone(),
@@ -2242,8 +2436,13 @@ fn asks_for(complex: &Complex) -> impl Iterator<Item = String> + '_ {
         match simple {
             Simple::Class(name) => vec![format!(".{name}")],
             Simple::Attr { name, .. } => vec![format!("[{}", name.to_ascii_lowercase())],
-            // `:open` of a `<details>` or a `<dialog>` is an attribute too.
-            Simple::Pseudo(name) if name == "open" => vec!["[open".to_string()],
+            Simple::Pseudo(name) => match name.as_str() {
+                "open" | "disabled" | "required" => vec![format!("[{name}")],
+                "enabled" => vec!["[disabled".to_string()],
+                "optional" => vec!["[required".to_string()],
+                // Several of these are recorded under their own name.
+                _ => vec![format!("[:{name}")],
+            },
             Simple::Is(l) | Simple::Where(l) | Simple::Not(l) | Simple::Has(l) => {
                 l.0.iter().flat_map(asks_for).collect()
             }
@@ -2254,37 +2453,82 @@ fn asks_for(complex: &Complex) -> impl Iterator<Item = String> + '_ {
     (complex.compounds.iter()).flat_map(|c| c.simples.iter().flat_map(within))
 }
 
-/// Which elements a selector can start or stop to fit when nodes are added to a parent or taken
-/// from it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// Which elements a selector can start or stop to fit when something changes at a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Fits {
-    /// None: it does not ask what stands inside or beside an element.
+    /// None: it does not ask for that.
     Same,
-    /// The ones around the parent and inside it.
-    Near,
+    /// It and the elements right in it.
+    Children,
+    /// It and everything in it.
+    Inside,
+    /// What stands beside it, too.
+    Beside,
+    /// Everything in it and around it.
+    Around,
     Any,
 }
 
+fn is_beside(combinator: &Combinator) -> bool {
+    matches!(
+        combinator,
+        Combinator::NextSibling | Combinator::LaterSibling
+    )
+}
+
+/// … when the node gets another class or attribute.
+fn follows_names(complex: &Complex) -> Fits {
+    let of = |simple: &Simple| match simple {
+        Simple::Has(_) => Fits::Any,
+        Simple::Nth { of: Some(_), .. } => Fits::Beside,
+        Simple::Is(l) | Simple::Where(l) | Simple::Not(l) => {
+            let each = l.0.iter().map(follows_names);
+            each.max().unwrap_or(Fits::Inside)
+        }
+        _ => Fits::Inside,
+    };
+    let beside = complex.combinators.iter().any(is_beside);
+    let simples = complex.compounds.iter().flat_map(|c| &c.simples);
+    let most = simples.map(of).max().unwrap_or(Fits::Inside);
+    most.max(if beside { Fits::Beside } else { Fits::Inside })
+}
+
+/// … when others are added to the node or taken from it.
 fn follows_place(complex: &Complex) -> Fits {
-    use super::super::selector::Combinator;
-    let asks = |simple: &Simple| match simple {
-        Simple::Nth { .. } | Simple::Has(_) => true,
+    let of = |simple: &Simple| match simple {
+        Simple::Has(l) => match l.0.iter().any(|c| c.combinators.iter().any(is_beside)) {
+            true => Fits::Any,
+            false => Fits::Around,
+        },
+        Simple::Nth { .. } => Fits::Children,
         Simple::Pseudo(name) => {
-            name == "empty" || name.ends_with("-child") || name.ends_with("-of-type")
+            match name == "empty" || name.ends_with("-child") || name.ends_with("-of-type") {
+                true => Fits::Children,
+                false => Fits::Same,
+            }
         }
         Simple::Is(l) | Simple::Where(l) | Simple::Not(l) => {
-            l.0.iter().any(|c| follows_place(c) != Fits::Same)
+            l.0.iter().map(follows_place).max().unwrap_or(Fits::Same)
         }
-        _ => false,
-    };
-    let beside = |c: &Combinator| matches!(c, Combinator::NextSibling | Combinator::LaterSibling);
-    let asked = |c: &Compound| c.simples.iter().any(asks);
-    match complex.compounds.split_last() {
-        // `.nav:has(.menu) + main` is about what is nowhere near the menu.
-        Some((_, before)) if before.iter().any(asked) => Fits::Any,
-        Some((last, _)) if asked(last) || complex.combinators.iter().any(beside) => Fits::Near,
         _ => Fits::Same,
-    }
+    };
+    let asked = |c: &Compound| c.simples.iter().map(of).max().unwrap_or(Fits::Same);
+    let Some((last, before)) = complex.compounds.split_last() else {
+        return Fits::Same;
+    };
+    // What a compound further up asks for is about everything in the element it stands for;
+    // `.nav:has(.menu) + main` is about what is nowhere near the menu.
+    let before = before.iter().map(|c| match asked(c) {
+        Fits::Same => Fits::Same,
+        Fits::Children | Fits::Inside => Fits::Inside,
+        _ => Fits::Any,
+    });
+    let beside = match complex.combinators.split_last() {
+        Some((_, before)) if before.iter().any(is_beside) => Fits::Inside,
+        Some((last, _)) if is_beside(last) => Fits::Children,
+        _ => Fits::Same,
+    };
+    before.fold(asked(last).max(beside), Fits::max)
 }
 
 fn word_list(kind: SwitchKind) -> &'static [&'static str] {
@@ -2433,10 +2677,11 @@ impl Pages {
 }
 
 impl SwitchPlan {
-    pub fn new(snap: &Snapshot, cascade: &Cascade, switches: Vec<Switch>) -> SwitchPlan {
-        let finder = Finder::new(snap, cascade, &switches);
+    pub fn new(snap: &Snapshot, cascade: &Cascade, controls: Controls) -> SwitchPlan {
+        let switches = &controls.switches;
+        let finder = Finder::new(snap, cascade, switches, &controls.portaled);
         let edits = finder.edits();
-        let mut markers = markers(snap, &switches);
+        let mut markers = markers(snap, switches);
         let mut gates: HashMap<usize, Vec<NodeGate>> = HashMap::new();
         for (node, seats) in &finder.seats {
             let mut list: Vec<NodeGate> = Vec::new();
@@ -2475,18 +2720,34 @@ impl SwitchPlan {
         let mut around: HashMap<usize, BTreeSet<usize>> = HashMap::new();
         let mut called: HashMap<usize, String> = HashMap::new();
         let mut left_out: Vec<(String, &'static str)> = Vec::new();
-        let mut controls: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for (i, s) in switches
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.state.is_some())
-        {
-            controls.entry(s.control).or_default().push(i);
-        }
-        let elsewhere: HashMap<usize, Elsewhere> = (controls.values().flatten())
-            .map(|&s| (s, finder.elsewhere(s, &edits)))
+        let operated: Vec<usize> = (0..switches.len())
+            .filter(|&i| switches[i].state.is_some())
             .collect();
-        for (control, members) in controls {
+        let outside = Outside::new(&finder, &edits);
+        let found = par::map_with(&operated, || (), |(), &s| outside.of(s));
+        let elsewhere: HashMap<usize, Elsewhere> = operated.iter().copied().zip(found).collect();
+        let mut by_control: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for i in operated {
+            by_control.entry(switches[i].control).or_default().push(i);
+        }
+        // Where things stand at run time.
+        let body = snap.elements().find(|&n| snap.tag(n) == "body");
+        let parent = |node: usize| match controls.portaled.contains(&node) {
+            true => body,
+            false => snap.parent(node),
+        };
+        let above = |node: usize, inner: usize| {
+            let mut around = std::iter::successors(parent(inner), |&p| parent(p));
+            around.any(|a| a == node)
+        };
+        let mut carriers: HashMap<String, Vec<(usize, Option<usize>)>> = HashMap::new();
+        for (control, members) in by_control {
+            let mut leave = |switch: usize, why: &'static str| {
+                let label = switches[switch].label.clone();
+                if !left_out.iter().any(|(l, w)| *l == label && *w == why) {
+                    left_out.push((label, why));
+                }
+            };
             // Whatever asks for the attribute of what the visitor operates finds it on every
             // member of which one is always on.
             let one_of_many = members.iter().any(|&m| {
@@ -2495,6 +2756,12 @@ impl SwitchPlan {
                 s.kind == SwitchKind::Select && s.sign.is_none() && of_control.count() > 1
             });
             if one_of_many {
+                if members.iter().any(|m| !elsewhere[m].is_empty()) {
+                    leave(
+                        members[0],
+                        "nothing on the page says which of its members is on",
+                    );
+                }
                 continue;
             }
             let mut far: Vec<(usize, (usize, String), &Elsewhere)> = (members.iter())
@@ -2502,22 +2769,17 @@ impl SwitchPlan {
                 .collect();
             // One stands for all that do the same to an element: the one that the capture shows.
             far.sort_by_key(|(m, ..)| !switches[*m].on);
-            let mut leave = |switch: usize, why: &'static str| {
-                let label = switches[switch].label.clone();
-                if !left_out.iter().any(|(l, w)| *l == label && *w == why) {
-                    left_out.push((label, why));
-                }
-            };
             if far.iter().any(|(_, _, nodes)| nodes.len() > MAX_ELSEWHERE) {
                 leave(members[0], "it changes too much of the page");
                 continue;
             }
-            let above = |node: usize, sign: usize| ancestors(snap, sign).any(|a| a == node);
             // Around the signs of all members, so that a node asks the same part about each.
             let signs: Vec<usize> = far.iter().map(|(_, (sign, _), _)| *sign).collect();
-            let common = |node: usize| common_ancestor(snap, signs.iter().copied().chain([node]));
+            let common =
+                |node: usize| common_ancestor(&parent, signs.iter().copied().chain([node]));
             for (switch, (sign, attr), nodes) in &far {
-                let alike = signs_like(&switches, attr);
+                let alike = carriers.entry(attr.clone());
+                let alike = alike.or_insert_with(|| signs_like(snap, &controls, attr));
                 for (&node, change) in *nodes {
                     let (part, has) = match node {
                         _ if node == *sign => (None, false),
@@ -2529,23 +2791,27 @@ impl SwitchPlan {
                     let scope = part.unwrap_or(node);
                     // A member that nobody operated is taken to do what the others do.
                     let member = |other: &usize| switches[*other].control == control;
-                    let others: Vec<usize> = (alike.iter())
+                    let others: Vec<Option<usize>> = (alike.iter())
                         .filter(|(n, _)| has && n != sign && above(scope, *n))
                         .map(|(_, other)| *other)
-                        .filter(|other| match elsewhere.get(other) {
-                            Some(does) => does.get(&node) != Some(change),
-                            None => !member(other) || gates_of(&gates, node, *other).is_some(),
+                        .filter(|other| {
+                            let Some(other) = other else { return true };
+                            match elsewhere.get(other) {
+                                Some(does) => does.get(&node) != Some(change),
+                                None => !member(other) || gates_of(&gates, node, *other).is_some(),
+                            }
                         })
                         .collect();
                     // The member that the element belongs to has a look of its own while it is on.
                     let unless = match others[..] {
-                        [other] if member(&other) => gates_of(&gates, node, other),
+                        [Some(other)] if member(&other) => gates_of(&gates, node, other),
                         _ => None,
                     };
                     let mut of = None;
                     if !others.is_empty() && unless.is_none() {
                         of = switches[*switch].called.clone();
-                        let mut same = others.iter().filter(|o| switches[**o].called == of);
+                        let same = others.iter().flatten();
+                        let mut same = same.filter(|o| switches[**o].called == of);
                         // One that nobody operated is taken to do what the others of its
                         // component do.
                         if of.is_none() || same.any(|o| elsewhere.contains_key(o)) {
@@ -2597,7 +2863,7 @@ impl SwitchPlan {
             called,
             left_out,
             shown_by,
-            switches,
+            switches: controls.switches,
         }
     }
 
@@ -2644,6 +2910,12 @@ impl SwitchPlan {
                 out.remove(i);
             }
             None => {
+                // A tab goes off when another one goes on: the panel that says so by an attribute
+                // it carries while its tab is off is out of sight then.
+                let control = self.switches[switch].control;
+                let gates = self.gates(node).iter();
+                let others: Vec<usize> = gates.filter(|g| g.inverted).map(|g| g.switch).collect();
+                out.retain(|s| self.switches[*s].control != control || !others.contains(s));
                 out.push(switch);
                 out.sort_unstable();
             }
@@ -2665,7 +2937,10 @@ impl SwitchPlan {
                     .is_some_and(|c| c.split_ascii_whitespace().any(|t| t == token));
                 there == value.is_some()
             }
-            Slot::Attr(name) => snap.attr(node, name) == value.as_deref(),
+            Slot::Attr(name) => match name.strip_prefix(':') {
+                Some(state) => snap.state(node, state) == value.is_some().into(),
+                None => snap.attr(node, name) == value.as_deref(),
+            },
             Slot::Style(prop) => inline(snap, node).get(prop) == value.as_ref(),
         };
         self.switches
@@ -2769,6 +3044,29 @@ impl SwitchPlan {
             .filter(|(control, node)| read.contains(&(*control, self.markers[node].as_str())))
             .map(|(_, node)| node)
             .collect()
+    }
+
+    /// The switches that change something another capture of the page does not have, given which
+    /// of its elements stands for each of this one: a layer that a script adds, for example.
+    pub fn partly(&self, snap: &Snapshot, place: impl Fn(usize) -> Option<usize>) -> Vec<bool> {
+        let recorded = &snap.recorded;
+        let switches = self.switches.iter().zip(&self.edits);
+        let partly = switches.map(|(s, edits)| {
+            let state = s.state.map(|s| &recorded.states[s]);
+            state.is_some_and(|s| !s.added.is_empty() || !s.removed.is_empty())
+                || edits.iter().any(|e| place(e.node).is_none())
+        });
+        partly.collect()
+    }
+
+    /// The elements whose word on which member of a control is on the gates of `used` ask for.
+    pub fn signs(&self, used: &[(usize, usize)]) -> BTreeSet<usize> {
+        let signs = used.iter().filter_map(|&(node, at)| {
+            let g = &self.gates(node)[at];
+            let (sign, attr) = self.switches[g.switch].sign.as_ref()?;
+            (*attr == g.gate.attr).then_some(*sign)
+        });
+        signs.collect()
     }
 
     /// The class each element carries by which the gates of `used` ask for it.
@@ -2875,7 +3173,11 @@ impl SwitchPlan {
 
     /// Per set of switches: the rebuilt page's DOM with exactly those on, the parts' own
     /// attributes.
-    pub fn rebuilt<'a>(&self, sets: BTreeSet<&'a [usize]>) -> HashMap<&'a [usize], Overrides> {
+    pub fn rebuilt<'a>(
+        &self,
+        snap: &Snapshot,
+        sets: BTreeSet<&'a [usize]>,
+    ) -> HashMap<&'a [usize], Overrides> {
         let values = |on: &[usize], of: &dyn Fn(usize) -> bool| {
             let mut out = Values::new();
             for (i, s) in self.switches.iter().enumerate() {
@@ -2907,10 +3209,12 @@ impl SwitchPlan {
                         holders.chain(s.sign.as_ref().map(|(node, _)| *node))
                     })
                     .collect();
+                let all = self.switches.iter().enumerate();
+                let operated = all.filter(|(i, s)| set.contains(i) != s.on);
                 let page = Overrides {
                     off: off.clone(),
                     on: values(set, &|n| nodes.contains(&n)),
-                    ..Default::default()
+                    children: standing(snap, operated.filter_map(|(_, s)| s.state)),
                 };
                 (set, page)
             })
@@ -2934,9 +3238,12 @@ fn gates_of(gates: &HashMap<usize, Vec<NodeGate>>, node: usize, member: usize) -
 /// that says which theme the whole page has is no matter of single elements.
 const MAX_ELSEWHERE: usize = 400;
 
-fn common_ancestor(snap: &Snapshot, nodes: impl Iterator<Item = usize>) -> Option<usize> {
+fn common_ancestor(
+    parent: &impl Fn(usize) -> Option<usize>,
+    nodes: impl Iterator<Item = usize>,
+) -> Option<usize> {
     let path = |node: usize| {
-        let mut path: Vec<usize> = ancestors(snap, node).collect();
+        let mut path: Vec<usize> = std::iter::successors(parent(node), |&p| parent(p)).collect();
         path.reverse();
         path
     };
@@ -2964,10 +3271,13 @@ fn own_name(snap: &Snapshot, node: usize) -> Option<String> {
         })
         .collect();
     let name = semantic_class(&tokens)?;
-    Some(match css_module(&name) {
+    let name = match css_module(&name) {
         Some((module, local)) => format!("{module}-{local}").to_ascii_lowercase(),
         None => name,
-    })
+    };
+    // Tailwind reads no `group-data-open/_entry:`.
+    let name = name.trim_start_matches(['_', '-']);
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 /// Give an element that is no part of a control a name to mark it with, unlike those of the
@@ -3205,13 +3515,14 @@ mod tests {
             std::fs::write(pages.join("page-00000-1000x800.json"), page.to_string()).unwrap();
             let corpus = Corpus::load(dir.path()).unwrap();
             let snap = &corpus.snapshots[0];
-            let plan = SwitchPlan::new(snap, &Cascade::build(&[], &environment(snap)), switches);
+            let cascade = Cascade::build(&[], &environment(snap));
+            let plan = SwitchPlan::new(snap, &cascade, switches.into());
             let shown = plan.shown();
             let looks: Vec<Vec<usize>> = (plan.gates.keys())
                 .flat_map(|&n| plan.looks(n))
                 .map(|(_, set)| set)
                 .collect();
-            let rebuilt = plan.rebuilt(looks.iter().map(Vec::as_slice).collect());
+            let rebuilt = plan.rebuilt(snap, looks.iter().map(Vec::as_slice).collect());
             let pages = plan.pages(snap, &shown, Some);
             let alone = plan.alone(snap, &shown);
             let states = (rebuilt.values()).chain(pages.of.values());

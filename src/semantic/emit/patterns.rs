@@ -110,6 +110,14 @@ impl<'a> Cx<'a> {
         parts.any(|p| p.node == node)
     }
 
+    /// Does a look depend on which member is on, as this element says (see
+    /// [`StyleBridge::asks_which`])?
+    ///
+    /// [`StyleBridge::asks_which`]: super::StyleBridge::asks_which
+    pub(super) fn asks_which(&self, node: NodeId) -> bool {
+        self.opts.style.asks_which(node)
+    }
+
     /// The class strings hold the looks of every state (see [`StyleBridge::translates_states`]).
     pub fn states(&self) -> bool {
         self.opts.style.translates_states()
@@ -456,6 +464,20 @@ fn dedent(s: &str, levels: usize) -> String {
         .collect()
 }
 
+/// Is the element around the members of a control written by another component?
+fn is_bare(cx: &Cx<'_>, m: &Match, root: NodeId) -> bool {
+    matches!(&cx.plans[&m.id].region, Region::Span(parent, _) if *parent == root)
+}
+
+/// The attributes of the element around the members of a control. One that another component
+/// writes is not written again: what Base UI needs around the members then has no box.
+pub(super) fn frame(cx: &Cx<'_>, jsx: &Jsx<'_>, m: &Match, root: NodeId) -> Vec<String> {
+    match is_bare(cx, m, root) {
+        true => vec!["className=\"contents\"".to_owned()],
+        false => part(cx, jsx, root, "div", Kind::Frame),
+    }
+}
+
 /// The markup of the part of the page a component stands for, with `element` (written at an
 /// indent of two) where the control itself is.
 pub(super) fn in_its_place(
@@ -466,7 +488,8 @@ pub(super) fn in_its_place(
     element: String,
 ) -> String {
     let region = &cx.plans[&m.id].region;
-    if *region == Region::Element(root) && !jsx.at_times.contains_key(&root) {
+    let itself = *region == Region::Element(root) && !jsx.at_times.contains_key(&root);
+    if itself || is_bare(cx, m, root) {
         return element;
     }
     jsx.overrides.insert(root, dedent(&element, 2));
@@ -607,7 +630,7 @@ fn tabs(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
     let default = m.props.get("defaultValue").cloned();
     let mut list_attrs = part(cx, &jsx, list, "div", Kind::Frame);
     if plan.sign.is_some() {
-        list_attrs.push("data-value={value}".to_owned());
+        list_attrs.push(format!("{}={{value}}", plan::sign_attribute(doc)));
     }
     // One captured element holds the tabs: the list keeps its box (and the tablist role), and the
     // `Root` Base UI needs around it generates none (`display: contents`), so the parent's layout
@@ -615,7 +638,7 @@ fn tabs(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
     let root_own: Vec<String> = if root == list {
         vec!["className=\"contents\"".to_owned()]
     } else {
-        part(cx, &jsx, root, "div", Kind::Frame)
+        frame(cx, &jsx, m, root)
     };
     let (props_ty, sig, root_extra) = if keeps {
         let more = if all_panels {
@@ -915,7 +938,7 @@ fn switching_group(
     let (id, ty) = (ident(name), type_name(name));
     let plan = &cx.plans[&m.id];
     if plan.sign.is_some() {
-        group_attrs.push("data-value={value}".to_owned());
+        group_attrs.push(format!("{}={{value}}", plan::sign_attribute(doc)));
     }
     // Content that goes with the toggles by its place always shows one piece.
     let linked = cx.linked(m).map_or(&[][..], |l| &l.groups);
@@ -2722,9 +2745,10 @@ fn emit_without(
             out.placed_matches.remove(&id);
         }
     }
+    let attribute = plan::sign_attribute(doc);
     let signs = (cx.plans.iter())
         .filter(|(id, _)| out.placed_matches.contains(id))
-        .filter_map(|(id, plan)| Some((*id, plan.sign?)));
+        .filter_map(|(id, plan)| Some((*id, (plan.sign?, attribute))));
     out.signs = signs.collect();
     // The popup of a dialog that the page places itself is not where the page had it, either.
     let dialogs = matches
@@ -2734,6 +2758,13 @@ fn emit_without(
     out.portaled = cx.moved.clone();
     out.portaled
         .extend(dialogs.flat_map(|m| parts(m, "Popup")).map(|p| p.node));
+    let popups = cx
+        .plans
+        .values()
+        .flat_map(|p| p.popups.iter().chain(&p.tips));
+    let popups = popups.filter(|p| p.place.is_none());
+    out.portaled
+        .extend(popups.flat_map(|p| p.roots.iter().copied()));
     {
         let st = cx.stats.borrow();
         out.inline_style_attributes_dropped = st.inline_style_attributes_dropped;

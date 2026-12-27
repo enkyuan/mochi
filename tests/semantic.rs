@@ -1109,6 +1109,85 @@ fn parts_keep_the_captured_tag_and_tabs_with_icons_keep_their_markup() {
     assert!(!src.contains(".map("), "{src}");
 }
 
+/// The menu button of a small page and the drawer it opens share nothing but the page: with the
+/// question beside the button they are no list of questions.
+#[test]
+fn a_menu_button_far_from_its_drawer_is_no_question_of_a_list() {
+    let html = r#"<body><div id="drawer" hidden>Drawer</div><main>
+<button aria-expanded="false" aria-controls="drawer" aria-label="Open drawer">=</button>
+<section><button aria-expanded="false" aria-controls="tips">Show tips</button><div id="tips" hidden>Tips</div></section>
+</main></body>"#;
+    let (e, a) = emit_html(html);
+    let primitives: Vec<Primitive> = a.recognition.matches.iter().map(|m| m.primitive).collect();
+    assert_eq!(
+        primitives,
+        [Primitive::Collapsible, Primitive::Collapsible],
+        "{:?}",
+        e.skipped
+    );
+}
+
+/// The panel of an accordion can itself be the element around the tabs or questions in it: the
+/// accordion writes it, and the others are what is in it.
+#[test]
+fn a_control_right_in_the_panel_of_another_is_written_inside_it() {
+    let question = |id: &str, body: &str| {
+        format!(
+            r#"<div class="qa"><h3><button aria-expanded="false" aria-controls="{id}">Ask {id}</button></h3><div class="answer" id="{id}" hidden>{body}</div></div>"#
+        )
+    };
+    let tabs = r#"<div role="tablist" aria-label="Tool"><button role="tab" aria-selected="true" aria-controls="npm">With npm</button><button role="tab" aria-selected="false" aria-controls="bun">With bun</button></div><div role="tabpanel" id="npm">npm i</div><div role="tabpanel" id="bun" hidden>bun add</div>"#;
+    let more = question("one", "First") + &question("two", "Second");
+    let html = format!(
+        "<body><main><div class=\"faq\">{}{}</div></main></body>",
+        question("install", tabs),
+        question("more", &more),
+    );
+    let a = PageAnalysis::from_parts("x", Doc::from_html(&html), Vec::new());
+    let options = EmitOptions {
+        page: true,
+        ..Default::default()
+    };
+    let e = emit::emit(&a, &options);
+    assert_eq!(e.placed_matches.len(), 3, "{:?}", e.skipped);
+    let named = |name: &str| {
+        let mut all = e.components.iter().filter(|c| c.name.contains(name));
+        let c = all
+            .next()
+            .unwrap_or_else(|| panic!("no {name}: {:?}", e.skipped));
+        (format!("<{} />", c.name), e.files[&c.file].as_str())
+    };
+    let (tabs, source) = named("Tabs");
+    assert!(
+        source.contains("<TabsRoot className=\"contents\""),
+        "{source}"
+    );
+    // One element for the panel, and the answers next to it as they were.
+    assert!(!source.contains("answer"), "{source}");
+    let outer = e
+        .components
+        .iter()
+        .find(|c| e.files[&c.file].contains(&tabs));
+    let outer = &e.files[&outer.expect("the tabs stand in the accordion").file];
+    assert_eq!(
+        outer
+            .matches("<AccordionPanel className=\"answer\"")
+            .count(),
+        2
+    );
+    let inner = e
+        .components
+        .iter()
+        .filter(|c| c.primitive == Primitive::Accordion);
+    let mut inner = inner.map(|c| (format!("<{} />", c.name), &e.files[&c.file]));
+    let (call, source) = inner.find(|(_, s)| s.contains("First")).unwrap();
+    assert!(outer.contains(&call), "{outer}");
+    assert!(
+        source.contains("<AccordionRoot\n      className=\"contents\""),
+        "{source}"
+    );
+}
+
 #[test]
 fn a_collapsible_keeps_everything_else_inside_its_root() {
     let html = r#"<div class="plans"><h2>Plans overview</h2><button type="button" aria-expanded="false" aria-controls="pp">Plans</button><div id="pp" inert><p>Pro plan</p></div><p>Footer note</p></div>"#;
@@ -2196,6 +2275,23 @@ impl emit::StyleBridge for Translated {
     }
 }
 
+/// The same where a look depends on which member of every control is on.
+struct Asking;
+impl emit::StyleBridge for Asking {
+    fn class_name(&self, doc: &Doc, node: usize, original: &[String]) -> String {
+        Translated.class_name(doc, node, original)
+    }
+    fn translates_inline_styles(&self) -> bool {
+        true
+    }
+    fn translates_states(&self) -> bool {
+        true
+    }
+    fn asks_which(&self, _node: usize) -> bool {
+        true
+    }
+}
+
 /// What the fixture files do not hold: a lone toggle, a disclosure, inline styles (kept and
 /// transient), spaces between inline siblings, an svg, a custom element with its own attribute,
 /// an image with a `srcset`, and the `<p>` that [`golden_markup`] makes hold a `<div>`.
@@ -2462,6 +2558,10 @@ fn golden_emit_output_of_every_fixture() {
     let mut all = Files::new();
     for (case, a) in golden_cases() {
         for (styles, bridge) in bridges {
+            let bridge = match (case, styles) {
+                ("operated", "translated") => &Asking,
+                _ => bridge,
+            };
             let (_, files) = golden_emit(&a, bridge);
             assert!(
                 files == golden_emit(&a, bridge).1,

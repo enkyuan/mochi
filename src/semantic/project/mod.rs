@@ -236,7 +236,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
     let mut gaps_styles: Vec<String> = Vec::new();
     let mut translation = if opts.tokens && opts.styles == StyleSource::Translated {
         let rebuilt = pages.iter().map(|(_, a)| styles::Rebuilt {
-            switches: switches::collect(a),
+            controls: switches::collect(a),
             recorded: a.doc.recorded.clone(),
         });
         let rebuilt = rebuilt.collect();

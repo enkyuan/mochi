@@ -3,7 +3,7 @@
 //! model of the utilities it emits.
 
 use super::classes::{self, Theme};
-use super::layers::{State, variant_ranks};
+use super::layers::{State, Widths, variant_ranks};
 use super::switches::{Gate, Own};
 use anyhow::{Context, Result, bail};
 use std::io::Write;
@@ -150,7 +150,7 @@ fn escape_selector(class: &str) -> String {
 /// A class split into its variants and body.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Parsed<'a> {
-    pub min: Option<u32>,
+    pub widths: Widths,
     pub state: Option<State>,
     pub gate: Option<Gate>,
     pub body: &'a str,
@@ -158,7 +158,7 @@ pub struct Parsed<'a> {
 
 pub fn parse_class(class: &str) -> Option<Parsed<'_>> {
     let mut rest = class;
-    let mut min = None;
+    let mut widths = Widths::default();
     let mut state = None;
     let mut gate = None;
     loop {
@@ -178,14 +178,15 @@ pub fn parse_class(class: &str) -> Option<Parsed<'_>> {
         }
         let Some(i) = cut else { break };
         let variant = &rest[..i];
-        if let Some(w) = variant
-            .strip_prefix("min-[")
-            .and_then(|v| v.strip_suffix("px]"))
-        {
-            if min.is_some() {
+        let width = |side: &str| variant.strip_prefix(side)?.strip_suffix("px]");
+        if let Some(w) = width("min-[") {
+            if widths.min.replace(w.parse().ok()?).is_some() {
                 return None;
             }
-            min = Some(w.parse().ok()?);
+        } else if let Some(w) = width("max-[") {
+            if widths.max.replace(w.parse().ok()?).is_some() {
+                return None;
+            }
         } else if let Some(s) = State::ALL.into_iter().find(|s| s.variant() == variant) {
             if state.is_some() {
                 return None;
@@ -205,7 +206,7 @@ pub fn parse_class(class: &str) -> Option<Parsed<'_>> {
         rest = &rest[i + 1..];
     }
     Some(Parsed {
-        min,
+        widths,
         state,
         gate,
         body: rest,
@@ -270,8 +271,8 @@ fn utility_rule(selector: &str, p: &Parsed<'_>, decls: &[(String, String)]) -> S
             indent(&css)
         );
     }
-    if let Some(w) = p.min {
-        css = format!("@media (width >= {w}px) {{\n{}}}\n", indent(&css));
+    if let Some(condition) = p.widths.media() {
+        css = format!("@media {condition} {{\n{}}}\n", indent(&css));
     }
     css
 }
@@ -289,7 +290,7 @@ pub fn modelled(uses: &[(String, String)], theme: &Theme, theme_css: &str) -> Op
         let parsed = parse_class(class)?;
         let decls = classes::expand(parsed.body, theme)?;
         items.push((
-            variant_ranks(parsed.min, parsed.state, parsed.gate.as_ref()),
+            variant_ranks(parsed.widths, parsed.state, parsed.gate.as_ref()),
             utility_rule(selector, &parsed, &decls),
         ));
     }
@@ -433,10 +434,14 @@ mod tests {
 
     #[test]
     fn variants_are_split_outside_brackets() {
+        let from = |width: u32| Widths {
+            min: Some(width),
+            max: None,
+        };
         assert_eq!(
             parse_class("min-[900px]:hover:bg-ink"),
             Some(Parsed {
-                min: Some(900),
+                widths: from(900),
                 state: Some(State::Hover),
                 gate: None,
                 body: "bg-ink"
@@ -445,7 +450,7 @@ mod tests {
         assert_eq!(
             parse_class("[background:url(a:b)]"),
             Some(Parsed {
-                min: None,
+                widths: Widths::default(),
                 state: None,
                 gate: None,
                 body: "[background:url(a:b)]"
@@ -454,7 +459,7 @@ mod tests {
         assert_eq!(
             parse_class("min-[900px]:group-data-open/item:hover:opacity-100"),
             Some(Parsed {
-                min: Some(900),
+                widths: from(900),
                 state: Some(State::Hover),
                 gate: Gate::parse("group-data-open/item"),
                 body: "opacity-100"
@@ -468,6 +473,9 @@ mod tests {
         assert_eq!(gate.unless, Own::parse("group-not-data-open/item"));
         assert_eq!(parse_class("group-not-data-open/item:p-4"), None);
         assert_eq!(parse_class("data-open:group-open/details:p-4"), None);
+        let between = parse_class("min-[600px]:max-[900px]:data-open:p-4").unwrap();
+        assert_eq!(between.widths.variants(), "min-[600px]:max-[900px]:");
+        assert_eq!(parse_class("max-[600px]:max-[900px]:p-4"), None);
         assert_eq!(parse_class("md:p-4"), None);
         assert_eq!(parse_class("hover:focus:p-4"), None);
     }
@@ -500,6 +508,14 @@ mod tests {
                 format!("min-[600px]:{attr}:hover"),
                 pair,
             ];
+            classes.extend(
+                ["min-[600px]:max-[900px]", "max-[900px]", "max-[600px]"]
+                    .iter()
+                    .flat_map(|widths| {
+                        let gated = [format!("{widths}:{attr}"), format!("{widths}:{attr}:hover")];
+                        gated.into_iter().chain([widths.to_string()])
+                    }),
+            );
             let others = [
                 "group-has-open/list:group-not-open/item",
                 "group-has-open/list",
@@ -517,7 +533,7 @@ mod tests {
             classes.sort_by_key(|class| css.find(&class_selector(class)).expect("in the output"));
             let rank = |class: &str| {
                 let p = parse_class(class).unwrap();
-                variant_ranks(p.min, p.state, p.gate.as_ref())
+                variant_ranks(p.widths, p.state, p.gate.as_ref())
             };
             for pair in classes.windows(2) {
                 assert!(rank(&pair[0]) < rank(&pair[1]), "{pair:?}");

@@ -2,8 +2,8 @@
 use super::effects::{Says, Tables};
 use super::jsx::{Insert, Jsx, attr_value, indented, prop};
 use super::patterns::{
-    Comp, Cx, Kind, button, element, import_line, in_its_place, laid_out, part, parts, until_found,
-    w,
+    Comp, Cx, Kind, button, element, frame, import_line, in_its_place, laid_out, part, parts,
+    until_found, w,
 };
 use super::popup::after_added;
 use super::ts::{ident, strings, type_name};
@@ -131,6 +131,11 @@ pub(super) fn accordion(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, Stri
     if triggers.is_empty() || triggers.len() != panels.len() {
         return Err("unequal triggers and panels".into());
     }
+    let holds = |around: &Part, node: NodeId| doc.is_ancestor(around.node, node);
+    let mut each = items.iter().zip(triggers.iter().zip(&panels));
+    if !each.all(|(item, (t, answer))| holds(item, t.node) && holds(item, answer.node)) {
+        return Err("a question or an answer stands outside its item".into());
+    }
     let keyed: &[&Part] = if items.is_empty() { &triggers } else { &items };
     let keys: Option<Vec<String>> = keyed.iter().map(|i| i.key.clone()).collect();
     let keys = keys.filter(|k| k.len() == triggers.len());
@@ -189,7 +194,7 @@ pub(super) fn accordion(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, Stri
         true => gaps.push("the original has no heading around its triggers: Accordion.Header is omitted; runtime behavior of Accordion.Trigger without a Header is not exercised here".into()),
     }
 
-    let mut attrs = part(cx, &jsx, root, "div", Kind::Frame);
+    let mut attrs = frame(cx, &jsx, m, root);
     let multiple = m.props.get("multiple").map_or("false", String::as_str);
     attrs.push(format!("multiple={{{multiple}}}"));
     // Controlled by the caller when value/onValueChange are passed; the captured expansion is the
@@ -306,7 +311,7 @@ pub(super) fn collapsible(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, St
     // A root that is the trigger element itself must not lend its attributes to Root.
     let mut attrs = match root == trigger {
         true => Vec::new(),
-        false => part(cx, &jsx, root, "div", Kind::Frame),
+        false => frame(cx, &jsx, m, root),
     };
     let imports = ["Root", "Trigger", "Panel"].map(|part| w(p, part));
     let imports = import_line(p, &imports.into());

@@ -9,7 +9,7 @@ use super::super::css::{self, Sheet};
 use super::super::eval::Metrics;
 use super::super::verify::{environment, signature};
 use super::closing::Closed;
-use super::layers::{ForcedDom, Layer, Overlay, Settle, State, layer_for, layer_of};
+use super::layers::{ForcedDom, Layer, Overlay, REVERT, Settle, State, atoms, layer_for, layer_of};
 use super::par;
 use super::switches::{EditedDom, Look, Overrides, Pages, SwitchPlan};
 use serde::Serialize;
@@ -102,6 +102,13 @@ fn describe(snapshot: &Snapshot, node: usize) -> String {
 /// Equal declarations, different ones `(property, before, after)`, undecidable and unverified.
 type Comparison = (usize, Vec<(String, String, String)>, usize, usize);
 
+/// Does a `revert` that comes later take something from this declaration?
+fn cut(layer: &Layer, prop: &str) -> bool {
+    let after = layer.order.iter().rev().take_while(|p| *p != prop);
+    let mut reverted = after.filter(|p| layer.decls.get(*p).is_some_and(|v| v == REVERT));
+    reverted.any(|p| !atoms(p).is_disjoint(&atoms(prop)))
+}
+
 /// Compare two layers; `revert` means "no author declaration" on either side.
 fn compare(before: &Layer, after: &Layer, metrics: &Metrics) -> Comparison {
     let mut equal = 0;
@@ -118,8 +125,16 @@ fn compare(before: &Layer, after: &Layer, metrics: &Metrics) -> Comparison {
             skipped += 1;
             continue;
         }
-        let [b, a] =
-            [before, after].map(|layer| layer.decls.get(prop).filter(|v| v.as_str() != "revert"));
+        let [b, a] = [before, after].map(|layer| layer.decls.get(prop).filter(|v| *v != REVERT));
+        // `border-left` where a later `border-left-width: revert` took the width from it.
+        if b.is_some() && a.is_some() && !cut(before, prop) && cut(after, prop) {
+            different.push((
+                prop.clone(),
+                b.cloned().unwrap_or_default(),
+                "(in part)".into(),
+            ));
+            continue;
+        }
         match (b, a) {
             (None, None) => {}
             (Some(b), Some(a)) if b == a => equal += 1,
@@ -183,7 +198,7 @@ pub fn check(
     let sets: BTreeSet<&[usize]> = (looks_of.values().flatten())
         .map(|(_, on)| on.as_slice())
         .collect();
-    let rebuilt = expected.switches.rebuilt(sets);
+    let rebuilt = expected.switches.rebuilt(snapshot, sets);
     let looks: HashMap<usize, Vec<OnBoth<'_>>> = (looks_of.iter())
         .map(|(&n, looks)| {
             let on_both = looks.iter().map(|(look, on)| {

@@ -161,6 +161,18 @@ fn members(m: &Match) -> Vec<&str> {
 /// with each.
 fn sign(cx: &Cx<'_>, m: &Match, own: &BTreeSet<NodeId>, gaps: &mut Vec<String>) -> Option<NodeId> {
     let keys = members(m);
+    if keys.len() < 2 {
+        return None;
+    }
+    let several = m.props.get("multiple").is_some_and(|v| v == "true");
+    if cx.states() && !several && keys.iter().all(|k| gate_value(k)) {
+        let holder = match m.primitive {
+            Primitive::Tabs => "List",
+            _ => "",
+        };
+        let holder = parts(m, holder).first().map(|p| p.node);
+        return holder.filter(|n| cx.asks_which(*n));
+    }
     let states = m.shown.iter().map(|s| &cx.doc.states()[s.state]);
     let mut changed = states.flat_map(|s| &s.changed);
     let elsewhere = changed.any(|c| {
@@ -168,20 +180,21 @@ fn sign(cx: &Cx<'_>, m: &Match, own: &BTreeSet<NodeId>, gaps: &mut Vec<String>) 
             || c.attribute.starts_with("data-");
         look && !own.contains(&c.node)
     });
-    if keys.len() < 2 || !elsewhere {
-        return None;
-    }
-    if m.props.get("multiple").is_some_and(|v| v == "true") || !keys.iter().all(|k| gate_value(k)) {
+    if elsewhere {
         gaps.push(
             "what looks different elsewhere on the page with each choice is not written".into(),
         );
-        return None;
     }
-    let holder = match m.primitive {
-        Primitive::Tabs => "List",
-        _ => "",
-    };
-    parts(m, holder).first().map(|p| p.node)
+    None
+}
+
+/// The attribute in which an element says which member of a control is on: one that nothing on
+/// the page has.
+pub(super) fn sign_attribute(doc: &Doc) -> &'static str {
+    let names = ["data-value", "data-choice", "data-chosen", "data-selection"];
+    let used = |name: &str| doc.nodes.iter().any(|n| n.has_attr(name));
+    let free = names.into_iter().find(|name| !used(name));
+    free.unwrap_or("data-mochi-value")
 }
 
 /// Do these emitters write what a control changes besides what it shows?
@@ -247,9 +260,25 @@ fn plan(cx: &Cx<'_>, m: &Match) -> Option<Plan> {
         Some(Ends::By(other)) if m.primitive == Primitive::Button => Some(*other),
         _ => None,
     };
+    // What stands around its members can be a part of another control, such as the panel of an
+    // accordion: that one writes it, and this one what is in it.
+    let least = least(cx, m)?;
+    let around_all = match m.primitive {
+        Primitive::Accordion | Primitive::Collapsible | Primitive::Tabs => {
+            let mut parts = m.parts.iter().filter(|p| p.node == least);
+            parts.all(|p| p.part == "Root")
+        }
+        _ => false,
+    };
+    let mut others = cx.a.recognition.matches.iter().filter(|o| o.id != m.id);
+    let bare =
+        around_all && others.any(|o| o.parts.iter().any(|p| p.node == least) && is_written(doc, o));
     Some(Plan {
-        region: Region::Element(least(cx, m)?),
-        written: written.collect(),
+        region: match bare {
+            true => Region::Span(least, 0..doc.node(least).children.len()),
+            false => Region::Element(least),
+        },
+        written: written.filter(|n| !bare || *n != least).collect(),
         popups,
         tips: tips.collect(),
         effects,

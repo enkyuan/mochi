@@ -10,7 +10,7 @@ use super::PageAnalysis;
 use super::emit::{self, EmitOptions, StyleBridge, kebab};
 use super::ir::{Doc, NodeId};
 use super::patterns::{Match, NATIVE_DIALOG, Part, Primitive, is_shut};
-use super::tokens::styles::switches::{Holder, Role, Switch, SwitchKind};
+use super::tokens::styles::switches::{Controls, Holder, Role, Switch, SwitchKind};
 
 /// Stands in for the style translation, which needs the switches first: where a component goes
 /// depends on whether states are translated, not on the classes.
@@ -23,10 +23,14 @@ impl StyleBridge for States {
     fn translates_states(&self) -> bool {
         true
     }
+    /// What the looks depend on is not known yet: every control is taken to say it.
+    fn asks_which(&self, _node: NodeId) -> bool {
+        true
+    }
 }
 
 /// Every control of the page that becomes a component, member by member.
-pub fn collect(a: &PageAnalysis) -> Vec<Switch> {
+pub fn collect(a: &PageAnalysis) -> Controls {
     let emitted = emit::emit(
         a,
         &EmitOptions {
@@ -37,8 +41,9 @@ pub fn collect(a: &PageAnalysis) -> Vec<Switch> {
     );
     let there = |id: &usize| emitted.placed_matches.contains(id) || emitted.native.contains(id);
     let placed = a.recognition.matches.iter().filter(|m| there(&m.id));
+    let placed: Vec<&Match> = placed.collect();
     // Two numbers for each: what it opens can hold a choice of its own.
-    let all = placed.enumerate().flat_map(|(at, m)| {
+    let all = placed.iter().enumerate().flat_map(|(at, m)| {
         let sign = emitted.signs.get(&m.id).copied();
         let mut all = members(&a.doc, m, 2 * at, sign);
         for holder in all.iter_mut().flat_map(|s| &mut s.holders) {
@@ -57,7 +62,46 @@ pub fn collect(a: &PageAnalysis) -> Vec<Switch> {
         }
         all
     });
-    all.collect()
+    Controls {
+        switches: all.collect(),
+        carried: placed.iter().flat_map(|m| carried(&a.doc, m)).collect(),
+        portaled: emitted.portaled,
+    }
+}
+
+/// The attributes that parts of a component carry at some time, whether a look asks for them or
+/// not (Base UI 1.9).
+fn carried(doc: &Doc, m: &Match) -> Vec<(NodeId, &'static str)> {
+    const OPENS: &[&str] = &["data-popup-open", "aria-expanded=true"];
+    const PRESSED: &[&str] = &["data-popup-open", "aria-expanded=true", "data-pressed"];
+    let of = |p: &Part| -> &'static [&'static str] {
+        match (m.primitive, p.part.as_str()) {
+            (Primitive::Dialog | Primitive::AlertDialog, "Trigger") => OPENS,
+            (
+                Primitive::Combobox
+                | Primitive::Menu
+                | Primitive::Menubar
+                | Primitive::NavigationMenu
+                | Primitive::Popover
+                | Primitive::Select,
+                "Trigger" | "Input",
+            ) => PRESSED,
+            (Primitive::Accordion | Primitive::Collapsible, "Trigger") => {
+                &["data-panel-open", "aria-expanded=true"]
+            }
+            (Primitive::Menu | Primitive::Menubar, "Item") => match doc.node(p.node).attr("role") {
+                Some("menuitemcheckbox" | "menuitemradio") => &["data-checked"],
+                // One that opens another menu.
+                _ => OPENS,
+            },
+            (Primitive::NavigationMenu, "Link") => &["data-active"],
+            _ => &[],
+        }
+    };
+    let parts = m.parts.iter();
+    let own = parts.flat_map(|p| of(p).iter().map(|attr| (p.node, *attr)));
+    own.chain(m.tips.iter().map(|tip| (tip.control, "data-popup-open")))
+        .collect()
 }
 
 /// Does an element of the page have a class of this name?
@@ -103,7 +147,12 @@ fn options(doc: &Doc, m: &Match, control: usize) -> Vec<Switch> {
 
 /// The members of one control. Each lists its parts in the same order: members captured in
 /// different states are compared part by part. `sign`: the element that says which one is on.
-fn members(doc: &Doc, m: &Match, control: usize, sign: Option<NodeId>) -> Vec<Switch> {
+fn members(
+    doc: &Doc,
+    m: &Match,
+    control: usize,
+    sign: Option<(NodeId, &'static str)>,
+) -> Vec<Switch> {
     let parts = |name: &str| -> Vec<&Part> { m.parts.iter().filter(|p| p.part == name).collect() };
     let on = |node: NodeId, attr: &str| doc.node(node).aria_bool(attr) == Some(true);
     let switch = |kind: SwitchKind, key: Option<&String>, on: bool, holders: Vec<Holder>| Switch {
@@ -121,7 +170,7 @@ fn members(doc: &Doc, m: &Match, control: usize, sign: Option<NodeId>) -> Vec<Sw
             .map(|s| s.state),
         sign: sign
             .zip(key)
-            .map(|(node, key)| (node, format!("data-value={key}"))),
+            .map(|((node, attribute), key)| (node, format!("{attribute}={key}"))),
         called: None,
     };
     let trigger = |t: &Part| holder(t.node, Role::Control, "data-panel-open", "trigger");
@@ -373,6 +422,7 @@ mod tests {
             Doc::from_html(html),
             Vec::new(),
         ))
+        .switches
     }
 
     fn attrs(s: &Switch) -> Vec<&str> {

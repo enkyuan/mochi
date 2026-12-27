@@ -532,6 +532,29 @@ fn numbered_recipe_names_avoid_tailwind_utilities() {
     for name in p.classes.values() {
         assert!(!name.contains("order-2"), "{name}");
     }
+
+    // Tailwind makes something of every number after `col-`, not only of the first few.
+    let tags = [
+        "div", "p", "ul", "ol", "li", "dl", "dt", "dd", "pre", "em", "strong", "code", "b", "i",
+    ];
+    let of_row = |tag: &'static str| (Some(2), tag, "col");
+    let mut nodes = vec![(Some(1), "div", "row")];
+    nodes.extend(tags.iter().flat_map(|tag| [of_row(tag), of_row(tag)]));
+    let rules: Vec<String> = (tags.iter().enumerate())
+        .map(|(n, tag)| format!("{tag}.col {{ width: {n}px; padding: 4px; color: red }}"))
+        .collect();
+    let rules: Vec<&str> = rules.iter().map(String::as_str).collect();
+    let p = run(&nodes, FONT, &rules);
+    verified(&p);
+    let names: Vec<&str> = (p.classes.values())
+        .flat_map(|c| c.split_whitespace())
+        .filter(|c| c.contains("col"))
+        .collect();
+    assert_eq!(names.len(), 2 * tags.len(), "{names:?}");
+    for name in names {
+        let number = name.strip_prefix("col-").map(str::parse::<u32>);
+        assert!(!matches!(number, Some(Ok(_))), "{name}");
+    }
 }
 
 #[test]

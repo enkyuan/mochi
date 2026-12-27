@@ -4,6 +4,7 @@ use super::draft::Draft;
 use super::effects::Says;
 use super::jsx::{attr_value, prop};
 use super::patterns::{Comp, Cx, parts};
+use super::plan::sign_attribute;
 use super::popup::Popup;
 use super::ts::{ident, ts_string};
 use crate::evidence::operated::{Action, Changed, Ends};
@@ -46,7 +47,8 @@ pub(super) fn radio_group(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, St
             "value={value}".to_owned(),
             "onValueChange={(next) => setValue(next as Value)}".to_owned(),
         ]);
-        own.extend(draft.plan.sign.map(|_| "data-value={value}".to_owned()));
+        let sign = draft.plan.sign;
+        own.extend(sign.map(|_| format!("{}={{value}}", sign_attribute(cx.doc))));
     }
     for radio in &radios {
         let key = radio.key.as_deref().unwrap_or("");
