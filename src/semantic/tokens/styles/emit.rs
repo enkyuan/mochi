@@ -1,10 +1,8 @@
 //! Placements -> class lists, and plain-CSS recipes for what utilities cannot express
 //! unambiguously (overlapping shorthands, pseudo-elements, unsafe values).
 
-use super::super::css;
 use super::base::Floor;
-use super::classes::{self, Theme};
-use super::layers::{Layer, Placed, REVERT, State, Widths, implied, overlaps};
+use super::layers::{Layer, REVERT, State, Widths, implied, overlaps};
 use super::switches::Gate;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,102 +22,6 @@ pub fn variant_prefix(widths: Widths, state: Option<State>, gate: Option<&Gate>)
         out.push(':');
     }
     out
-}
-
-/// Four-sided families that collapse into their shorthand when all sides agree.
-const SIDES: &[(&str, [&str; 4])] = &[
-    (
-        "padding",
-        [
-            "padding-top",
-            "padding-right",
-            "padding-bottom",
-            "padding-left",
-        ],
-    ),
-    (
-        "margin",
-        ["margin-top", "margin-right", "margin-bottom", "margin-left"],
-    ),
-    ("inset", ["top", "right", "bottom", "left"]),
-    (
-        "border-width",
-        [
-            "border-top-width",
-            "border-right-width",
-            "border-bottom-width",
-            "border-left-width",
-        ],
-    ),
-    (
-        "border-style",
-        [
-            "border-top-style",
-            "border-right-style",
-            "border-bottom-style",
-            "border-left-style",
-        ],
-    ),
-    (
-        "border-color",
-        [
-            "border-top-color",
-            "border-right-color",
-            "border-bottom-color",
-            "border-left-color",
-        ],
-    ),
-    (
-        "border-radius",
-        [
-            "border-top-left-radius",
-            "border-top-right-radius",
-            "border-bottom-right-radius",
-            "border-bottom-left-radius",
-        ],
-    ),
-];
-
-fn render_one(prop: &str, value: &Option<String>, theme: &Theme) -> Option<String> {
-    match value {
-        None => classes::render(prop, &css::parse_components(REVERT), theme)
-            .filter(|c| c.starts_with('[')),
-        Some(v) => classes::render(prop, &css::parse_components(v), theme),
-    }
-}
-
-/// Utilities for a set of placements, sorted deterministically. `None` when some value has no
-/// safe class spelling (the element then goes to a plain-CSS recipe).
-pub fn render_classes(placed: &[Placed], theme: &Theme) -> Option<Vec<String>> {
-    type Variant<'a> = (Option<&'a Gate>, Widths, Option<State>);
-    let mut groups: BTreeMap<Variant<'_>, BTreeMap<&str, &Option<String>>> = BTreeMap::new();
-    for p in placed {
-        groups
-            .entry((p.gate.as_ref(), p.widths, p.state))
-            .or_default()
-            .insert(p.prop.as_str(), &p.value);
-    }
-    let mut out = Vec::new();
-    for ((gate, widths, state), mut props) in groups {
-        let prefix = variant_prefix(widths, state, gate);
-        for (short, sides) in SIDES {
-            let first: Option<&Option<String>> = props.get(sides[0]).copied();
-            let all_equal = first.is_some_and(|f| {
-                f.is_some() && sides.iter().all(|s| props.get(s).copied() == Some(f))
-            });
-            if all_equal {
-                let first = first.expect("checked");
-                for s in sides {
-                    props.remove(s);
-                }
-                props.insert(short, first);
-            }
-        }
-        for (prop, value) in props {
-            out.push(format!("{prefix}{}", render_one(prop, value, theme)?));
-        }
-    }
-    Some(out)
 }
 
 fn block(selector: &str, decls: &[(String, String)], indent: &str) -> String {
@@ -456,22 +358,31 @@ fn blocks(
     blocks
 }
 
-/// A recipe made of utilities: `.name { @apply a b c; }`, over several lines when there are many.
-/// Tailwind puts the utilities of one `@apply` in the order of their variants, as it does for the
-/// classes of an element; several rules would apply one after the other.
-pub fn apply_css(name: &str, classes: &[String]) -> String {
-    let lines: Vec<String> = classes.chunks(6).map(|line| line.join(" ")).collect();
-    format!(".{name} {{\n  @apply {};\n}}\n", lines.join("\n    "))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::layers::place;
+    use super::super::classes::tests::speller;
+    use super::super::compose::{Looks, classes_of};
+    use super::super::layers::{Placed, place};
     use super::*;
 
-    fn theme() -> Theme {
-        let names = ["--color-ink".to_string()];
-        Theme::from_definitions(names.iter(), Some(4.0))
+    fn render(
+        tag: &str,
+        placed: &[Placed],
+        rest: &[Layer],
+        hover: &[Layer],
+    ) -> Option<Vec<String>> {
+        let looks = Looks {
+            tag,
+            bounds: &[0, 600],
+            rest,
+            states: &BTreeMap::from([(State::Hover, hover.to_vec())]),
+            gates: &[],
+        };
+        classes_of(
+            placed,
+            &looks,
+            &speller("--spacing: 4px; --color-ink: #111", Some(4.0)),
+        )
     }
 
     fn layer(pairs: &[(&str, &str)]) -> Layer {
@@ -526,7 +437,7 @@ mod tests {
             ],
         );
         let placed = place(&[0, 600], &Floor::default(), &rest, &states).placed;
-        let classes = render_classes(&placed, &theme()).unwrap();
+        let classes = render("div", &placed, &rest, &states[&State::Hover]).unwrap();
         assert!(classes.contains(&"p-4".to_string()), "{classes:?}");
         assert!(classes.contains(&"hidden".to_string()));
         assert!(classes.contains(&"text-ink".to_string()));
@@ -539,7 +450,7 @@ mod tests {
             "{classes:?}"
         );
         assert!(
-            classes.contains(&"hover:[color:red]".to_string()),
+            classes.contains(&"hover:text-[red]".to_string()),
             "{classes:?}"
         );
     }
@@ -553,7 +464,7 @@ mod tests {
             prop: "background".into(),
             value: Some("url(a]b.png)".into()),
         }];
-        assert!(render_classes(&placed, &theme()).is_none());
+        assert_eq!(render("div", &placed, &[Layer::default()], &[]), None);
         let rest = vec![
             layer(&[("background", "red"), ("background-color", "blue")]),
             layer(&[("background", "green")]),
@@ -745,18 +656,5 @@ mod tests {
 }
 ";
         assert_eq!(gated, expected.trim_start());
-    }
-
-    #[test]
-    fn apply_recipes_group_utilities() {
-        let css = apply_css(
-            "nav-link",
-            &["flex".into(), "p-4".into(), "min-[600px]:p-8".into()],
-        );
-        assert_eq!(css, ".nav-link {\n  @apply flex p-4 min-[600px]:p-8;\n}\n");
-        // One rule, however many there are: Tailwind orders variants within a rule only.
-        let many: Vec<String> = (0..8).map(|n| format!("m-{n}")).collect();
-        let lines = "  @apply m-0 m-1 m-2 m-3 m-4 m-5\n    m-6 m-7;\n";
-        assert_eq!(apply_css("card", &many), format!(".card {{\n{lines}}}\n"));
     }
 }

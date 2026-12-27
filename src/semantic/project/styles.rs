@@ -6,8 +6,12 @@
 use super::routes::RoutePlan;
 use crate::evidence::operated::Recorded;
 use crate::semantic::tokens::css;
+use crate::semantic::tokens::styles::classes::TRANSITION_DEFAULTS;
+use crate::semantic::tokens::styles::names::Names;
 use crate::semantic::tokens::styles::run::{Source, StyleOptions, StylePlan, translate_page};
 use crate::semantic::tokens::styles::switches::Controls;
+use crate::semantic::tokens::styles::tailwind;
+use crate::semantic::tokens::verify::theme_definitions;
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -21,6 +25,8 @@ pub struct Translation {
     /// The site's rules for every element and for kinds of elements, in `@layer base`.
     pub base_css: String,
     pub at_rules_css: String,
+    /// Names for values that the pages repeat.
+    pub names_css: String,
     pub recipes_css: String,
     /// Statuses of the per-route static equality checks.
     pub statuses: Vec<(String, String)>,
@@ -95,15 +101,76 @@ pub fn translate_routes(
         statuses.push((plan.path.clone(), styles.report.status.to_owned()));
         out.push(styles);
     }
+    let mut tokens_css = tokens_css.unwrap_or_default();
+    tokens_css.push_str(&against_defaults(&tokens_css));
+    let names = name_values(&mut out, &tokens_css, tailwind_dir, &mut gaps)?;
     Ok(Translation {
         plans: out,
-        tokens_css: tokens_css.unwrap_or_default(),
+        tokens_css,
+        names_css: names.css(),
         base_css: base.css,
         at_rules_css: at_rules.join("\n"),
         recipes_css,
         statuses,
         gaps,
     })
+}
+
+/// Where Tailwind's own theme says something that the site does not.
+fn against_defaults(tokens_css: &str) -> String {
+    let site = theme_definitions(&css::parse_sheet(tokens_css));
+    let sizes = [
+        "xs", "sm", "base", "lg", "xl", "2xl", "3xl", "4xl", "5xl", "6xl", "7xl", "8xl", "9xl",
+    ];
+    let heights = sizes.iter().map(|s| format!("--text-{s}"));
+    let heights = heights.filter(|size| site.contains_key(size));
+    let lines: Vec<String> = TRANSITION_DEFAULTS
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), *value))
+        .chain(heights.map(|size| (format!("{size}--line-height"), "initial")))
+        .filter(|(name, _)| !site.contains_key(name))
+        .map(|(name, value)| format!("  {name}: {value};\n"))
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n/* Tailwind's defaults that the site does not have: a transition has no time of its own,\n * and a font size brings no line height. */\n@theme {{\n{}}}\n",
+        lines.concat()
+    )
+}
+
+/// Give the values that the pages repeat a name, and the classes these names.
+fn name_values(
+    plans: &mut [StylePlan],
+    tokens_css: &str,
+    tailwind_dir: Option<PathBuf>,
+    gaps: &mut Vec<String>,
+) -> Result<Names> {
+    let Some(theme) = plans.first().map(|p| p.theme.clone()) else {
+        return Ok(Names::default());
+    };
+    let site = theme_definitions(&css::parse_sheet(tokens_css));
+    let pages = plans
+        .iter()
+        .map(|p| p.classes.values().map(String::as_str).collect());
+    let mut names = Names::of(&pages.collect::<Vec<_>>(), &theme, &|name| {
+        site.contains_key(name)
+    });
+    let dir = tailwind_dir.or_else(tailwind::locate);
+    if let Some(dir) = dir.filter(|_| tailwind::bun_available()) {
+        let theme_css = format!("{}\n{tokens_css}", tailwind::default_theme());
+        let refused = names.check(&dir, &theme_css)?;
+        if refused > 0 {
+            gaps.push(format!(
+                "styles: {refused} value(s) that the pages repeat keep their brackets: Tailwind writes something else for a name"
+            ));
+        }
+    }
+    for class in plans.iter_mut().flat_map(|p| p.classes.values_mut()) {
+        *class = names.rename(class);
+    }
+    Ok(names)
 }
 
 /// Per-route files kept as evidence next to the provenance of the assets.

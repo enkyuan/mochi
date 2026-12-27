@@ -225,7 +225,9 @@ central `@theme` tokens. `--tailwind-dir` points at a Tailwind v4 package (defau
 | File | Content |
 | --- | --- |
 | `src/styles/tokens.css` | the central tokens (above) |
-| `src/styles/recipes.css` | named recipes: `.name { @apply … }` for utility sets shared by ≥ 2 elements, plain CSS for what utilities cannot order (shorthand + longhand in one variant, unsafe values) and for `::before`/`::after` |
+| `src/styles/base.css` | what the site's rules for every element and tag say (`*`, `h1`, `a:hover`), once, in `@layer base` |
+| `src/styles/names.css` | names for values that a page repeats and neither the site's theme nor Tailwind's has: theme keys, or an `@utility` where a namespace has none |
+| `src/styles/recipes.css` | the few looks that utilities cannot say (`all: unset`, `::marker`), as plain CSS classes |
 | `src/styles/at-rules.css` | `@keyframes`, `@font-face`, `@property` … carried verbatim |
 | `styles.classes.json` | capture node index -> class string (what `emit::StyleBridge` returns) |
 | `styles.report.{json,md}` | counts, equality result, what was not translated, explicit gaps |
@@ -233,22 +235,20 @@ central `@theme` tokens. `--tailwind-dir` points at a Tailwind v4 package (defau
 `StylePlan::bridge()` implements `semantic::emit::StyleBridge` (`tokens::bridge`), keyed by
 capture node index; elements it did not cover keep their original classes and are counted.
 
-Project setup: one Tailwind compilation must see everything, because `@apply` in `recipes.css`
-only resolves inside it. Use a single entry stylesheet and import Tailwind's theme and
-utilities only, **not** preflight (the captured site's own reset is part of the author styles
-that were translated; a second reset would disagree with it):
+Project setup: one Tailwind compilation must see everything, because the
+names in `tokens.css` and `names.css` only make utilities inside it. Use a single entry
+stylesheet and import Tailwind's theme and utilities only, **not** preflight (the captured
+site's own reset is in `base.css`; a second one would disagree with it):
 
 ```css
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities);
 @import "./tokens.css";
 @import "./at-rules.css";
+@import "./names.css";
+@import "./base.css";
 @import "./recipes.css";
 ```
-
-A file that is compiled separately must start with `@reference "<entry>.css";` to use `@apply`.
-The proof in the report compiles utilities with the real Tailwind package; recipes written as
-plain CSS need nothing.
 
 ## How
 
@@ -256,13 +256,15 @@ plain CSS need nothing.
    representative width of every interval between the media thresholds in the sheets, and with
    one of hover / focus / focus-visible / active forced on that element. Box shorthands are
    expanded so layers compare property by property.
-2. **Placement.** Mobile-first deltas: the narrowest layer is the base; each wider interval adds
+2. **Base.** Rules that ask for nothing but a tag or every element stay rules, in `base.css`.
+   What they and the browser give an element is its floor: classes say only what differs from it.
+3. **Placement.** Mobile-first deltas: the narrowest layer is the base; each wider interval adds
    `min-[Wpx]:` utilities for what changed (a declaration that disappears becomes `revert`);
    state layers add `hover:` … utilities for what the state changes, carrying overrides across
    intervals until a delta cancels them. `focus-visible` builds on `focus`. What a control changes
    is written only for the widths at which it does, with an upper bound where it ends
    (`max-[1200px]:data-open:p-2`), in recipes as well.
-3. **Controls.** `StyleOptions::switches` names the controls of the page that will be operated
+4. **Controls.** `StyleOptions::switches` names the controls of the page that will be operated
    at run time and which attribute says so on each part (`styles::switches`; `<details>` is found
    without being named). The original says "open" its own way: a class (`is-open`,
    `tab--active`), an attribute (`data-state`, `aria-expanded`, `inert`, `hidden`) or an inline
@@ -283,21 +285,17 @@ plain CSS need nothing.
    (`group-has-[:where(.search-dialog)[data-popup-open]]/page:`). How the other members look while
    one is on asks for both: `group-has-data-open/faq-list:group-not-data-open/faq-item:` greys the
    closed questions while one is open.
-4. **Classes.** Each declaration becomes a named utility only when its Tailwind expansion is
-   exactly that declaration (display, position, flex/align/justify keywords, overflow, text
-   alignment/transform, cursor, spacing and sizing on the `--spacing` scale, token colors,
-   radii, families, opacity, z-index); everything else is an arbitrary property
-   (`[prop:value]`, which Tailwind defines as exactly that declaration) and is counted in the
-   report by property. Utilities that add more than the declaration (`font-*`, `leading-*`,
-   `shadow-*`, `border`, `transition`, `text-<size>`, `select-*`, `px`/`py`, `-z-*`) are never
-   used. A theme that defines `--spacing-0`, `--container-4` … changes what `p-0`/`max-w-4`
-   mean in Tailwind, so those keys fall back to arbitrary properties.
-5. **Recipes.** Elements with identical utility sets and a component class (`nav__link`, not
-   `px-4`, not `is-open`) share a recipe named after it; elements with pseudo-elements or
-   unorderable declarations get a plain-CSS recipe on the same hook. When no component class
-   exists the hook is `styled-<tag>`; name clashes are separated by the parent's component class
-   and, last, a numeric suffix (both counted in the report); where that would be a utility of
-   Tailwind (`col-2`) the name starts with `styled-`.
+5. **Classes.** Both sides of the proof are brought to one normal form first (`styles::normal`):
+   shorthands are their longhands, `var()`s an element sets itself are what they hold, colours
+   and lengths of the same value are the same, and a value that does nothing is left out. An
+   element's looks are then written with the fewest utilities (`styles::compose`) that expand to
+   exactly those declarations: `px-4`, `text-lg`, `border-b`, `transition-colors`. A value gets
+   the name that the site's theme has for it, then Tailwind's, then a number on the spacing
+   scale, then a name in `names.css` when a page uses it at least twice; only what is left is
+   written in brackets (`w-[37.5%]`). A declaration of a `style` attribute that nothing changes
+   and that would need brackets stays in the `style` attribute (`styles::attribute`).
+6. **Recipes.** What utilities cannot say is a plain CSS class, named after the element's own
+   component class (`nav__link`, not `px-4`, not `is-open`), else `styled-<tag>`.
 
 ## Equality
 
@@ -466,19 +464,11 @@ The check found real problems while it was built (Tailwind's `-z-1` is `calc(1 *
   `static_check_incomplete`.
 - A custom property the site reads but never defines is listed (`undefined_in_original`) and
   carried unchanged.
-- Properties that share a longhand with a shorthand, or are spelled `<shorthand>-…`
-  (`background`/`background-position`, `font`/`font-variant-numeric`, `grid-row`/`grid-row-start`)
-  stay in plain CSS in the author's order, because Tailwind sorts arbitrary properties by its own
-  table and would put a shorthand after the longhand it resets.
-- The emitter integration asks the bridge only for elements that already carry a class attribute;
-  classless elements and `html`/`body` styled by tag or descendant selectors are not asked, so
-  their translated classes must be applied by the emitter, and JS hook classes (`js-*`,
-  `is-open`) are replaced along with the rest unless the emitter keeps them.
-- `@keyframes` and friends are carried verbatim; `animation`/`transition`/`mask`/
-  `animation-timeline` declarations are translated as exact arbitrary properties but their
-  behavior is not verified. SVG presentation attributes and canvas/WebGL drawing are not CSS.
-- Flattening the cascade puts the whole reset on every element, so classes per element are
-  high (see `average_per_element`); recipes absorb repeats only where a component class names them.
+- What the site's scripts look for (`js-*`, `is-open`) is replaced with the other class names unless
+  the emitter keeps it.
+- `@keyframes` and friends are carried verbatim; `animation`, `transition` and
+  `animation-timeline` are translated but how they move is not verified. SVG presentation
+  attributes and canvas/WebGL drawing are not CSS.
 - The browser harness has not been run against a translated project in a real browser.
   `tokens.equality-harness.js` evaluates like the parity collector (Playwright `evaluate`,
   Browser pane `javascript_tool`) and is idempotent; compare an original page and the generated

@@ -11,14 +11,17 @@ use super::super::plan::{Options, TokenSet};
 use super::super::selector::{Dom, Simple};
 use super::super::verify::{environment, theme_as_root_sheet, theme_definitions};
 use super::align;
+use super::attribute;
 use super::base::{Base, Floor, PageSheets};
-use super::classes::Theme;
+use super::classes::{Speller, Theme};
 use super::closing::Closing;
-use super::emit::{GateLayers, apply_css, pseudo_css, recipe_css, render_classes};
+use super::compose::{Looks, classes_of, floor_of};
+use super::emit::{GateLayers, pseudo_css, recipe_css};
 use super::layers::{
     AtWidth, ElementLayers, ForcedDom, Layer, Overlay, Settle, State, Widths, layer_for, layer_of,
     place, place_gate, reveal_plan, scrolled_plan, settle_plan, undecided_plan, width_breakpoints,
 };
+use super::normal::{Normal, Vars};
 use super::par;
 use super::switches::{
     Controls, EditedDom, Look, Overrides, Slot, SwitchPlan, hides, native_details, shown_value,
@@ -37,9 +40,6 @@ pub struct StyleOptions {
     pub tokens: Options,
     /// A Tailwind package directory; `None` locates one (see [`tailwind::locate`]).
     pub tailwind_dir: Option<PathBuf>,
-    /// A group of elements with identical utilities becomes a named recipe from this size on.
-    /// Off by default: what repeats is a component, and a class list says more than a name.
-    pub min_share: usize,
     /// Recipe names already in use by other pages of the same project: this page's recipes take
     /// other names, so one stylesheet can carry the recipes of several pages.
     pub reserved_names: BTreeSet<String>,
@@ -59,7 +59,6 @@ impl StyleOptions {
         StyleOptions {
             tokens: Options::default(),
             tailwind_dir: None,
-            min_share: usize::MAX,
             reserved_names: BTreeSet::new(),
             viewport_overlays: true,
             controls: Controls::default(),
@@ -131,10 +130,8 @@ pub struct UtilityStats {
 
 #[derive(Debug, Default, Serialize)]
 pub struct RecipeStats {
-    pub shared: usize,
     pub fallback_hooks: usize,
     pub pseudo_element_hooks: usize,
-    pub elements_with_recipe: usize,
     /// Recipes named `styled-<tag>` because no component class identifies them.
     pub nameless_recipes: usize,
     /// Recipes whose name needed a numeric suffix to stay unique (last resort).
@@ -400,6 +397,10 @@ pub struct Untranslated {
 pub struct StylePlan {
     /// Class string per element (capture node index).
     pub classes: HashMap<usize, String>,
+    /// What an element keeps in its `style` attribute: values of its own.
+    pub styles: HashMap<usize, String>,
+    /// The names there are for values, with those that Tailwind brings.
+    pub theme: Theme,
     /// Relative path -> content: the token files plus `src/styles/recipes.css`,
     /// `src/styles/at-rules.css`, the class map and the report.
     pub files: BTreeMap<String, String>,
@@ -587,6 +588,7 @@ impl Resolver<'_> {
             inner: &edited,
             forced: None,
             classes: self.classes,
+            styles: None,
         };
         let t_rest = std::time::Instant::now();
         let rest: Vec<Layer> = per_width(self.rep_of, self.cascades, |_, c| {
@@ -613,6 +615,7 @@ impl Resolver<'_> {
                 inner: &edited,
                 forced: Some((node, state)),
                 classes: self.classes,
+                styles: None,
             };
             // A state no rule can react to on this element leaves its layer as it rests.
             let layers: Vec<Layer> = per_width(self.rep_of, self.cascades, |i, c| {
@@ -788,16 +791,26 @@ struct NodeOut {
 struct Parts {
     node: usize,
     utilities: Vec<String>,
+    /// The declarations that stay in the `style` attribute.
+    style: String,
     /// Plain CSS for [`HOOK`] when the declarations cannot be ordered as utilities.
     fallback: Option<String>,
-    /// `before`/`after`, with the plain CSS of [`HOOK`] for it.
-    pseudo: Vec<(String, String)>,
+    /// The pseudo-elements that have classes or plain CSS.
+    pseudo: Vec<String>,
+    /// The plain CSS of [`HOOK`] for pseudo-elements that no class can style.
+    pseudo_css: String,
     semantic: Option<String>,
 }
 
 impl Parts {
-    fn key(&self) -> String {
-        format!("{:?}|{:?}|{:?}", self.utilities, self.fallback, self.pseudo)
+    /// What the element needs a name of its own for.
+    fn hook(&self) -> Option<String> {
+        let css = format!(
+            "{}{}",
+            self.fallback.as_deref().unwrap_or(""),
+            self.pseudo_css
+        );
+        (!css.is_empty()).then_some(css)
     }
 }
 
@@ -929,9 +942,19 @@ pub fn translate_page(
     }];
     let sheet_refs: Vec<&Sheet> = inputs.iter().map(|i| i.sheet).collect();
 
-    let theme = Theme::from_definitions(
-        definitions.keys(),
-        out.tokens.spacing.as_ref().map(|s| s.base_px),
+    let root_px = snap.root_font_size_px().unwrap_or(16.0);
+    let unit = out.tokens.spacing.as_ref().map(|s| s.base_px);
+    let theme = Theme::new(&definitions, unit).with_spacing(root_px);
+    let inline = || (snap.elements()).filter_map(|n| snap.attr(n, "style"));
+    let own = || inputs.iter().skip(1).map(|i| i.sheet);
+    let speller = Speller::new(
+        theme.clone(),
+        Normal::new(
+            Vars::new(theme.definitions(), own(), inline()),
+            root_px,
+            own(),
+            inline(),
+        ),
     );
 
     // Width intervals between every media threshold in the sheets.
@@ -1172,6 +1195,7 @@ pub fn translate_page(
                                 inner: &dom,
                                 forced: Some((o, state)),
                                 classes: None,
+                                styles: None,
                             };
                             if cascade.state_matters(&forced, o) {
                                 layer_of(cascade, &forced, o, recover)
@@ -1582,12 +1606,27 @@ pub fn translate_page(
                 let (rest, states) = resolver.layers(looks[0].1, node);
                 Floor { rest, states }
             };
-            let (rest, states) = &looks[0].2;
+            // From here on in normal form, which is what classes are chosen from.
+            let tag = element.tag.as_str();
+            let floor = match element.parent.and_then(|p| snap.element(p)) {
+                None => with_theme(floor, &definitions, &looks[0].2.0),
+                Some(_) => floor,
+            };
+            let floor = floor_of(&floor, &speller, tag);
+            let normal = |layers: &[Layer]| speller.normal.layers(layers, tag);
+            type Normal = (Vec<Layer>, BTreeMap<State, Vec<Layer>>);
+            let normal_looks: Vec<Normal> = (looks.iter())
+                .map(|(.., (rest, states))| {
+                    let states = states.iter().map(|(s, l)| (*s, normal(l)));
+                    (normal(rest), states.collect())
+                })
+                .collect();
+            let (rest, states) = &normal_looks[0];
             let mut placed: ElementLayers = place(&bounds, &floor, rest, states);
             let mut gated: Vec<GateLayers> = Vec::new();
             let mut used_gates: BTreeSet<usize> = BTreeSet::new();
             for (at, g) in gates.iter().enumerate() {
-                let (rest_on, states_on) = &looks[at + 1].2;
+                let (rest_on, states_on) = &normal_looks[at + 1];
                 let layers = GateLayers {
                     gate: g.gate.clone(),
                     rest: rest_on.clone(),
@@ -1614,8 +1653,7 @@ pub fn translate_page(
             if placed.important > 0 {
                 untranslated.important_flattened_elements += 1;
             }
-            for p in rest
-                .iter()
+            for p in (looks[0].2.0.iter())
                 .flat_map(|l| l.recovered.iter())
                 .collect::<BTreeSet<_>>()
             {
@@ -1624,9 +1662,7 @@ pub fn translate_page(
                     .entry(p.clone())
                     .or_default() += 1;
             }
-            for p in states
-                .values()
-                .flatten()
+            for p in (looks[0].2.1.values().flatten())
                 .flat_map(|l| l.recovered.iter())
                 .collect::<BTreeSet<_>>()
             {
@@ -1654,14 +1690,35 @@ pub fn translate_page(
             let semantic = semantic_class(&tokens);
 
             let rendered = if placed.overlapping.is_empty() {
-                render_classes(&placed.placed, &theme)
+                let looks = Looks {
+                    tag,
+                    bounds: &bounds,
+                    rest,
+                    states,
+                    gates: &gated,
+                };
+                classes_of(&placed.placed, &looks, &speller)
             } else {
                 None
+            };
+            let mut style = String::new();
+            let kept = (snap.attr(node, "style")).zip(rendered.as_ref());
+            let rendered = match kept {
+                Some((inline, utilities)) => {
+                    let all = normal_looks
+                        .iter()
+                        .flat_map(|(rest, states)| rest.iter().chain(states.values().flatten()));
+                    let all: Vec<&Layer> = all.collect();
+                    let (rest, own) = attribute::keep(inline, utilities, &all, &speller);
+                    style = own;
+                    Some(rest)
+                }
+                None => rendered,
             };
             let mut overlap_example: Option<String> = None;
             let pairs = placed.overlapping.iter();
             let overlaps: BTreeSet<String> = pairs.map(|(a, b)| format!("{a} {b}")).collect();
-            let (utilities, fallback) = match rendered {
+            let (mut utilities, fallback) = match rendered {
                 Some(u) => (u, None),
                 None => {
                     let why = placed.overlapping.first().map_or(
@@ -1694,6 +1751,7 @@ pub fn translate_page(
             }
             let t_pseudo = std::time::Instant::now();
             let mut pseudo = Vec::new();
+            let mut plain = String::new();
             let mut keys: BTreeSet<&str> = element.pseudo.keys().map(String::as_str).collect();
             // The capture lacks those that are only there while a control is on, or at another
             // width.
@@ -1749,13 +1807,43 @@ pub fn translate_page(
                 {
                     continue;
                 }
+                let tag = format!("::{key}");
+                let normal = |layers: &[Layer]| speller.normal.layers(layers, &tag);
+                let (rest, floor) = (normal(&rest), floor_of(&floor, &speller, &tag));
+                for (_, g) in &mut gated {
+                    g.rest = normal(&g.rest);
+                }
+                gated.retain(|(_, g)| !same_look((&rest, &BTreeMap::new()), g));
                 let used = gated.iter().map(|(at, _)| *at).collect::<Vec<_>>();
                 let gated: Vec<GateLayers> = gated.into_iter().map(|(_, g)| g).collect();
-                let css = pseudo_css(HOOK, key, &bounds, &floor, &rest, &gated);
-                if !css.is_empty() {
-                    used_gates.extend(used);
-                    pseudo.push((key.to_string(), css));
+                let none = BTreeMap::new();
+                let mut placed = place(&bounds, &floor, &rest, &none);
+                for g in &gated {
+                    place_gate(&bounds, &mut placed, &g.gate, &floor, &g.rest, &none);
                 }
+                let looks = Looks {
+                    tag: &tag,
+                    bounds: &bounds,
+                    rest: &rest,
+                    states: &none,
+                    gates: &gated,
+                };
+                // Tailwind's `marker:` is for the markers of the elements inside as well.
+                let sayable = placed.overlapping.is_empty() && key != "marker";
+                let classes = sayable.then(|| classes_of(&placed.placed, &looks, &speller));
+                match classes.flatten() {
+                    Some(classes) if classes.is_empty() => continue,
+                    Some(classes) => utilities.extend(classes),
+                    None => {
+                        let css = pseudo_css(HOOK, key, &bounds, &floor, &rest, &gated);
+                        if css.is_empty() {
+                            continue;
+                        }
+                        plain.push_str(&css);
+                    }
+                }
+                used_gates.extend(used);
+                pseudo.push(key.to_string());
             }
             tick(&T_PSEUDO, t_pseudo);
             let at_capture = captured.map_or(&at_capture, |i| &looks[i].2.0[captured_ix]);
@@ -1765,8 +1853,10 @@ pub fn translate_page(
                 part: Parts {
                     node,
                     utilities,
+                    style,
                     fallback,
                     pseudo,
+                    pseudo_css: plain,
                     semantic,
                 },
                 settle: (settles.iter().map(|&i| looks[i].0).collect(), settle),
@@ -1852,10 +1942,12 @@ pub fn translate_page(
         T_PLACE.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6,
         T_PSEUDO.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6
     ));
-    // Names: shared recipes, plain-CSS recipes and pseudo-element hooks.
+    // Names for what needs plain CSS.
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, p) in parts.iter().enumerate() {
-        groups.entry(p.key()).or_default().push(i);
+        if let Some(key) = p.hook() {
+            groups.entry(key).or_default().push(i);
+        }
     }
     // Phase 1: which groups become recipes, and the names each could take.
     struct Pending {
@@ -1867,11 +1959,6 @@ pub fn translate_page(
     let mut pending: Vec<Pending> = Vec::new();
     for (key, members) in &groups {
         let first = &parts[members[0]];
-        let needs_hook = first.fallback.is_some() || !first.pseudo.is_empty();
-        let shared = members.len() >= opts.min_share.max(2) && first.utilities.len() >= 3;
-        if !needs_hook && !shared {
-            continue;
-        }
         let mut freq: BTreeMap<&str, usize> = BTreeMap::new();
         for &m in members {
             if let Some(s) = &parts[m].semantic {
@@ -1884,7 +1971,7 @@ pub fn translate_page(
             .map(|(n, c)| ((*n).to_string(), *c));
         let base = match best {
             Some((name, count)) if count * 2 >= members.len() && valid_recipe_name(&name) => name,
-            _ if needs_hook => {
+            _ => {
                 let tag: String = snap
                     .element(first.node)
                     .map_or("element", |e| e.tag.as_str())
@@ -1894,7 +1981,6 @@ pub fn translate_page(
                 recipes.nameless_recipes += 1;
                 format!("styled-{}", if tag.is_empty() { "element" } else { &tag })
             }
-            _ => continue, // shared but nameless: keep the utilities inline
         };
         // Separate clashing names by what the element is and where it sits before resorting to
         // a number: `<tag>-<name>`, `<parent>-<name>`, `<grandparent>-<parent>-<name>`.
@@ -2000,46 +2086,24 @@ pub fn translate_page(
     // CSS of the recipes and the final class strings.
     let mut recipes_css = String::new();
     let mut classes: HashMap<usize, String> = HashMap::new();
+    let mut styles: HashMap<usize, String> = HashMap::new();
     let mut inline: BTreeSet<String> = BTreeSet::new();
-    let mut apply_uses: Vec<(String, String)> = Vec::new();
-    let mut plain_recipe_css = String::new();
-    let mut done: BTreeSet<&String> = BTreeSet::new();
+    for part in &parts {
+        inline.extend(part.utilities.iter().cloned());
+        classes.insert(part.node, part.utilities.join(" "));
+        if !part.style.is_empty() {
+            styles.insert(part.node, part.style.clone());
+        }
+    }
     for (key, members) in &groups {
+        let name = &recipe_of[key];
+        recipes_css.push_str(&key.replace(HOOK, name));
         let first = &parts[members[0]];
-        match recipe_of.get(key) {
-            Some(name) => {
-                if done.insert(key) {
-                    if !first.utilities.is_empty() {
-                        recipes_css.push_str(&apply_css(name, &first.utilities));
-                        for u in &first.utilities {
-                            apply_uses.push((format!(".{name}"), u.clone()));
-                        }
-                    }
-                    let mut plain_part = String::new();
-                    if let Some(css) = &first.fallback {
-                        plain_part.push_str(&css.replace(HOOK, name));
-                        recipes.fallback_hooks += 1;
-                    } else if members.len() >= opts.min_share.max(2) && first.pseudo.is_empty() {
-                        recipes.shared += 1;
-                    }
-                    for (_, css) in &first.pseudo {
-                        plain_part.push_str(&css.replace(HOOK, name));
-                        recipes.pseudo_element_hooks += 1;
-                    }
-                    recipes_css.push_str(&plain_part);
-                    plain_recipe_css.push_str(&plain_part);
-                }
-                for &m in members {
-                    classes.insert(parts[m].node, name.clone());
-                    recipes.elements_with_recipe += 1;
-                }
-            }
-            None => {
-                for &m in members {
-                    classes.insert(parts[m].node, parts[m].utilities.join(" "));
-                    inline.extend(parts[m].utilities.iter().cloned());
-                }
-            }
+        recipes.fallback_hooks += usize::from(first.fallback.is_some());
+        recipes.pseudo_element_hooks += usize::from(!first.pseudo_css.is_empty());
+        for &m in members {
+            let own = classes.entry(parts[m].node).or_default();
+            *own = format!("{name} {own}").trim_end().to_owned();
         }
     }
 
@@ -2064,9 +2128,9 @@ pub fn translate_page(
         tailwind_dir.filter(|d| tailwind::bun_available() && d.join("dist/lib.mjs").is_file());
     let (after_sheet, oracle) = match &tailwind_dir {
         Some(dir) => {
-            // A project imports Tailwind's own theme too, whose spacing unit makes `p-0` exist.
+            let theme_css = tailwind::default_theme();
             let input = format!(
-                "@theme default {{ --spacing: 0.25rem; }}\n{base_css}\n{central_text}\n{recipes_css}\n@tailwind utilities;\n"
+                "{theme_css}\n{base_css}\n{central_text}\n{recipes_css}\n@tailwind utilities;\n"
             );
             let compiled = tailwind::compile(dir, &input, &candidates)?;
             (
@@ -2075,15 +2139,14 @@ pub fn translate_page(
             )
         }
         None => {
-            let mut uses: Vec<(String, String)> = candidates
+            let uses: Vec<(String, String)> = candidates
                 .iter()
                 .map(|c| (tailwind::class_selector(c), c.clone()))
                 .collect();
-            uses.extend(apply_uses);
             let model = tailwind::modelled(&uses, &theme, "")
                 .context("a class has no model expansion; install Tailwind (MOCHI_TAILWIND_DIR) to compile it")?;
             let text = format!(
-                "{base_css}\n{}\n{model}\n{plain_recipe_css}",
+                "{base_css}\n{}\n{model}\n{recipes_css}",
                 central_sheet.to_css()
             );
             let sheet = css::parse_sheet(&text);
@@ -2105,7 +2168,7 @@ pub fn translate_page(
     let pseudo_nodes: Vec<(usize, Vec<String>)> = parts
         .iter()
         .filter(|p| !p.pseudo.is_empty())
-        .map(|p| (p.node, p.pseudo.iter().map(|(k, ..)| k.clone()).collect()))
+        .map(|p| (p.node, p.pseudo.clone()))
         .collect();
     // For work on the emitters only: the check is most of the run.
     let unchecked = std::env::var_os("MOCHI_TOKENS_NO_CHECK").is_some();
@@ -2118,6 +2181,7 @@ pub fn translate_page(
         &inputs,
         &after_sheet,
         &classes,
+        &styles,
         &verify_nodes,
         &verify_widths.into_iter().collect::<Vec<_>>(),
         &states_in_play,
@@ -2132,6 +2196,7 @@ pub fn translate_page(
             overlays: &overlays,
             switches: &switch_plan,
             pages: &pages,
+            normal: &speller.normal,
         },
     );
 
@@ -2262,7 +2327,7 @@ pub fn translate_page(
             }
         }
         defined.extend(names_after(&all_text, "[--"));
-        // `--x:` inside plain-CSS recipes and `@apply`ed arbitrary properties.
+        // `--x:` inside plain-CSS recipes.
         for line in recipes_css.lines().chain(base_css.lines()) {
             let t = line.trim_start();
             if t.starts_with("--")
@@ -2328,13 +2393,13 @@ pub fn translate_page(
     };
 
     let mut gaps = vec![
-        "Pseudo-elements other than ::before, ::after, ::placeholder, ::marker and ::backdrop, and state selectors that sit on an ancestor (`.card:hover .title`) or on a pseudo-element, are not translated; see untranslated.".to_string(),
+        "Pseudo-elements other than ::before, ::after, ::placeholder, ::marker and ::backdrop (those a rule for every page gives are in base.css), and state selectors that sit on an ancestor (`.card:hover .title`) or on a pseudo-element, are not translated; see untranslated.".to_string(),
         "Only hover, focus, focus-visible and active are forced, one at a time on the element itself; combinations (hover + focus) are not.".to_string(),
         "States set by script (open, selected, pressed) are translated for the controls the project rebuilds and for `<details>` (see switches); anywhere else their styles exist only as far as the captured state shows.".to_string(),
         "Widths are sampled at a representative of every interval between the media-query thresholds, plus one pixel below each; viewport height, orientation, resolution and container queries are not varied.".to_string(),
         "`!important` is flattened: each property keeps its winning value.".to_string(),
         "Declarations are the author cascade only: UA defaults and Tailwind preflight are not emitted, so the project must not import a preflight/reset that disagrees with the captured one (the captured site's own reset is part of the author styles).".to_string(),
-        "@keyframes, @font-face and @property rules are carried verbatim in at-rules.css; animation-name, transition and animation-timeline declarations are translated as exact arbitrary properties but their behavior is not verified.".to_string(),
+        "@keyframes, @font-face and @property rules are carried verbatim in at-rules.css; animation-name, transition and animation-timeline declarations are translated but how they move is not verified.".to_string(),
         "SVG presentation attributes and canvas/WebGL drawing are not CSS and are not covered.".to_string(),
         "The equality check is static (cascade engine over the compiled output); it does not replace the browser harness.".to_string(),
     ];
@@ -2487,6 +2552,8 @@ pub fn translate_page(
     files.insert("styles.report.md".into(), markdown(&report));
     Ok(StylePlan {
         classes,
+        styles,
+        theme,
         files,
         report,
         tokens: out.tokens.clone(),
@@ -2497,6 +2564,26 @@ pub fn translate_page(
     })
 }
 
+/// What the page's own variables are on its root anyway, because the theme defines them there.
+fn with_theme(
+    mut floor: Floor,
+    definitions: &BTreeMap<String, Vec<css::Component>>,
+    rest: &[Layer],
+) -> Floor {
+    let wanted = |name: &String| rest.iter().all(|l| l.decls.contains_key(name));
+    let theme: Vec<_> = definitions.iter().filter(|(n, _)| wanted(n)).collect();
+    let layers = floor.rest.iter_mut();
+    for layer in layers.chain(floor.states.values_mut().flatten()) {
+        for (name, value) in &theme {
+            if !layer.decls.contains_key(*name) {
+                layer.order.insert(0, (*name).clone());
+                layer.decls.insert((*name).clone(), css::to_css(value));
+            }
+        }
+    }
+    floor
+}
+
 fn theme_backed(body: &str, theme: &Theme) -> bool {
     super::classes::expand(body, theme).is_some_and(|d| d.iter().any(|(_, v)| v.contains("var(--")))
 }
@@ -2504,7 +2591,7 @@ fn theme_backed(body: &str, theme: &Theme) -> bool {
 fn markdown(r: &StyleReport) -> String {
     let u = &r.utilities;
     let mut out = format!(
-        "# Style translation report\n\nPage `{}`, status `{}`, checked against {}.\n\n{} elements translated into {} distinct classes ({} named utilities, {} arbitrary properties, {} with width/state variants, {} backed by tokens), {:.1} classes per element on average. {} shared recipes, {} plain-CSS recipes, {} pseudo-element hooks.\n\n",
+        "# Style translation report\n\nPage `{}`, status `{}`, checked against {}.\n\n{} elements translated into {} distinct classes ({} named utilities, {} arbitrary properties, {} with width/state variants, {} backed by tokens), {:.1} classes per element on average. {} plain-CSS recipes, {} of them with rules for pseudo-elements.\n\n",
         r.page,
         r.status,
         r.oracle,
@@ -2515,7 +2602,6 @@ fn markdown(r: &StyleReport) -> String {
         u.variant_classes,
         u.token_backed,
         u.average_per_element,
-        r.recipes.shared,
         r.recipes.fallback_hooks,
         r.recipes.pseudo_element_hooks
     );
@@ -2609,7 +2695,6 @@ mod tests {
         let mut opts = StyleOptions::standard();
         opts.tailwind_dir =
             tailwind.or_else(|| std::env::var("MOCHI_TAILWIND_DIR").ok().map(PathBuf::from));
-        opts.min_share = 2;
         translate(
             dir.path(),
             Path::new("reconstruction/pages/page-00000-1000x800.json"),
@@ -2628,27 +2713,17 @@ mod tests {
             "{}",
             r.status
         );
-        // The two cards share one utility set: one named recipe with @apply, from the component class.
-        let recipes = &p.files["src/styles/recipes.css"];
-        assert!(recipes.contains(".tile {\n  @apply"), "{recipes}");
-        assert_eq!(
-            (&p.classes[&4], &p.classes[&5]),
-            (&"tile".to_string(), &"tile".to_string())
-        );
-        assert_eq!(p.classes[&2], "card");
-        assert_eq!(
-            p.classes[&3], "card",
-            "the transient is-open class is not part of the identity"
-        );
-        assert!(recipes.contains("min-[600px]:"), "{recipes}");
-        // Pseudo-elements become plain CSS on a hook class.
-        assert!(recipes.contains(".card::before"), "{recipes}");
-        // A shorthand and its longhand cannot be ordered as utilities: exact plain CSS recipe.
-        assert!(r.recipes.fallback_hooks >= 1, "{:?}", r.recipes);
-        assert!(
-            recipes.contains("background: red;") && recipes.contains("background-color: blue;"),
-            "{recipes}"
-        );
+        assert_eq!(p.classes[&4], "grid gap-2 p-1 text-neutral-800");
+        assert_eq!(p.classes[&4], p.classes[&5]);
+        // The pseudo-element is said on its element, the width in a variant.
+        let card = "relative mt-2 flex items-center p-4 text-(--brand) \
+                    before:block before:content-['x'] min-[600px]:p-8";
+        let sorted = |c: &str| c.split(' ').map(str::to_owned).collect::<BTreeSet<_>>();
+        assert_eq!(sorted(&p.classes[&2]), sorted(card), "{}", p.classes[&2]);
+        assert_eq!(p.classes[&2], p.classes[&3]);
+        // Of a shorthand and its longhand, what comes last.
+        assert_eq!(p.classes[&7], "z-3 bg-[blue]");
+        assert_eq!(p.files["src/styles/recipes.css"], "");
         // Hover becomes a variant class on the button.
         let btn = &p.classes[&6];
         assert!(btn.contains("hover:"), "{btn}");
@@ -2687,6 +2762,7 @@ mod tests {
             &inputs,
             &after,
             &classes,
+            &HashMap::new(),
             &[6],
             &[1000],
             &BTreeSet::new(),
@@ -2701,6 +2777,7 @@ mod tests {
                 overlays: &[],
                 switches: &SwitchPlan::default(),
                 pages: &Pages::default(),
+                normal: &super::super::classes::tests::speller("", None).normal,
             },
         );
         assert!(check.different > 0, "{check:?}");

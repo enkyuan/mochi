@@ -31,7 +31,7 @@ pub use routes::{RoutePlan, RouteSkip};
 /// Where the project's styles come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StyleSource {
-    /// Each element carries the Tailwind utilities and shared recipes its computed author styles
+    /// Each element carries the Tailwind utilities its computed author styles
     /// translate into (one central tokens file).
     #[default]
     Translated,
@@ -259,6 +259,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
             ("tokens.css", &mut t.tokens_css),
             ("base.css", &mut t.base_css),
             ("at-rules.css", &mut t.at_rules_css),
+            ("names.css", &mut t.names_css),
             ("recipes.css", &mut t.recipes_css),
         ] {
             *text = assets.rewrite_css(text, &origin, &format!("css:{name}"));
@@ -484,6 +485,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
             ("tokens.css", &t.tokens_css),
             ("base.css", &t.base_css),
             ("at-rules.css", &t.at_rules_css),
+            ("names.css", &t.names_css),
             ("recipes.css", &t.recipes_css),
         ] {
             put(&mut files, &format!("src/styles/{name}"), text.clone());
@@ -494,12 +496,13 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
                 put(&mut files, &path, text);
             }
         }
-        styles.source = "mochi tokens: computed author styles translated into Tailwind utilities and shared recipes";
+        styles.source = "mochi tokens: computed author styles translated into Tailwind utilities";
         styles.tokens = t.plans.first().map_or(0, |p| p.tokens.tokens.len());
         styles.sheets = vec![
             "src/styles/tokens.css".into(),
             "src/styles/base.css".into(),
             "src/styles/at-rules.css".into(),
+            "src/styles/names.css".into(),
             "src/styles/recipes.css".into(),
         ];
         let statuses: Vec<String> = t
@@ -515,12 +518,11 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         for (plan, tp) in plans.iter().zip(&t.plans) {
             let r = &tp.report;
             gaps.push(format!(
-                "styles: {}: {} element(s) translated into {} distinct classes ({} arbitrary properties, {} shared recipes, {} plain-CSS recipes); static check `{}` over {} comparisons; details in .mochi/provenance/styles/{}.styles.report.md",
+                "styles: {}: {} element(s) translated into {} distinct classes ({} arbitrary properties, {} plain-CSS recipes); static check `{}` over {} comparisons; details in .mochi/provenance/styles/{}.styles.report.md",
                 plan.path,
                 r.elements_translated,
                 r.utilities.distinct_classes,
                 r.utilities.arbitrary_properties,
-                r.recipes.shared,
                 r.recipes.fallback_hooks,
                 r.status,
                 r.check.compared,
@@ -888,7 +890,9 @@ fn readme(r: &ProjectReport) -> String {
         if r.styles.source == "none" {
             "No stylesheet is included, so pages render unstyled."
         } else if r.styles.sheets.iter().any(|s| s.ends_with("/recipes.css")) {
-            "Styles are the original's, translated into Tailwind utilities and the shared recipes in \
+            "Styles are the original's, translated into Tailwind utilities on top of the site's own rules \
+             for every page in `src/styles/base.css`. Values the site repeats have a name in \
+             `src/styles/names.css`, and the few looks that no utility can say are classes in \
              `src/styles/recipes.css`; what could not be translated is in the reports under \
              `.mochi/provenance/styles/`."
         } else {

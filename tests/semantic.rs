@@ -2725,8 +2725,8 @@ fn the_names_of_an_older_tailwind_make_way_in_rules_and_markup() {
             .filter(|(path, _)| path.starts_with("src/"))
             .map(|(_, bytes)| String::from_utf8_lossy(bytes))
             .collect();
-        assert!(source.contains("var(--tw-site-ring-color)"), "{source}");
         assert!(!source.contains("(--tw-ring"), "{source}");
+        assert!(source.contains("(--tw-site-ring-color)"), "{source}");
         if styles == StyleSource::CapturedSheets {
             for text in [
                 "className=\"ring-2 [--tw-ring-color:red]\"",

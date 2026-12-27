@@ -19,6 +19,10 @@ pub trait StyleBridge {
     fn translates_inline_styles(&self) -> bool {
         false
     }
+    /// What stays in the `style` attribute where the class string carries the rest.
+    fn inline_style(&self, _node: NodeId) -> Option<String> {
+        None
+    }
     /// Does the class string of a part, and of anything inside one, hold the looks of all the
     /// part's states, told apart by the attributes Base UI sets? (Captured class names show the
     /// one state the capture was in.)
@@ -1427,6 +1431,12 @@ impl<'a> Jsx<'a> {
         self.translated_class(id, &classes)
     }
 
+    /// Everything that says how an element looks.
+    pub fn look(&self, id: NodeId) -> (String, String) {
+        let style = self.style.inline_style(id).unwrap_or_default();
+        (self.class_value(id), style)
+    }
+
     fn translated_class(&self, id: NodeId, classes: &[String]) -> String {
         if let Some(own) = self.classes.get(&id) {
             return own.clone();
@@ -1655,10 +1665,11 @@ impl<'a> Jsx<'a> {
                 continue;
             }
             if name == "style" {
-                if self.style.translates_inline_styles() {
+                let own = self.style.inline_style(id);
+                if self.style.translates_inline_styles() && own.is_none() {
                     continue;
                 }
-                let (mut kept, _) = inline_style_props(value);
+                let (mut kept, _) = inline_style_props(own.as_ref().unwrap_or(value));
                 if self.placeless.contains(&id) {
                     kept.retain(|(name, value)| !is_place(name, value));
                 }

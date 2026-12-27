@@ -118,11 +118,10 @@ fn run_styles(args: &Args, page: &std::path::Path, tokens: Options) -> Result<()
     )?;
     let r = &plan.report;
     println!(
-        "{} elements translated into {} distinct classes ({} arbitrary properties, {} recipes, {} plain-CSS recipes); {} comparisons against {}: {} equal, {} different (status: {}).",
+        "{} elements translated into {} distinct classes ({} arbitrary properties, {} plain-CSS recipes); {} comparisons against {}: {} equal, {} different (status: {}).",
         r.elements_translated,
         r.utilities.distinct_classes,
         r.utilities.arbitrary_properties,
-        r.recipes.shared,
         r.recipes.fallback_hooks,
         r.check.compared,
         r.oracle,

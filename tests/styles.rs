@@ -191,9 +191,9 @@ fn all_and_shorthand_aliases_go_to_plain_css_not_utilities() {
     verified(&p);
     let css = &p.files["src/styles/recipes.css"];
     assert!(css.contains("all: unset"), "{css}");
-    assert!(css.contains("place-items: end"), "{css}");
+    assert!(p.classes[&3].contains("items-end"), "{}", p.classes[&3]);
     assert!(
-        p.report.recipes.fallback_hooks >= 2,
+        p.report.recipes.fallback_hooks == 1,
         "{:?}",
         p.report.recipes
     );
@@ -232,7 +232,7 @@ fn focus_within_and_focus_chains_are_translated_with_their_own_variants() {
     verified(&p);
     let classes = &p.classes[&2];
     assert!(
-        classes.contains("focus-within:[color:red]") && !classes.contains("focus:"),
+        classes.contains("focus-within:text-[red]") && !classes.contains("focus:"),
         "{classes}"
     );
 }
@@ -315,10 +315,7 @@ fn empty_longhands_from_a_var_shorthand_are_recovered_from_computed_style() {
     verified(&p);
     let css = &p.files["src/styles/recipes.css"];
     let all = format!("{} {css}", p.classes[&2]);
-    assert!(
-        all.contains("animation-duration:0.6s") || all.contains("animation-duration: 0.6s"),
-        "{all}"
-    );
+    assert!(all.contains("animate-[enter_0.6s_var(--d,0s)"), "{all}");
     assert!(all.contains("enter"), "{all}");
     assert!(
         p.report
@@ -367,6 +364,22 @@ fn names_of_an_older_tailwind_make_way_for_the_registered_ones() {
         ".g { background-image: linear-gradient(to top, var(--tw-gradient-from), #074170) }",
     ];
     let page = [(Some(1), "div", "g")];
+    let within = run(
+        &[(Some(1), "div", "g"), (Some(2), "p", "c")],
+        FONT,
+        &[
+            ".g { --tw-gradient-from: #211f2f }",
+            ".c { background-image: linear-gradient(to top, var(--tw-gradient-from), #074170) }",
+        ],
+    );
+    verified(&within);
+    assert_eq!(within.classes[&2], "[--tw-site-gradient-from:#211f2f]");
+    let inherited = &within.classes[&3];
+    assert!(
+        inherited.contains("var(--tw-site-gradient-from)"),
+        "{inherited}"
+    );
+    // What an element reads of its own is what it holds.
     let recipes = |rules: &[&str]| {
         let plan = run(&page, FONT, rules);
         verified(&plan);
@@ -379,7 +392,7 @@ fn names_of_an_older_tailwind_make_way_for_the_registered_ones() {
     // A site made with Tailwind 4 registers the names itself, as the project does.
     let registered = "@property --tw-gradient-via { syntax: \"<color>\"; inherits: false; initial-value: #0000; }";
     let new = recipes(&[registered, gradient[0], gradient[1]]);
-    assert!(new.contains("var(--tw-gradient-from)"), "{new}");
+    assert!(new.contains("(to top,#211f2f,#074170)"), "{new}");
 }
 
 #[test]
@@ -396,7 +409,7 @@ fn variables_the_site_never_defines_do_not_make_the_check_incomplete() {
 }
 
 #[test]
-fn shorthand_and_longhand_families_keep_author_order_in_plain_css() {
+fn a_shorthand_and_its_longhands_are_what_comes_last() {
     let p = run(
         &[
             (Some(1), "div", "x"),
@@ -411,15 +424,15 @@ fn shorthand_and_longhand_families_keep_author_order_in_plain_css() {
         ],
     );
     verified(&p);
-    let css = &p.files["src/styles/recipes.css"];
-    for needle in [
-        "background: url(a.png) no-repeat;\n  background-position: center",
-        "font: 16px serif;\n  font-variant-numeric: tabular-nums",
-        "grid-row-start: 2;\n  grid-row: 1 / 3",
+    for (node, wanted) in [
+        (2, &["bg-center", "bg-no-repeat"][..]),
+        (3, &["tabular-nums", "text-[16px]"]),
+        (4, &["row-start-1", "row-end-3"]),
     ] {
-        assert!(css.contains(needle), "{needle}\n{css}");
+        let classes: Vec<&str> = p.classes[&node].split(' ').collect();
+        assert!(wanted.iter().all(|w| classes.contains(w)), "{classes:?}");
     }
-    assert!(p.report.recipes.fallback_hooks >= 3);
+    assert_eq!(p.report.recipes.fallback_hooks, 0);
 }
 
 #[test]
@@ -494,15 +507,9 @@ fn an_undecidable_rule_does_not_take_the_decided_value_away() {
         classes.join(" ")
     };
     let closed = with("none", "0px", "0px");
-    assert_eq!(
-        sorted(&closed),
-        "[grid-template-rows:0fr] h-20 hidden p-1 w-0"
-    );
+    assert_eq!(sorted(&closed), "grid-rows-[0fr] h-20 hidden p-1 w-0");
     let p = with("grid", "250px", "200px");
-    assert_eq!(
-        sorted(&p),
-        "[grid-template-rows:1fr] [width:25%] grid h-20 p-1"
-    );
+    assert_eq!(sorted(&p), "grid grid-rows-[1fr] h-20 p-1 w-1/4");
     let undecidable = &p.report.untranslated.undecidable_properties;
     assert_eq!(undecidable["display"], 1);
     assert_eq!(p.report.status, "static_check_incomplete");
@@ -584,14 +591,7 @@ fn script_revealed_elements_are_written_in_their_end_state() {
         !all.contains("opacity-0") && !all.contains("opacity:0") && !all.contains("opacity: 0"),
         "{all}"
     );
-    assert!(
-        all.contains("opacity-100") || all.contains("opacity:1"),
-        "{all}"
-    );
-    assert!(
-        all.contains("translate:none") || all.contains("translate: none"),
-        "{all}"
-    );
+    assert!(!all.contains("translate"), "{all}");
     assert!(
         all.contains("visibility:visible") || all.contains("visible"),
         "{all}"
@@ -945,7 +945,7 @@ fn motion_reduce_is_restated_where_a_wider_plain_utility_would_beat_it() {
 }
 
 #[test]
-fn a_recipe_block_is_rewritten_when_overlapping_declarations_swap_precedence() {
+fn a_shorthand_at_another_width_takes_its_longhand_away() {
     let p = run(
         &[(Some(1), "div", "x")],
         FONT,
@@ -956,12 +956,11 @@ fn a_recipe_block_is_rewritten_when_overlapping_declarations_swap_precedence() {
         ],
     );
     verified(&p);
-    let css = &p.files["src/styles/recipes.css"];
-    let wide = css.split("@media (width >= 768px)").nth(1).expect(css);
-    assert!(
-        wide.contains("background: url(a.png)") && wide.contains("background-color"),
-        "{css}"
-    );
+    let classes = &p.classes[&2];
+    // The shorthand takes the color away again.
+    assert!(classes.contains("bg-[red]"), "{classes}");
+    assert!(classes.contains("min-[768px]:bg-transparent"), "{classes}");
+    assert_eq!(classes.matches("url(a.png)").count(), 1, "{classes}");
 }
 
 #[test]
@@ -1125,12 +1124,13 @@ fn what_the_browser_itself_draws_around_an_element_is_translated() {
     );
     verified(&p);
     let css = &p.files["src/styles/recipes.css"];
-    for (node, wanted) in [(2, "backdrop"), (3, "placeholder"), (4, "marker")] {
-        let hook = format!(".{}::{wanted} {{", p.classes[&node]);
-        assert!(css.contains(&hook), "no `{hook}` in {css}");
-    }
+    assert_eq!(p.classes[&2], "backdrop:bg-[gray]");
+    assert_eq!(p.classes[&3], "placeholder:text-[silver]");
+    // Tailwind's `marker:` is for the elements inside as well.
+    let hook = format!(".{}::marker {{", p.classes[&4]);
+    assert!(css.contains(&hook), "no `{hook}` in {css}");
     assert_eq!(p.classes[&5], "");
-    assert_eq!(css.matches("::").count(), 3, "{css}");
+    assert_eq!(css.matches("::").count(), 1, "{css}");
     let left = &p.report.untranslated.other_pseudo_element_examples;
     assert_eq!(left, &[".box::selection"]);
 }
@@ -1205,10 +1205,7 @@ fn once_only_reveals_are_shown_but_toggles_panels_and_click_targets_are_not() {
     );
     let s = &p.report.untranslated;
     assert_eq!(s.reveal_pre_state_elements, 3, "{s:?}");
-    let shown = |node: usize| {
-        let all = p.classes[&node].clone();
-        all.contains("opacity-100") || all.contains("opacity:1")
-    };
+    let shown = |node: usize| !p.classes[&node].contains("opacity-0");
     for node in [2, 3, 10] {
         assert!(shown(node), "{node}: {}", p.classes[&node]);
     }
@@ -1220,11 +1217,7 @@ fn once_only_reveals_are_shown_but_toggles_panels_and_click_targets_are_not() {
         );
     }
     // The reveal rule's own end value clears the offset; a named fade-in with no end value keeps its centering.
-    assert!(
-        p.classes[&3].contains("translate:none") || p.classes[&3].contains("translate-none"),
-        "{}",
-        p.classes[&3]
-    );
+    assert!(!p.classes[&3].contains("translate"), "{}", p.classes[&3]);
     assert!(p.classes[&10].contains("-50%"), "{}", p.classes[&10]);
 }
 
@@ -1363,8 +1356,7 @@ fn reveal_rules_apply_only_where_their_whole_selector_could_match() {
         ],
         json!({}),
     );
-    let shown =
-        |n: usize| p.classes[&n].contains("opacity-100") || p.classes[&n].contains("opacity:1");
+    let shown = |n: usize| !p.classes[&n].contains("opacity-0");
     // Only the logo under `.logos` is a once-only reveal, with the rule's own end value.
     assert!(shown(3), "{}", p.classes[&3]);
     assert!(
@@ -1387,11 +1379,11 @@ fn reveal_rules_apply_only_where_their_whole_selector_could_match() {
 
 // ----- Sourcery review of PR #12: each of these failed before its fix --------------------------
 
-/// A base-state `opacity: 1` (`motion-reduce:opacity-100` and `hover:...` variants do not count).
+/// Is it seen in the base state (`motion-reduce:` and `hover:` do not count)?
 fn opacity_shown(p: &StylePlan, node: usize) -> bool {
     p.classes[&node]
         .split_whitespace()
-        .any(|c| c == "opacity-100" || c == "[opacity:1]")
+        .all(|c| !c.starts_with("opacity-"))
 }
 
 fn reveal_page(
@@ -1428,10 +1420,7 @@ fn the_reveal_end_value_comes_from_the_cascade_winner_not_the_last_rule_scanned(
     );
     assert!(opacity_shown(&p, 2), "{}", p.classes[&2]);
     let c = &p.classes[&2];
-    assert!(
-        c.contains("translate:none") || c.contains("translate-none"),
-        "{c}"
-    );
+    assert!(!c.contains("translate"), "{c}");
 }
 
 #[test]
@@ -1565,10 +1554,7 @@ fn a_reveal_is_applied_only_at_widths_where_its_rule_is_active() {
     let c = &p.classes[&2];
     let css = &p.files["src/styles/recipes.css"];
     let all = format!("{c} {css}");
-    assert!(
-        all.contains("opacity-100") || all.contains("opacity: 1") || all.contains("opacity:1"),
-        "{all}"
-    );
+    assert!(opacity_shown(&p, 2), "{all}");
     assert!(
         all.contains("min-[1101px]:opacity-0")
             || all.contains("opacity: 0")
@@ -1638,10 +1624,7 @@ fn the_later_declaration_inside_one_reveal_rule_wins() {
     );
     let c = &p.classes[&2];
     assert!(opacity_shown(&p, 2), "{c}");
-    assert!(
-        c.contains("translate:none") || c.contains("translate-none"),
-        "{c}"
-    );
+    assert!(!c.contains("translate"), "{c}");
 }
 
 #[test]
@@ -1719,10 +1702,7 @@ fn the_measured_scrolled_state_is_written_for_what_it_shows_and_nothing_else() {
     );
     let all = |n: usize| emitted(&p, n);
     let card = all(2);
-    assert!(
-        card.contains("opacity-100") || card.contains("opacity:1"),
-        "{card}"
-    );
+    assert!(!card.contains("opacity"), "{card}");
     assert!(
         card.contains("visibility:visible") || card.contains("visible"),
         "{card}"
@@ -1774,10 +1754,7 @@ fn only_elements_shown_at_the_end_of_the_scroll_start_in_their_measured_state() 
     );
     for n in [2, 3] {
         let c = emitted(&p, n);
-        assert!(
-            c.contains("opacity-100") || c.contains("opacity:1"),
-            "{n}: {c}"
-        );
+        assert!(!c.contains("opacity"), "{n}: {c}");
     }
     let c = p.classes[&4].clone();
     assert!(c.contains("opacity-0") || c.contains("opacity:0"), "{c}");
@@ -1855,7 +1832,7 @@ fn a_measured_end_state_is_applied_only_at_widths_that_activate_the_captured_rul
     );
     let c = &p.classes[&2];
     let has = |class: &str| c.split_whitespace().any(|x| x == class);
-    assert!(has("opacity-100"), "{c}");
+    assert!(opacity_shown(&p, 2), "{c}");
     assert!(
         has("min-[1101px]:opacity-0"),
         "wider widths stay hidden: {c}"
@@ -1930,12 +1907,12 @@ fn a_measured_end_state_keeps_the_values_hover_declares() {
     assert!(opacity_shown(&p, 2), "{x}");
     assert!(x.contains("hover:opacity-50"), "{x}");
     let y = emitted(&p, 3);
-    assert!(y.contains("[transform:none]"), "{y}");
-    assert!(y.contains("hover:[transform:translateY(-4px)]"), "{y}");
+    assert!(y.contains("hover:transform-[translateY(-4px)]"), "{y}");
+    assert!(!y.contains("20"), "{y}");
     assert!(!p.classes[&4].contains("opacity"), "{}", p.classes[&4]);
     let w = emitted(&p, 5);
     assert!(opacity_shown(&p, 5), "{w}");
-    assert!(w.contains("hover:[color:red]"), "{w}");
+    assert!(w.contains("hover:text-[red]"), "{w}");
     assert!(!w.contains("hover:opacity-0"), "{w}");
     let u = &p.report.untranslated;
     assert_eq!(u.scrolled_end_state_elements, 3, "{u:?}");
@@ -1966,11 +1943,11 @@ fn another_captured_viewport_brings_its_own_measured_end_state() {
     let p = reveal_page(&nodes, &computed, &rules, narrow("0"));
     let c = &p.classes[&2];
     let has = |class: &str| c.split_whitespace().any(|x| x == class);
-    assert!(has("opacity-100"), "{c}");
+    assert!(opacity_shown(&p, 2), "{c}");
     assert!(has("min-[600px]:opacity-0"), "{c}");
     // `:hover` declares no opacity, so below 600px it is shown on hover as well.
     assert!(
-        has("hover:[color:red]") && !c.contains("hover:opacity-0"),
+        has("hover:text-[red]") && !c.contains("hover:opacity-0"),
         "{c}"
     );
     let o = &p.report.untranslated.viewport_overlays;
@@ -2007,7 +1984,7 @@ fn a_transform_captured_within_rounding_of_identity_has_settled() {
             json!({}),
         );
         let c = &p.classes[&2];
-        assert_eq!(c.contains("[transform:none]"), settled, "{computed}: {c}");
+        assert_eq!(!c.contains("transform"), settled, "{computed}: {c}");
         let u = &p.report.untranslated;
         assert_eq!(
             u.settled_from_computed.contains_key("transform"),

@@ -224,7 +224,7 @@ fn the_open_look_of_a_closed_accordion_comes_from_the_stylesheet() {
     proven(&p);
     for (item, icon, panel, inner) in [(3, 5, 6, 7), (8, 10, 11, 12)] {
         has(&p, item, &["group/faq-item"]);
-        has(&p, panel, &["data-open:[grid-template-rows:1fr]"]);
+        has(&p, panel, &["data-open:grid-rows-[1fr]"]);
         has(
             &p,
             inner,
@@ -561,13 +561,7 @@ fn another_viewport_contributes_both_looks() {
     has(
         &p,
         4,
-        &[
-            "hidden",
-            "p-2",
-            "[margin-top:4px]",
-            "data-open:grid",
-            "data-open:p-3",
-        ],
+        &["hidden", "p-2", "mt-1", "data-open:grid", "data-open:p-3"],
     );
 }
 
@@ -596,7 +590,7 @@ fn reveals_and_controls_do_not_mix() {
     };
     let p = plan(&[page], vec![item(0, false, 2, 3, 4)]);
     proven(&p);
-    assert_eq!(p.classes[&3], "opacity-100");
+    assert_eq!(p.classes[&3], "");
     has(&p, 4, &["opacity-0", "data-open:opacity-100"]);
 }
 
@@ -625,10 +619,13 @@ fn a_pseudo_element_of_the_open_state_is_written() {
     let p = plan(&[page], vec![item(0, false, 2, 3, 4)]);
     proven(&p);
     assert!(p.report.check.pseudo_elements > 0);
-    let recipes = &p.files["src/styles/recipes.css"];
-    assert!(
-        recipes.contains(".handle[data-panel-open]::after {\n  content: \"-\""),
-        "{recipes}"
+    has(
+        &p,
+        3,
+        &[
+            "data-panel-open:after:content-['-']",
+            "data-panel-open:after:text-[red]",
+        ],
     );
 }
 
@@ -751,13 +748,10 @@ fn a_collapsed_trigger_reads_its_open_look_from_a_negated_class() {
     for (nodes, on) in [(&closed, false), (&open, true)] {
         let p = plan(&[page(nodes, rules)], vec![item(0, on, 2, 3, 4)]);
         proven(&p);
-        has(&p, 3, &["[color:black]", "data-panel-open:[color:blue]"]);
+        has(&p, 3, &["text-black", "data-panel-open:text-[blue]"]);
         has(&p, 4, &["hidden", "data-open:[display:revert]"]);
-        let recipes = &p.files["src/styles/recipes.css"];
-        assert!(
-            recipes.contains("[data-panel-open]::after {\n  transform: rotate(-180deg)"),
-            "{recipes}"
-        );
+        let turned = "data-panel-open:after:transform-[rotate(-180deg)]";
+        has(&p, 3, &[turned]);
     }
 }
 
@@ -803,10 +797,10 @@ fn what_a_panel_holds_is_not_its_state() {
     );
     proven(&p);
     for (node, class) in [
-        (7, "[color:gray]"),
-        (8, "[color:red]"),
-        (11, "[color:green]"),
-        (12, "[color:black]"),
+        (7, "text-[gray]"),
+        (8, "text-[red]"),
+        (11, "text-[green]"),
+        (12, "text-black"),
     ] {
         assert_eq!(p.classes[&node], class, "node {node}");
     }
@@ -863,28 +857,20 @@ fn what_tells_a_member_apart_stays_with_it() {
     );
     proven(&p);
     for node in [3, 5, 7] {
-        has(
-            &p,
-            node,
-            &[
-                "[background-color:gray]",
-                "data-pressed:[background-color:white]",
-            ],
-        );
+        has(&p, node, &["bg-[gray]", "data-pressed:bg-white"]);
         lacks(
             &p,
             node,
             &["data-pressed:rounded", "data-pressed:-ml", "revert"],
         );
     }
-    has(&p, 3, &["rounded-tl-lg", "rounded-bl-lg"]);
+    has(&p, 3, &["rounded-l-lg"]);
     lacks(&p, 3, &["-ml-"]);
     has(&p, 5, &["-ml-"]);
-    has(&p, 7, &["rounded-tr-lg", "-ml-"]);
-    let recipes = &p.files["src/styles/recipes.css"];
-    assert!(!recipes.contains("[data-pressed]"), "{recipes}");
-    for letter in ["R", "C", "U"] {
-        assert!(recipes.contains(&format!("content: \"{letter}\"")));
+    has(&p, 7, &["rounded-r-lg", "-ml-"]);
+    for (node, letter) in [(4, "R"), (6, "C"), (8, "U")] {
+        let own = format!("before:content-['{letter}']");
+        assert_eq!(p.classes[&node], own);
     }
 }
 
@@ -923,8 +909,9 @@ fn two_swatches_keep_their_colors() {
     for (node, color) in [(2, "red"), (3, "blue")] {
         has(&p, node, &["opacity-50", "data-pressed:opacity-100"]);
         has(&p, node, &["data-pressed:"]);
-        has(&p, node, &[&format!("[background-color:{color}]")]);
-        lacks(&p, node, &["data-pressed:[background-color"]);
+        // Each has its own from its `style` attribute, where it stays.
+        assert_eq!(p.styles[&node], format!("background-color: {color}"));
+        lacks(&p, node, &["data-pressed:bg-"]);
     }
     assert!(look(&p, 3).contains("shadow"), "{}", look(&p, 3));
 }
@@ -965,7 +952,7 @@ fn a_state_attribute_is_read_by_its_value() {
     for (nodes, checked) in [(&off, false), (&on, true)] {
         let p = plan(&[page(nodes, rules)], vec![switch(checked)]);
         proven(&p);
-        has(&p, 2, &["data-checked:[background-color:green]"]);
+        has(&p, 2, &["data-checked:bg-[green]"]);
         let thumb = look(&p, 3);
         assert!(thumb.contains("group-data-checked/switch:"), "{thumb}");
         assert!(!thumb.starts_with("[transform"), "{thumb}");
@@ -986,7 +973,7 @@ fn a_state_attribute_is_read_by_its_value() {
     ];
     let p = plan(&[page(&headless, rules)], vec![switch(false)]);
     proven(&p);
-    has(&p, 2, &["data-checked:[background-color:green]"]);
+    has(&p, 2, &["data-checked:bg-[green]"]);
 }
 
 /// `.nav-link.active` marks the current page, and a button that `:active` styles is pressed.
@@ -1030,7 +1017,7 @@ fn a_rule_for_the_current_page_is_not_the_look_of_an_open_trigger() {
     );
     proven(&p);
     lacks(&p, 4, &["data-panel-open"]);
-    has(&p, 7, &["data-panel-open:[color:blue]"]);
+    has(&p, 7, &["data-panel-open:text-blue-550"]);
     has(&p, 8, &["hidden", "data-open:block"]);
 }
 
@@ -1190,11 +1177,7 @@ fn an_open_panel_closes_like_the_others() {
         ],
     );
     let p = with(".css-c1 { height: auto; padding: 16px }", nodes);
-    has(
-        &p,
-        4,
-        &["hidden", "max-[1200px]:data-open:[display:revert]"],
-    );
+    has(&p, 4, &["hidden", "data-open:[display:revert]"]);
 
     // `hidden="until-found"` stays with the parts that open: Base UI writes it itself.
     let mut found = nodes.to_vec();
@@ -1286,7 +1269,6 @@ fn what_a_script_showed_inside_two_open_controls_stays_visible() {
         vec![item(0, true, 2, 3, 4), item(1, true, 5, 6, 7)],
     );
     proven(&p);
-    has(&p, 8, &["opacity-100"]);
     lacks(&p, 8, &["opacity-0"]);
     has(&p, 7, &["opacity-20", "data-open:opacity-100"]);
     let text = &p.report.untranslated.text_visibility;
@@ -1393,7 +1375,7 @@ fn what_a_control_adds_and_what_it_changes_around_itself_follow_it() {
         &[
             ".panel { overflow: hidden; opacity: 0.2 }",
             ".panel--open { opacity: 1 }",
-            ".panel:empty { border-top-width: 3px }",
+            ".panel:empty { border-top: 3px solid }",
             ".sub { padding: 8px }",
             ".entry { color: red }",
             ".panel--open .entry { color: blue }",
@@ -1421,23 +1403,19 @@ fn what_a_control_adds_and_what_it_changes_around_itself_follow_it() {
     proven(&p);
     for (sub, entry) in [(8, 9), (10, 11)] {
         assert_eq!(p.classes[&sub], "p-2");
-        assert_eq!(p.classes[&entry], "[color:blue]");
+        assert_eq!(p.classes[&entry], "text-[blue]");
     }
-    has(
-        &p,
-        2,
-        &["group/nav", "has-data-popup-open:[background-color:white]"],
-    );
+    has(&p, 2, &["group/nav", "has-data-popup-open:bg-white"]);
     has(
         &p,
         6,
         &[
             "h-0",
             "opacity-20",
-            "[border-top-width:3px]",
+            "border-t-3",
             "group-has-data-popup-open/nav:h-auto",
             "group-has-data-popup-open/nav:opacity-100",
-            "group-has-data-popup-open/nav:[border-top-width:revert]",
+            "group-has-data-popup-open/nav:border-t-0",
         ],
     );
     // What is elsewhere asks the element around both.
@@ -1496,13 +1474,9 @@ fn a_choice_changes_what_stands_beside_it() {
     let p = plan_operated(&[page], radios, recorded);
     proven(&p);
     assert_eq!(p.classes[&4], p.classes[&5]);
-    has(&p, 4, &["data-checked:[color:red]"]);
+    has(&p, 4, &["data-checked:text-[red]"]);
     has(&p, 2, &["group/main"]);
-    has(
-        &p,
-        6,
-        &["grid", "group-has-data-[value=tiles]/main:gap-x-4"],
-    );
+    has(&p, 6, &["grid", "group-has-data-[value=tiles]/main:gap-4"]);
     has(&p, 7, &["p-1", "group-has-data-[value=tiles]/main:p-2"]);
 }
 
@@ -1549,7 +1523,7 @@ fn what_opens_inside_an_opened_menu_is_styled_as_it_was_seen() {
     proven(&p);
     assert_eq!(p.classes[&5], "p-2");
     assert_eq!(p.classes[&7], "p-4");
-    has(&p, 6, &["[color:red]", "data-popup-open:[color:blue]"]);
+    has(&p, 6, &["text-[red]", "data-popup-open:text-[blue]"]);
     assert!(!p.classes.contains_key(&8));
 }
 
@@ -1611,7 +1585,7 @@ fn what_one_of_several_controls_does_asks_for_that_one() {
     has(&p, 4, &["news-dialog"]);
     let search = "group-has-[:where(.search-dialog)[data-popup-open]]/page:opacity-100";
     has(&p, 5, &["opacity-0", search]);
-    let news = "group-has-[:where(.news-dialog)[data-popup-open]]/page:[color:red]";
+    let news = "group-has-[:where(.news-dialog)[data-popup-open]]/page:text-[red]";
     has(&p, 6, &[news]);
     assert!(p.report.switches.left_out_elsewhere.is_empty());
     // One component for both: neither can be asked for, and it is said that nothing does.
@@ -1658,8 +1632,8 @@ fn the_other_members_of_a_control_change_while_one_is_open() {
         ]})
     };
     let questions = [[3, 4, 6], [8, 9, 11], [13, 14, 16]];
-    let grey = "group-has-data-panel-open/faq-list:not-data-panel-open:[color:gray]";
-    let back = "group-has-data-panel-open/faq-list:not-data-panel-open:hover:[color:navy]";
+    let grey = "group-has-data-panel-open/faq-list:not-data-panel-open:text-neutral-400";
+    let back = "group-has-data-panel-open/faq-list:not-data-panel-open:hover:text-[navy]";
     let faint = "group-has-data-panel-open/faq-list:group-not-data-open/faq-item:opacity-50";
     // The third question was not operated: it does what the others do.
     for (open, seen) in [(false, 3), (true, 3), (false, 2)] {
@@ -1687,7 +1661,7 @@ fn the_other_members_of_a_control_change_while_one_is_open() {
         has(&p, 2, &["group/faq-list"]);
         for [item, button, _] in questions {
             has(&p, item, &["group/faq-item"]);
-            has(&p, button, &["[color:black]", grey, back]);
+            has(&p, button, &["text-black", grey, back]);
             has(&p, button + 1, &[faint]);
         }
         let stats = &p.report.switches;
@@ -1743,10 +1717,14 @@ fn a_pseudo_element_of_another_width_is_written_for_that_width() {
     );
     let p = plan(&[page], Vec::new());
     proven(&p);
-    let recipes = &p.files["src/styles/recipes.css"];
-    let at = recipes.find("::before");
-    let written = &recipes[at.unwrap_or_else(|| panic!("{recipes}"))..];
-    assert!(written.contains("color: red"), "{written}");
-    assert!(written.contains("(width >= 701px)"), "{written}");
-    assert!(written.contains("content: revert"), "{written}");
+    let mut classes: Vec<&str> = p.classes[&2].split(' ').collect();
+    classes.sort_unstable();
+    assert_eq!(
+        classes,
+        [
+            "before:content-[attr(data-label)]",
+            "before:text-[red]",
+            "min-[701px]:before:content-none",
+        ]
+    );
 }

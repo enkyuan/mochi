@@ -277,7 +277,7 @@ impl Draft<'_, '_> {
         };
         let mut names = n.attrs.keys().chain(o.attrs.keys());
         names.all(|name| minor(name) || n.attr(name) == o.attr(name))
-            && self.jsx.class_value(a) == self.jsx.class_value(b)
+            && self.jsx.look(a) == self.jsx.look(b)
             && {
                 let (x, y) = (elements(doc, a), elements(doc, b));
                 x.len() == y.len()
@@ -476,7 +476,7 @@ impl Draft<'_, '_> {
             elements(doc, around) == all && (around == list || doc.is_ancestor(list, around));
         let same = |g: &NodeId| {
             let (first, own) = (elements(doc, all[0]), elements(doc, *g));
-            let n = self.jsx.class_value(*g) == self.jsx.class_value(all[0]);
+            let n = self.jsx.look(*g) == self.jsx.look(all[0]);
             n && self.heading(all[0]).is_some() == self.heading(*g).is_some()
                 && first.len().min(1) == own.len().min(1)
         };

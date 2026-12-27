@@ -77,6 +77,8 @@ pub struct ForcedDom<'a, D: Dom + ?Sized> {
     pub inner: &'a D,
     pub forced: Option<(usize, State)>,
     pub classes: Option<&'a HashMap<usize, String>>,
+    /// The inline styles that go with those classes.
+    pub styles: Option<&'a HashMap<usize, String>>,
 }
 
 impl<D: Dom + ?Sized> Dom for ForcedDom<'_, D> {
@@ -88,9 +90,8 @@ impl<D: Dom + ?Sized> Dom for ForcedDom<'_, D> {
             if name == "class" {
                 return map.get(&node).map(String::as_str);
             }
-            // The translated output carries no inline styles: their winners became classes.
             if name == "style" {
-                return None;
+                return self.styles?.get(&node).map(String::as_str);
             }
         }
         self.inner.attr(node, name)
@@ -1198,6 +1199,44 @@ fn prefixed_family(a: &str, b: &str) -> bool {
             .to_string()
     };
     let (a, b) = (strip(a), strip(b));
+    // Properties that only begin alike.
+    const APART: &[(&str, &[&str])] = &[
+        (
+            "border",
+            &[
+                "radius",
+                "spacing",
+                "collapse",
+                "top-left",
+                "top-right",
+                "bottom-left",
+                "bottom-right",
+            ],
+        ),
+        ("outline", &["offset"]),
+        ("stroke", &[""]),
+        ("fill", &[""]),
+        ("color", &[""]),
+        ("transform", &["origin", "style", "box"]),
+        ("perspective", &["origin"]),
+        ("overflow", &["wrap", "anchor", "clip-margin"]),
+        ("clip", &["path", "rule"]),
+        ("content", &["visibility"]),
+        ("position", &[""]),
+        ("text-align", &["last"]),
+        ("scroll-behavior", &[""]),
+        ("column", &["count", "width", "gap", "fill", "span", "rule"]),
+        ("mask", &["type"]),
+        ("animation", &["timeline", "range", "composition"]),
+        ("zoom", &[""]),
+    ];
+    let mut apart = APART.iter().filter(|(of, _)| *of == a);
+    if apart.any(|(of, rests)| {
+        let rest = b.get(of.len() + 1..).unwrap_or_default();
+        rests.iter().any(|r| rest.starts_with(r))
+    }) {
+        return false;
+    }
     !a.starts_with("--")
         && b.len() > a.len()
         && b.starts_with(a.as_str())
@@ -1443,10 +1482,8 @@ fn place_state(
         })
         .collect();
     // A value that an interval has anyway may as well go on through it.
-    let goes_on = |i: usize, prop: &str, value: &Option<String>| match needed[i].contains_key(prop)
-    {
-        true => true,
-        false => value.is_some() && layers[i].decls.get(prop) == value.as_ref(),
+    let goes_on = |i: usize, prop: &str, value: &Option<String>| {
+        needed[i].contains_key(prop) || layers[i].decls.get(prop) == value.as_ref()
     };
     let mut added: Vec<Placed> = Vec::new();
     // The value a property has from an interval before, and where that ends.

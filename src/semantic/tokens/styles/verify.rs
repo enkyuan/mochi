@@ -5,11 +5,12 @@
 
 use super::super::capture::Snapshot;
 use super::super::cascade::{Cascade, SheetInput};
-use super::super::css::{self, Sheet};
-use super::super::eval::Metrics;
-use super::super::verify::{environment, signature};
+use super::super::css::Sheet;
+use super::super::verify::environment;
+use super::classes;
 use super::closing::Closed;
-use super::layers::{ForcedDom, Layer, Overlay, REVERT, Settle, State, atoms, layer_for, layer_of};
+use super::layers::{ForcedDom, Layer, Overlay, Settle, State, layer_for, layer_of};
+use super::normal::Normal;
 use super::par;
 use super::switches::{EditedDom, Look, Overrides, Pages, SwitchPlan};
 use serde::Serialize;
@@ -102,19 +103,14 @@ fn describe(snapshot: &Snapshot, node: usize) -> String {
 /// Equal declarations, different ones `(property, before, after)`, undecidable and unverified.
 type Comparison = (usize, Vec<(String, String, String)>, usize, usize);
 
-/// Does a `revert` that comes later take something from this declaration?
-fn cut(layer: &Layer, prop: &str) -> bool {
-    let after = layer.order.iter().rev().take_while(|p| *p != prop);
-    let mut reverted = after.filter(|p| layer.decls.get(*p).is_some_and(|v| v == REVERT));
-    reverted.any(|p| !atoms(p).is_disjoint(&atoms(prop)))
-}
-
-/// Compare two layers; `revert` means "no author declaration" on either side.
-fn compare(before: &Layer, after: &Layer, metrics: &Metrics) -> Comparison {
+/// Compare two layers by what they come to: the values of the same longhands, without those that
+/// have no effect ([`Normal::layer`]).
+fn compare(before: &Layer, after: &Layer, tag: &str, normal: &Normal) -> Comparison {
     let mut equal = 0;
     let mut different = Vec::new();
     let mut skipped = 0;
     let mut recovered = 0;
+    let [before, after] = [before, after].map(|layer| normal.layer(layer, tag));
     let props: BTreeSet<&String> = before.decls.keys().chain(after.decls.keys()).collect();
     for prop in props {
         if before.recovered.iter().any(|r| r == prop) || before.settled.iter().any(|r| r == prop) {
@@ -125,32 +121,16 @@ fn compare(before: &Layer, after: &Layer, metrics: &Metrics) -> Comparison {
             skipped += 1;
             continue;
         }
-        let [b, a] = [before, after].map(|layer| layer.decls.get(prop).filter(|v| *v != REVERT));
-        // `border-left` where a later `border-left-width: revert` took the width from it.
-        if b.is_some() && a.is_some() && !cut(before, prop) && cut(after, prop) {
-            different.push((
+        let none = || "(none)".to_owned();
+        match (before.decls.get(prop), after.decls.get(prop)) {
+            (Some(b), Some(a)) if normal.same(prop, b, a) => equal += 1,
+            // A key of Tailwind's theme that a class reads is a variable of the page.
+            (None, Some(a)) if classes::is_default(prop, a) => {}
+            (b, a) => different.push((
                 prop.clone(),
-                b.cloned().unwrap_or_default(),
-                "(in part)".into(),
-            ));
-            continue;
-        }
-        match (b, a) {
-            (None, None) => {}
-            (Some(b), Some(a)) if b == a => equal += 1,
-            (Some(b), Some(a)) => {
-                let (sb, sa) = (
-                    signature(prop, &css::parse_components(b), metrics),
-                    signature(prop, &css::parse_components(a), metrics),
-                );
-                if sb == sa {
-                    equal += 1;
-                } else {
-                    different.push((prop.clone(), b.clone(), a.clone()));
-                }
-            }
-            (Some(b), None) => different.push((prop.clone(), b.clone(), "(none)".into())),
-            (None, Some(a)) => different.push((prop.clone(), "(none)".into(), a.clone())),
+                b.cloned().unwrap_or_else(none),
+                a.cloned().unwrap_or_else(none),
+            )),
         }
     }
     (equal, different, skipped, recovered)
@@ -171,6 +151,7 @@ pub struct Expected<'a> {
     pub switches: &'a SwitchPlan,
     /// The original's page for every look.
     pub pages: &'a Pages,
+    pub normal: &'a Normal,
 }
 
 /// One look of an element: the switches that are on, the original's page and the rebuilt one.
@@ -182,6 +163,7 @@ pub fn check(
     before_inputs: &[SheetInput<'_>],
     after: &Sheet,
     classes: &HashMap<usize, String>,
+    styles: &HashMap<usize, String>,
     nodes: &[usize],
     widths: &[u32],
     states: &BTreeSet<State>,
@@ -223,13 +205,7 @@ pub fn check(
         states: states.iter().map(|s| s.variant().to_string()).collect(),
         ..Default::default()
     };
-    let metrics = Metrics {
-        font_size: 16.0,
-        root_font_size: snapshot.root_font_size_px().unwrap_or(16.0),
-        vw: f64::from(snapshot.width),
-        vh: f64::from(snapshot.height),
-        layout_rounding: false,
-    };
+    let normal = expected.normal;
     let after_inputs = [SheetInput {
         sheet: after,
         index: 0,
@@ -303,6 +279,7 @@ pub fn check(
                             inner: &dom_before,
                             forced,
                             classes: None,
+                            styles: None,
                         };
                         let mut lb = layer_of(cb, &before, node, recover);
                         if let Some((looks, plan)) = expected.settle.get(&node)
@@ -344,11 +321,13 @@ pub fn check(
                             inner: &dom_after,
                             forced,
                             classes: Some(classes),
+                            styles: Some(styles),
                         };
                         let la = layer_of(ca, &after, node, None);
                         result.element_states += 1;
                         let state = label(node, look, state.map(State::variant));
-                        result.add(snapshot, node, width, state, compare(&lb, &la, &metrics));
+                        let tag = snapshot.element(node).map_or("", |e| e.tag.as_str());
+                        result.add(snapshot, node, width, state, compare(&lb, &la, tag, normal));
                     }
                 }
             }
@@ -367,6 +346,7 @@ pub fn check(
                         inner: &dom_after,
                         forced: None,
                         classes: Some(classes),
+                        styles: Some(styles),
                     };
                     for key in keys {
                         let recover = snapshot
@@ -378,7 +358,14 @@ pub fn check(
                         result.element_states += 1;
                         result.pseudo_elements += 1;
                         let state = label(*node, look, Some(&format!("::{key}")));
-                        result.add(snapshot, *node, width, state, compare(&lb, &la, &metrics));
+                        let tag = format!("::{key}");
+                        result.add(
+                            snapshot,
+                            *node,
+                            width,
+                            state,
+                            compare(&lb, &la, &tag, normal),
+                        );
                     }
                 }
             }
