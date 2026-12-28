@@ -749,9 +749,10 @@ fn draw(
             _ => {
                 follows |= canvas.frames.len() > 1;
                 let frames: Vec<Json> = (canvas.frames.iter())
-                    .map(|f| {
+                    .zip(joined(canvas.frames.iter().map(|f| &f.shapes[..])))
+                    .map(|(f, joins)| {
                         let at = (place.at(f.y) * 1000.0).round() / 1000.0;
-                        json!({ "at": at, "shapes": shapes(&f.shapes) })
+                        json!({ "at": at, "shapes": shapes(&f.shapes, &joins) })
                     })
                     .collect();
                 let all =
@@ -784,55 +785,72 @@ fn draw(
     Ok(out)
 }
 
-/// The shapes as `drawing.ts` reads them; neighbours with the same paint are one.
-fn shapes(all: &[Shape]) -> Vec<Json> {
+/// What a shape is painted with, and whether its lines are closed.
+fn paint_of(shape: &Shape) -> (Json, bool) {
+    let mut paint = serde_json::Map::new();
+    for (key, value) in [
+        ("stroke", &shape.stroke),
+        ("fill", &shape.fill),
+        ("cap", &shape.cap),
+    ] {
+        if let Some(value) = value {
+            paint.insert(key.into(), json!(value));
+        }
+    }
+    if let Some(width) = shape.width {
+        paint.insert("width".into(), json!((width * 100.0).round() / 100.0));
+    }
+    if shape.alpha < 1.0 {
+        let alpha = (shape.alpha * 1000.0).round() / 1000.0;
+        paint.insert("alpha".into(), json!(alpha));
+    }
+    let closed = (shape.path.iter()).any(|p| matches!(p, Part::Line { closed: true, .. }));
+    (Json::Object(paint), closed)
+}
+
+/// Which shapes of each frame are one with the shape before. Frames in a row with as many shapes
+/// agree on it: what is one in this frame and two in the next could not move from here to there.
+fn joined<'a>(frames: impl Iterator<Item = &'a [Shape]>) -> Vec<Vec<bool>> {
+    let mut all: Vec<Vec<bool>> = frames
+        .map(|shapes| {
+            let paints: Vec<(Json, bool)> = shapes.iter().map(paint_of).collect();
+            (0..shapes.len())
+                .map(|i| {
+                    let is_dots =
+                        |s: &Shape| (s.path.iter()).all(|part| matches!(part, Part::Circle { .. }));
+                    // Seen through, two would look different over each other.
+                    let merges = shapes[i].alpha >= 1.0 || is_dots(&shapes[i]);
+                    i > 0 && merges && paints[i] == paints[i - 1]
+                })
+                .collect()
+        })
+        .collect();
+    for run in all.chunk_by_mut(|a, b| a.len() == b.len()) {
+        let both = |a: Vec<bool>, b: &Vec<bool>| a.iter().zip(b).map(|(a, b)| *a && *b).collect();
+        let agreed = run[1..].iter().fold(run[0].clone(), both);
+        run.fill(agreed);
+    }
+    all
+}
+
+/// The shapes as `drawing.ts` reads them; `joins`: which are one with the shape before.
+fn shapes(all: &[Shape], joins: &[bool]) -> Vec<Json> {
     let mut out: Vec<(Json, bool, Vec<Json>, Vec<Json>)> = Vec::new();
     let number = |n: f64| json!((n * 100.0).round() / 100.0);
-    for shape in all {
-        let mut closed = false;
+    for (shape, joins) in all.iter().zip(joins) {
+        let (paint, closed) = paint_of(shape);
         let (mut lines, mut dots) = (Vec::new(), Vec::new());
         for part in &shape.path {
             match part {
                 Part::Circle { circle } => {
                     dots.push(Json::Array(circle.iter().map(|n| number(*n)).collect()))
                 }
-                Part::Line {
-                    points,
-                    closed: is_closed,
-                } => {
-                    closed |= is_closed;
-                    lines.push(Json::Array(
-                        points.iter().flatten().map(|n| number(*n)).collect(),
-                    ));
-                }
+                Part::Line { points, .. } => lines.push(Json::Array(
+                    points.iter().flatten().map(|n| number(*n)).collect(),
+                )),
             }
         }
-        let mut paint = serde_json::Map::new();
-        for (key, value) in [
-            ("stroke", &shape.stroke),
-            ("fill", &shape.fill),
-            ("cap", &shape.cap),
-        ] {
-            if let Some(value) = value {
-                paint.insert(key.into(), json!(value));
-            }
-        }
-        if let Some(width) = shape.width {
-            paint.insert("width".into(), json!((width * 100.0).round() / 100.0));
-        }
-        if shape.alpha < 1.0 {
-            paint.insert(
-                "alpha".into(),
-                json!((shape.alpha * 1000.0).round() / 1000.0),
-            );
-        }
-        let paint = Json::Object(paint);
-        // Seen through, two would look different over each other.
-        let merges = shape.alpha >= 1.0 || lines.is_empty();
-        match out
-            .last_mut()
-            .filter(|(p, c, ..)| merges && *p == paint && *c == closed)
-        {
+        match out.last_mut().filter(|_| *joins) {
             Some((_, _, l, d)) => {
                 l.append(&mut lines);
                 d.append(&mut dots);
@@ -853,4 +871,28 @@ fn shapes(all: &[Shape]) -> Vec<Json> {
         paint
     };
     out.into_iter().map(shape).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_that_move_into_each_other_join_the_same_shapes() {
+        let dot = |alpha: f64, x: f64| {
+            let shape =
+                json!({ "fill": "#000", "alpha": alpha, "path": [{ "circle": [x, 1, 2] }] });
+            serde_json::from_value::<Shape>(shape).unwrap()
+        };
+        let fading = [dot(0.5, 1.0), dot(0.7, 9.0)];
+        let shown = [dot(1.0, 1.0), dot(1.0, 9.0)];
+        let count = |frames: &[&[Shape]]| -> Vec<usize> {
+            (frames.iter().zip(joined(frames.iter().copied())))
+                .map(|(f, joins)| shapes(f, &joins).len())
+                .collect()
+        };
+        assert_eq!(count(&[&shown, &shown]), [1, 1]);
+        assert_eq!(count(&[&fading, &shown]), [2, 2]);
+        assert_eq!(count(&[&fading[..1], &shown]), [1, 1]);
+    }
 }

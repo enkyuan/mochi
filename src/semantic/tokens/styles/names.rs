@@ -97,6 +97,17 @@ fn slug(value: &str, bare: bool) -> String {
         }
         out.extend(w.chars().take(LONGEST));
     }
+    // Tailwind looks up `left-87.75`, a step of its scale, as `87_75`: no value may be named so.
+    if let Some((whole, part)) = out.split_once('_')
+        && [whole, part]
+            .iter()
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return match value.trim().ends_with("px") {
+            true => format!("{out}px"),
+            false => format!("{whole}-{part}"),
+        };
+    }
     match out.is_empty() {
         true => "none".to_owned(),
         false => out,
@@ -395,6 +406,14 @@ impl Names {
 mod tests {
     use super::super::classes::tests::speller;
     use super::*;
+
+    #[test]
+    fn no_value_is_named_as_a_step_of_the_scale_is_looked_up() {
+        assert_eq!(slug("87.75px", true), "87_75px");
+        assert_eq!(slug("1.5", true), "1-5");
+        assert_eq!(slug("scale(1.5)", true), "scale-1_5");
+        assert_eq!(slug("-0.6em", true), "neg0_6em");
+    }
 
     #[test]
     fn only_values_that_one_page_repeats_get_a_name() {
