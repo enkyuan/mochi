@@ -141,6 +141,10 @@ fn needs_webgl(url: &Url) -> Result<bool> {
     Ok(tab.evaluate("window.__mochiUsesWebgl===true", false)?.value == Some(json!(true)))
 }
 
+/// With a mouse, wherever this runs: on a server Chromium finds none, says so to `(hover: hover)`,
+/// and a site plays for a visitor who can only touch.
+const MOUSE: &str = "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4";
+
 /// A browser that shows pages as the snapshots are taken.
 pub(crate) fn launch(software_gpu: bool, hide_scrollbars: bool) -> Result<Browser> {
     let mut launch = LaunchOptions::default_builder();
@@ -151,15 +155,18 @@ pub(crate) fn launch(software_gpu: bool, hide_scrollbars: bool) -> Result<Browse
         .enable_gpu(software_gpu)
         .args(if software_gpu {
             vec![
+                std::ffi::OsStr::new(MOUSE),
                 std::ffi::OsStr::new("--hide-scrollbars"),
                 std::ffi::OsStr::new("--use-gl=angle"),
                 std::ffi::OsStr::new("--use-angle=swiftshader"),
                 std::ffi::OsStr::new("--enable-unsafe-swiftshader"),
             ]
         } else if hide_scrollbars {
-            vec![std::ffi::OsStr::new("--hide-scrollbars")]
+            [MOUSE, "--hide-scrollbars"]
+                .map(std::ffi::OsStr::new)
+                .into()
         } else {
-            vec![]
+            vec![std::ffi::OsStr::new(MOUSE)]
         });
     if let Some(path) = std::env::var_os("MOCHI_CHROME") {
         launch.path(Some(path.into()));

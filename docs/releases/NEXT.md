@@ -31,6 +31,8 @@ Additional unpublished changes:
 - Lines of an `<svg>` that a script draws for the size of the window have the right shape at every
   captured size, and an element that a page only has at one size is hidden at the others. Elements
   that are alike are matched between sizes by their classes, `data-*` attributes and text.
+- Pages are captured and recorded with a mouse on every machine. On a server Chromium has none, and a
+  site that asks for one (`(hover: hover)`) showed what it has for touch screens.
 - A `<picture>` that shows another file at another size has a `<source>` for it.
 - Classes that three or more elements of a file share go by a name at its top, and the four lines of
   a named grid area are one class.

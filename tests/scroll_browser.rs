@@ -209,6 +209,10 @@ fn check(url: &str) {
         leaf.contains("media=\"(max-width: 599px)\"") && leaf.contains("srcSet=\"data:image/svg"),
         "{leaf}"
     );
+    // The browser has a mouse, so what the page does without one is not there.
+    let picture = markup.split("<source").next().unwrap();
+    let picture = &picture[picture.rfind("<picture").expect("a picture")..];
+    assert!(!picture.contains("data-motion"), "{picture}");
     // How far a line is drawn is said once, in its style.
     assert!(!markup.contains("stroke-dash"), "{markup}");
 

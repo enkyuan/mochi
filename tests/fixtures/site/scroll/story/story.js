@@ -43,6 +43,8 @@ function update() {
     element.classList.toggle('is-shown', topOf(element) < innerHeight * 0.8)
   const note = document.querySelector('.chapter__note')
   if (topOf(note) < innerHeight * 0.8) note.classList.add('is-shown')
+  // Who has a mouse can point at it instead.
+  if (matchMedia('(hover: none)').matches) document.querySelector('.chapter__leaf').style.opacity = topOf(note) < innerHeight ? '1' : '0.5'
   rings()
 }
 addEventListener('scroll', update, { passive: true })

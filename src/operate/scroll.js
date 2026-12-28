@@ -276,25 +276,31 @@
   }
 
   const LONGEST = 9000;
+  /** By property: at how many places it did not come to rest, and at how many it did. */
+  const seen = new Map();
+  /** Once may be chance, as when the browser stumbles. */
+  const isRestless = ({ moving, resting }) => moving > 1 && resting < 3 * moving;
   /** Is something about to begin or to end, such as a transition with a delay? */
-  function isPending() {
+  function isPending(here) {
     for (const { effect, playState, currentTime } of document.getAnimations()) {
       const at = playState === 'running' && places.get(effect?.target);
       const left = effect ? effect.getComputedTiming().endTime - currentTime : 0;
       if (at === undefined || at === false || !(left > 0 && left < 3000)) continue;
       const names = effect.getKeyframes().flatMap(Object.keys);
-      if (!names.some((name) => restless.has(nameOf(at, name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`))))) return true;
+      const keys = names.map((name) => nameOf(at, name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)));
+      if (!keys.some((key) => restless.has(key) || here.has(key))) return true;
     }
     return false;
   }
   /** Let the page come to rest where it is. What does not, moves by itself. */
   async function settle(leg, y, end) {
     const start = clock();
+    const here = new Set();
     const moving = new Map();
     let still = 0;
     while (still < 2) {
       await (still ? pause(35) : picture());
-      const found = differences();
+      const found = differences().filter(([i, name]) => !here.has(nameOf(i, name)));
       const time = clock() - start;
       for (const [i, name, before, after] of found) {
         const key = nameOf(i, name);
@@ -304,17 +310,21 @@
         change.seen.set(after, 1);
         Object.assign(change, { after, to: time });
         moving.set(key, change);
-        if (change.turns > 2) restless.add(key);
+        if (change.turns > 2) here.add(key);
       }
-      still = found.length || (time < 4000 && isPending()) ? 0 : still + 1;
+      still = found.length || (time < 4000 && isPending(here)) ? 0 : still + 1;
       if (!still) await pause(25);
       if (time > LONGEST || clock() > end) {
-        for (const [key, change] of moving) if (time - change.to < 300) restless.add(key);
+        for (const [key, change] of moving) if (time - change.to < 300) here.add(key);
         break;
       }
     }
     for (const [key, { i, name, before, after, from, to }] of moving) {
-      if (restless.has(key) || before === after) continue;
+      const times = seen.get(key) ?? { moving: 0, resting: 0 };
+      seen.set(key, times);
+      times[here.has(key) ? 'moving' : 'resting']++;
+      if (here.has(key) && (leg === 'first' || isRestless(times))) restless.add(key);
+      if (leg === 'first' || restless.has(key) || before === after) continue;
       if (!tracks.has(key)) tracks.set(key, { i, name, down: [[0, before]], up: [], times: [] });
       const track = tracks.get(key);
       track[leg].push([y, after]);
@@ -429,8 +439,7 @@
     observe();
     await pause(300);
     // What moves although nobody scrolls. An entrance ends, the rest goes on.
-    await settle('down', 0, clock() + 6000);
-    tracks.clear();
+    await settle('first', 0, clock() + 6000);
     await pause(500);
     for (const [i, name] of differences()) restless.add(nameOf(i, name));
     await drawn(0, 4000);
@@ -530,7 +539,7 @@
         const fits = (last) => {
           for (let i = from + 1; i < last; i++) {
             const t = (run[i].y - run[from].y) / (run[last].y - run[from].y);
-            if (lists[i].some((n, at) => Math.abs(lists[from][at] + (lists[last][at] - lists[from][at]) * t - n) > 1.5)) return false;
+            if (lists[i].some((n, at) => Math.abs(lists[from][at] + (lists[last][at] - lists[from][at]) * t - n) > 0.8)) return false;
           }
           return true;
         };
