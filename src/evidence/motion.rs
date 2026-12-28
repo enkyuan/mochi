@@ -1,0 +1,256 @@
+//! What scrolling a captured page does (`src/operate/scroll.rs`), stored beside the snapshot of
+//! the page: `reconstruction/motion/<snapshot file name>`.
+use super::{operated::Source, *};
+
+/// The most looks and canvases of one page.
+const MAX_TRACKS: usize = 20_000;
+const MAX_CANVASES: usize = 64;
+
+/// A page at one size, scrolled from its top to its end and back.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Motion {
+    pub schema_version: u32,
+    pub url: String,
+    pub viewport: Viewport,
+    /// SHA-256 of the snapshot file whose node numbers are used.
+    pub snapshot_sha256: String,
+    pub source: Source,
+    /// How far the page was scrolled, in pixels, and whether that is its end.
+    pub bottom: f64,
+    pub whole: bool,
+    /// It was scrolled back to its top too: what never went back stays for good.
+    pub back: bool,
+    pub tracks: Vec<Track>,
+    /// Where the elements of the tracks stand, and those around them, with the page at its top.
+    pub boxes: Vec<Place>,
+    pub canvases: Vec<Canvas>,
+    /// Properties that change all the time, whether somebody scrolls or not. They are left out.
+    pub restless: usize,
+    pub issues: Vec<Issue>,
+}
+
+/// A property of an element, or a custom property that a script writes on it, wherever it
+/// changed: how far the page was scrolled, and the value once everything had come to rest.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Track {
+    pub node: usize,
+    pub property: String,
+    /// On the way down. The first one is the value at the top.
+    pub down: Vec<(f64, String)>,
+    /// On the way back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub up: Vec<(f64, String)>,
+    /// Milliseconds from the scrolling until it begins to change, and until it has changed.
+    pub delay: u32,
+    pub duration: u32,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    pub node: usize,
+    pub top: f64,
+    pub height: f64,
+    pub position: String,
+}
+
+/// What a canvas showed: as shapes, or as a picture where shapes cannot say it.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Canvas {
+    pub node: usize,
+    /// In pixels of the page.
+    pub width: f64,
+    pub height: f64,
+    /// Most of it moves by itself: this is one moment of it.
+    pub alive: bool,
+    /// What it showed at different places of the page.
+    pub frames: Vec<Frame>,
+    /// A picture as a `data:` address.
+    pub picture: Option<String>,
+    /// Why there are no shapes: what it was drawn with.
+    pub why: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Frame {
+    pub y: f64,
+    #[serde(rename = "frame")]
+    pub shapes: Vec<Shape>,
+}
+
+/// A path with its paint.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shape {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    pub alpha: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<String>,
+    pub path: Vec<Part>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum Part {
+    /// Middle and radius.
+    Circle { circle: [f64; 3] },
+    Line {
+        points: Vec<[f64; 2]>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        closed: bool,
+    },
+}
+
+impl Motion {
+    /// Where what scrolling a page does is kept.
+    pub fn path(snapshot: &Path) -> Option<std::path::PathBuf> {
+        Some(Path::new("reconstruction/motion").join(snapshot.file_name()?))
+    }
+
+    /// Check the file against the snapshot it is stored for.
+    pub fn check(&self, capture: &Capture, sha256: &str) -> Result<()> {
+        ensure!(self.schema_version == 1, "unsupported version of motion");
+        ensure!(
+            self.snapshot_sha256 == sha256,
+            "the page was scrolled for another snapshot (recaptured since?)"
+        );
+        ensure!(
+            self.url == capture.url && self.viewport == capture.viewport,
+            "motion disagrees with its snapshot"
+        );
+        ensure!(
+            self.tracks.len() <= MAX_TRACKS
+                && self.boxes.len() <= MAX_NODES
+                && self.canvases.len() <= MAX_CANVASES
+                && self.issues.len() <= 32,
+            "motion limit exceeded"
+        );
+        let is_element = |node: usize| {
+            let node = capture.nodes.get(node);
+            node.is_some_and(|n| matches!(n.content, Content::Element { .. }))
+        };
+        let nodes = (self.tracks.iter().map(|t| t.node))
+            .chain(self.boxes.iter().map(|b| b.node))
+            .chain(self.canvases.iter().map(|c| c.node));
+        for node in nodes {
+            ensure!(is_element(node), "motion names node {node}, no element");
+        }
+        for track in &self.tracks {
+            ensure!(
+                !track.down.is_empty() && !track.property.is_empty(),
+                "a track without a value"
+            );
+            let values = track.down.iter().chain(&track.up);
+            for (y, value) in values {
+                ensure!(
+                    y.is_finite() && *y >= 0.0 && value.len() <= MAX_VALUE,
+                    "invalid value in a track"
+                );
+            }
+        }
+        for canvas in &self.canvases {
+            ensure!(
+                canvas
+                    .picture
+                    .as_ref()
+                    .is_none_or(|p| p.starts_with("data:image/")),
+                "the picture of a canvas is none"
+            );
+        }
+        Ok(())
+    }
+
+    /// What scrolling the page of a snapshot does, if somebody looked.
+    pub fn load(root: &Path, snapshot: &Path, capture: &Capture) -> Result<Option<Motion>> {
+        let relative = Motion::path(snapshot).context("snapshot file name")?;
+        let path = util::checked_path(root, &root.join(relative))?;
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let (_, digest) = load_with_digest(root, snapshot)?;
+        read(&path, capture, &digest).map(Some)
+    }
+}
+
+fn read(path: &Path, capture: &Capture, digest: &str) -> Result<Motion> {
+    let name = || format!("{}", path.display());
+    let bytes = bounded_read(path, MAX_BYTES).with_context(name)?;
+    let motion: Motion = serde_json::from_slice(&bytes).with_context(name)?;
+    motion.check(capture, digest).with_context(name)?;
+    Ok(motion)
+}
+
+#[derive(Debug, Serialize)]
+pub struct Summary {
+    pub file: String,
+    pub source: Source,
+    pub tracks: usize,
+    pub canvases: usize,
+    pub whole: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<String>,
+}
+
+/// Validate every motion file of a capture against its snapshot.
+pub(super) fn inventory(root: &Path, captures: &[PageSummary]) -> Result<Vec<Summary>> {
+    let directory = util::checked_path(root, &root.join("reconstruction/motion"))?;
+    if !directory.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut files = Vec::new();
+    for entry in directory.read_dir()? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "json") {
+            files.push(path);
+            ensure!(files.len() <= 1000, "motion file limit exceeded");
+        }
+    }
+    files.sort();
+    let mut out = Vec::new();
+    for path in files {
+        let path = util::checked_path(root, &path)?;
+        let name = path.file_name().context("motion file name")?;
+        let snapshot = Path::new("reconstruction/pages").join(name);
+        ensure!(
+            captures.iter().any(|c| Path::new(&c.snapshot) == snapshot),
+            "{}: motion has no snapshot",
+            path.display()
+        );
+        let (capture, digest) = load_with_digest(root, &snapshot)?;
+        let motion = read(&path, &capture, &digest)?;
+        out.push(Summary {
+            file: path
+                .strip_prefix(root)?
+                .to_string_lossy()
+                .replace('\\', "/"),
+            source: motion.source,
+            tracks: motion.tracks.len(),
+            canvases: motion.canvases.len(),
+            whole: motion.whole,
+            issues: motion.issues.into_iter().map(|i| i.code).collect(),
+        });
+    }
+    Ok(out)
+}
+
+/// Write what scrolling a page does, in place of what was seen before.
+pub(crate) fn write(root: &Path, snapshot: &Path, motion: &Motion) -> Result<()> {
+    let relative = Motion::path(snapshot).context("snapshot file name")?;
+    let bytes = serde_json::to_vec(motion)?;
+    ensure!(bytes.len() as u64 <= MAX_BYTES, "motion exceeds 16 MiB");
+    let path = util::checked_path(root, &root.join(&relative))?;
+    if path.exists() {
+        util::atomic_replace(&path, &bytes)
+    } else {
+        write_new(root, &relative, &bytes).map(drop)
+    }
+}

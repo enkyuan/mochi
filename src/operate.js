@@ -54,7 +54,7 @@
   Element.prototype.requestFullscreen = async () => {};
   // What a canvas shows is not written down, and without a graphics card drawing it takes longer
   // than everything else.
-  for (const { prototype } of [window.WebGLRenderingContext, window.WebGL2RenderingContext].filter(Boolean))
+  for (const { prototype } of window.mochiScroll ? [] : [window.WebGLRenderingContext, window.WebGL2RenderingContext].filter(Boolean))
     for (const name of Object.getOwnPropertyNames(prototype)) if (/^(draw|clear$)/.test(name)) blank(prototype, name);
   // Nothing asks whether to stay either: the page is never left.
   addEventListener('beforeunload', (event) => event.stopImmediatePropagation(), true);
@@ -948,5 +948,8 @@
     return stringify(answer ?? null).replace(/\\\\|\\ud[89a-f]../g, (part) => (part === '\\\\' ? part : '\ufffd'));
   }
 
-  window.mochiOperate = { say, align, visit, watch, where, controls, away, ready, seen, back, undone, left, wait, reach, forget };
+  /** The elements and texts of the snapshot in the page, with their numbers. */
+  const numbers = () => [...ids].filter(([, id]) => id < known);
+
+  window.mochiOperate = { say, align, numbers, visit, watch, where, controls, away, ready, seen, back, undone, left, wait, reach, forget };
 })();

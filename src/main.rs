@@ -50,6 +50,9 @@ enum Command {
         /// what they show; 0 opens none.
         #[arg(long, default_value_t = operate::Options::default().controls, requires = "source_evidence")]
         controls: usize,
+        /// Do not scroll through the pages to see what that shows and moves.
+        #[arg(long, requires = "source_evidence")]
+        no_scroll: bool,
     },
     /// Open the menus, tabs, dialogs and other controls of a captured site and record what each
     /// does, on the local copy of the site.
@@ -58,6 +61,9 @@ enum Command {
         /// The most controls on each page and size.
         #[arg(long, default_value_t = operate::Options::default().controls)]
         controls: usize,
+        /// Do not scroll through the pages to see what that shows and moves.
+        #[arg(long)]
+        no_scroll: bool,
     },
     /// Recompute structural analysis from a clone captured with --analyze, without network access.
     Analyze { site: PathBuf },
@@ -237,6 +243,7 @@ fn main() -> Result<()> {
             source_evidence,
             source_viewports,
             controls,
+            no_scroll,
         } => {
             let out = out.unwrap_or_else(|| {
                 url::Url::parse(&if url.contains("://") {
@@ -270,10 +277,7 @@ fn main() -> Result<()> {
                         viewports: source_viewports,
                     }
                 };
-                let controls = operate::Options {
-                    controls,
-                    ..Default::default()
-                };
+                let controls = operate::Options::of(controls, !no_scroll);
                 crawl::clone_with_controls(&url, &out, &options, &pipeline, &source, &controls)?
             } else {
                 crawl::clone_with_options(&url, &out, &options, &pipeline)?
@@ -290,15 +294,20 @@ fn main() -> Result<()> {
                 report.failures.len()
             );
         }
-        Command::Operate { capture, controls } => {
-            let options = operate::Options {
-                controls,
-                ..Default::default()
-            };
+        Command::Operate {
+            capture,
+            controls,
+            no_scroll,
+        } => {
+            let options = operate::Options::of(controls, !no_scroll);
             let totals = operate::replay(&capture, &options)?;
             println!(
                 "Operated the controls of {} snapshots: {} states, {} controls left alone, {} snapshots with an issue (reconstruction/states)",
                 totals.snapshots, totals.states, totals.skipped, totals.incomplete
+            );
+            println!(
+                "Scrolled through {} snapshots (reconstruction/motion)",
+                totals.scrolled
             );
         }
         Command::Semantic(args) => mochi::semantic::cli::run(args)?,

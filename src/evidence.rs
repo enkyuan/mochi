@@ -16,6 +16,7 @@ use std::{
 };
 
 pub(crate) mod compact;
+pub mod motion;
 pub mod operated;
 mod raster;
 pub const CAPTURE_SCRIPT: &str = include_str!("source_capture.js");
@@ -1035,6 +1036,9 @@ pub struct Report {
     /// What the controls of the captured pages do, when they were operated.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub operated: Vec<operated::Summary>,
+    /// What scrolling the captured pages does, when somebody looked.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub motion: Vec<motion::Summary>,
 }
 
 /// Properties of one element that differ between load and the bottom: `property -> (load, end)`.
@@ -1332,6 +1336,7 @@ pub fn inspect(root: &Path) -> Result<Report> {
 pub(crate) fn inventory(root: &Path) -> Result<Report> {
     let mut report = snapshots(root)?;
     report.operated = operated::inventory(&root.canonicalize()?, &report.captures)?;
+    report.motion = motion::inventory(&root.canonicalize()?, &report.captures)?;
     Ok(report)
 }
 
@@ -1434,6 +1439,7 @@ pub(crate) fn snapshots(root: &Path) -> Result<Report> {
         complete: 0,
         scrolled: Vec::new(),
         operated: Vec::new(),
+        motion: Vec::new(),
     };
     let mut nodes = 0;
     for (path, (url, viewport)) in paths {

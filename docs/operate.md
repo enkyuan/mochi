@@ -1,4 +1,4 @@
-# What the controls of a page do
+# What the controls of a page do, and what scrolling it does
 
 A snapshot has a page as a visitor first sees it. What a menu holds, what a tab shows and how a
 dialog looks is often not in it, because a script adds that on use. So mochi also opens the
@@ -106,9 +106,39 @@ attributes that `changed`, `texts` with another value, and radio buttons and che
 | `unplaced` | How many changes could not be told in the numbers of the snapshot |
 | `seen_on` | The page with the same header or footer on which it was seen |
 
+## What scrolling a page does
+
+Many pages show and move things only while they are scrolled. So every page is loaded once more, at
+every size, and scrolled to its end and back. mochi stops every 50 pixels (every 100 on the way
+back, and at 2, 12, 28 and 50 pixels for headers that change at once), waits until nothing moves,
+and writes down which elements look different, how long that took to begin and to end, and what each
+canvas draws. `--no-scroll`, for `clone` and for `operate`, leaves it out. `mochi operate <capture>
+--controls 0` does only this.
+
+One page at one size gets six minutes for the way down and two for the way back. A page that needs
+more is recorded as far as it went, with `whole: false`. Pages are scrolled one after the other,
+since time is measured.
+
+`reconstruction/motion/<name of the snapshot>` is one JSON file for each page and size:
+
+| Field | What it holds |
+| --- | --- |
+| `tracks` | A property of an element, or a custom property that a script writes on it: the value at each place where it changed, on the way `down` and `up`, with the milliseconds of `delay` and `duration` |
+| `boxes` | Where these elements and the ones around them stand while the page is at its top |
+| `canvases` | What each canvas showed: `frames` of shapes at places of the page, or a `picture` and `why` there are no shapes. `alive` ones move by themselves: this is one moment of them |
+| `bottom`, `whole`, `back` | How far the page was scrolled, whether that is its end, and whether it was scrolled back to its top |
+| `restless` | How many properties change all the time, whether somebody scrolls or not. They are left out |
+
+A value that only follows from a custom property on an element around it is left out as well: the
+stylesheet says it. Canvases are heard while they draw, so lines and circles are recorded as such.
+WebGL, pictures, text, gradients and clipping are not shapes: such a canvas is kept as a picture.
+
+What is not seen: elements that a script adds or removes on the way, texts that count up, changes
+of `::before` and `::after`, and what depends on how fast somebody scrolls.
+
 ## What it does not see
 
-- Anything inside a shadow root, a frame or a canvas.
+- Anything inside a shadow root or a frame.
 - What choosing an option, a menu entry or a day of a calendar does, and what happens to a text that
   is typed. Nothing is dragged, and the keyboard is only used for Escape.
 - The styles in between: a panel is recorded once it has come to rest.

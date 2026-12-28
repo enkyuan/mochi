@@ -32,6 +32,7 @@ use url::{Host, Position, Url};
 
 mod guard;
 mod line;
+mod scroll;
 mod wire;
 
 const SCRIPT: &str = include_str!("operate.js");
@@ -64,6 +65,8 @@ pub struct Options {
     pub controls: usize,
     /// How long one page may take at one size.
     pub time: Duration,
+    /// How long scrolling through one page may take at one size; nothing leaves it out.
+    pub scrolling: Duration,
 }
 
 impl Default for Options {
@@ -71,7 +74,22 @@ impl Default for Options {
         Options {
             controls: 40,
             time: Duration::from_secs(120),
+            scrolling: Duration::from_secs(360),
         }
+    }
+}
+
+impl Options {
+    /// So many controls, and whether the pages are scrolled too.
+    pub fn of(controls: usize, scroll: bool) -> Options {
+        let mut options = Options {
+            controls,
+            ..Options::default()
+        };
+        if !scroll {
+            options.scrolling = Duration::ZERO;
+        }
+        options
     }
 }
 
@@ -84,6 +102,8 @@ pub struct Totals {
     pub skipped: usize,
     /// Snapshots with something that went wrong; see `issues` in their files.
     pub incomplete: usize,
+    /// Snapshots whose page was scrolled.
+    pub scrolled: usize,
 }
 
 impl Totals {
@@ -235,12 +255,20 @@ impl Shared {
 impl Operator<'_> {
     /// Operate the controls of the captured pages: for each, its snapshots at every size.
     pub fn run(&self, pages: &[Vec<String>]) -> Result<Totals> {
-        if self.options.controls == 0 || pages.is_empty() {
+        if pages.is_empty() || (self.options.controls == 0 && self.options.scrolling.is_zero()) {
             return Ok(Totals::default());
         }
         std::thread::scope(|scope| {
             let door = Door::open(scope, &self.browser)?;
-            self.pages(pages, &door)
+            let mut totals = Totals::default();
+            if self.options.controls > 0 {
+                totals = self.pages(pages, &door)?;
+            }
+            if !self.options.scrolling.is_zero() {
+                // One at a time: how long a change takes is measured.
+                totals.scrolled = pages.iter().map(|page| self.scroll(page, &door)).sum();
+            }
+            Ok(totals)
         })
     }
 
@@ -682,6 +710,8 @@ struct Session<'a> {
     snapshot: &'a str,
     page: Option<Open<'a>>,
     loads: usize,
+    /// The page is only scrolled: nothing has been done to it, and its canvases are listened to.
+    scrolls: bool,
     end: Instant,
     /// The page is not what the snapshot has any more.
     spoilt: bool,
@@ -716,6 +746,7 @@ impl<'a> Session<'a> {
             snapshot,
             page: None,
             loads: 0,
+            scrolls: false,
             end: Instant::now() + operator.options.time,
             spoilt: false,
             out: Operated {
@@ -782,11 +813,16 @@ impl<'a> Session<'a> {
             line: Line::open(&self.operator.browser, self.operator.saw)?,
             address: String::new(),
         };
+        let scrolls = self.scrolls;
         let line = &mut self.page.insert(open).line;
-        line.call(
-            "Page.addScriptToEvaluateOnNewDocument",
-            json!({"source": SCRIPT}),
-        )?;
+        let scripts = [Some(SCRIPT), scrolls.then_some(scroll::SCRIPT)];
+        // The one that listens to the canvases comes first.
+        for source in scripts.into_iter().rev().flatten() {
+            line.call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({"source": source}),
+            )?;
+        }
         line.resize(&self.capture.viewport)?;
         let url = Url::parse(&self.capture.url)?;
         let url = self.operator.place.address(&url)?;
@@ -814,9 +850,14 @@ impl<'a> Session<'a> {
             found * 10 >= total * 7,
             "the page is not the captured one: {found} of its {total} nodes were found"
         );
-        self.ask::<bool>("visit()")?;
+        if !scrolls {
+            self.ask::<bool>("visit()")?;
+        }
         let door = self.door;
         self.line()?.guard(url, door)?;
+        if scrolls {
+            return Ok(());
+        }
         self.ask::<bool>("watch(700)")?;
         let address = self.ask("where()")?;
         self.page.as_mut().context("no page is open")?.address = address;
