@@ -532,8 +532,11 @@
     const first = [2, 12, 28, 50];
     while (true) {
       if (y >= furthest()) {
-        // Some pages get longer at their end.
-        if (y) await pause(700);
+        // Some pages get longer at their end, and some notice late that they are there.
+        if (y) {
+          await pause(700);
+          await settle('down', y, end);
+        }
         if (y >= furthest()) break;
       }
       if (clock() > end) {

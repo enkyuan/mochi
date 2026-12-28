@@ -245,15 +245,21 @@ export const motions: Motions = {
   `once`. `scrub` follows the scrolling: how much of the way `to` a look is done at which place.
 - A place is a share of the window: 0 when the top of the element reaches the top of the window, -1
   when it is still a window below. It is measured from the element, or from a `scene` around it: the
-  nearest element with that `data-scene`. With `scene: 'page'` it is the pixels that are scrolled.
+  nearest element with that `data-scene`. With `scene: 'page'` it is the pixels that are scrolled,
+  with `scene: 'whole-page'` the share of the page, as for a bar that shows how much was read.
+  An element that is moved or scaled at rest is measured from where it stands without that.
   Scenes are chosen so that one place fits every captured size. Where none does, the place is one
   for each width: `{ 0: -0.8, 760: -0.7 }`.
+- `back` says where a step is taken back, when that is elsewhere; `back: 'up'` wherever somebody
+  scrolls up, as for a header that hides on the way down.
 - `data-motion-delay` is a delay of an element's own, for things that come one after the other. In a
   list whose items only differ in their places, such as a table of contents, each item says them
   with `data-motion-at`.
 - Motions that agree have one definition, on whichever page: `src/motion/shared.ts` holds the ones
   of several pages. Their names say what they do (`rise`, `fade-in`, `draw`, `grow`).
-- `src/lib/motion.ts` plays them with the Web Animations API. For visitors who ask for less motion
+- `src/lib/motion.ts` plays them with the Web Animations API. The look of a step is a rule by the
+  strength of the classes, so what hovering or a control changes still shows. At the end of the page
+  every step is taken: in a higher window than the captured ones some places cannot be reached. For visitors who ask for less motion
   every step is taken at once.
 
 A canvas has `data-drawing`, and `src/lib/drawing.ts` draws it from `public/drawings/`: a JSON file
@@ -266,7 +272,15 @@ drawing (`data-shapes`), width and shape (`path 3` is the third one), and `src/l
 it. An element that the page does not have at another size is hidden there. One that only another
 size has is missing, except for the `<source>` of a picture.
 
-Limits: easing is `ease-out` everywhere, because only the beginning and the end of a change are
+What is in a closed tab or `<details>` was never scrolled to. If it is hidden at rest and others of
+its class appear when they come into sight, it does so as well.
+
+Elements are told apart between the sizes by their tag, classes, `id`, address and text. One with
+other classes at another size is the same if it says the same or has most classes in common. Where
+that is not clear it is shown rather than hidden.
+
+Limits: a rule for hovering that asks for a class only a script adds, such as `.card.in:hover`, is
+not translated. A container of the page with its own scrollbar has no motions. Easing is `ease-out` everywhere, because only the beginning and the end of a change are
 recorded. A canvas that moves by itself shows one moment. A WebGL scene is a picture. Between two
 captured widths a page moves as at the smaller one, up to the breakpoint next to the middle.
 

@@ -119,6 +119,13 @@ One page at one size gets six minutes for the way down and two for the way back.
 more is recorded as far as it went, with `whole: false`. Pages are scrolled one after the other,
 since time is measured.
 
+Before it scrolls, mochi waits for as long as the longest timer of the page between one and ten
+seconds: what a slider does by itself is no effect of scrolling, for its other slides either. A page
+whose scrolling fails is recorded too, with the reason under `issues` (`not_scrolled`). So is a page
+in which something else is scrolled instead of it, such as `<main>` with its own scrollbar
+(`scrolls_inside`): what that does is not recorded. Over 20,000 changes, 64 canvases or 16 MiB
+the rest is left out (`too_much`).
+
 `reconstruction/motion/<name of the snapshot>` is one JSON file for each page and size:
 
 | Field | What it holds |
@@ -131,10 +138,13 @@ since time is measured.
 
 A value that only follows from a custom property on an element around it is left out as well: the
 stylesheet says it. Canvases are heard while they draw, so lines and circles are recorded as such.
-WebGL, pictures, text, gradients and clipping are not shapes: such a canvas is kept as a picture.
+WebGL, pictures, text, gradients, filters, `evenodd` and clipping are not shapes: such a canvas is
+kept as a picture of how it was when it first came into sight. The browser gives nobody a picture of
+a canvas with an image of another site on it, so that one stays empty, and the report says why.
 
 What is not seen: elements that a script adds or removes on the way, texts that count up, changes
-of `::before` and `::after`, and what depends on how fast somebody scrolls.
+of `::before` and `::after`, what depends on how fast somebody scrolls, round corners where lines on
+a canvas meet, and what a page scrolls inside of it.
 
 ## What it does not see
 

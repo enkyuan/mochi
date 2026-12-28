@@ -396,13 +396,19 @@ The check found real problems while it was built (Tailwind's `-z-1` is `calc(1 *
   varied.
 - **Container queries.** Every element is resolved once for each size of its container that its
   `@container` rules tell apart, at every width and in every state. The narrowest size gives the
-  classes without a variant, each wider one those behind `@min-[448px]:` (`@min-[448px]/name:` for a
-  named container), before any `min-[W]:` or `data-open:`; a plain-CSS recipe gets an `@container`
-  block. The container itself is `@container` or `@container/name`. The check compares every size.
-  A query without a container around it never holds, `not (…)` included. Not evaluated: conditions
-  on anything but the width (`min-height`, `style()`) or in units other than `px` and `rem`,
-  the second container of an element that asks two, the `::before` of an element that is its own container, and
-  elements that only another captured size has. Those are *undecidable conditions* (below).
+  classes without a variant, each wider one those behind `@min-[448px]:` (`@min-[448px]/name:` for
+  a named container), before any `min-[W]:` or `data-open:`; a plain-CSS recipe gets an
+  `@container` block. The container itself is `@container` or `@container/name`. The check compares
+  every size. A query without a container around it never holds, `not (…)` included, nor one whose
+  container has no block of its own (`display: contents`, an inline element). Widths are in `rem`
+  where the site has them in `rem` (`@min-[28rem]:`), and `max-width: 458px` ends just after 458
+  (`@min-[458.02px]:`), since a container can be 458.67 pixels wide. Not evaluated: conditions on
+  anything but the width (`min-height`, `style()`) or in units other than `px` and `rem`, the
+  second container of an element that asks two, a container that is only one while a control is on,
+  `calc()`, names that begin with `_` or have escapes, `rem` beside pixels on one element where the
+  font size of the page depends on the window, the `::before` of an element that is its own
+  container, and elements that only another captured size has. Those are *undecidable conditions*
+  (below).
 - **Motion.** `@media (prefers-reduced-motion: reduce)` is translated as a state: every element is
   resolved under reduced motion at each width interval and the difference becomes `motion-reduce:`
   utilities (or an `@media` block in a plain-CSS recipe), checked like the hover states. Tailwind

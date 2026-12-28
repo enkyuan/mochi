@@ -1195,10 +1195,14 @@ pub fn translate_page(
         let clash = (lo_i..=hi_i).contains(&captured_ix)
             || overlays.iter().any(|o| o.lo < end(to) && from < end(o.hi));
         if clash {
-            report.skipped = Some(
-                "this width activates the same rules as the primary capture (or another overlay): the primary's styles are kept"
-                    .into(),
-            );
+            let gone = align::align(snap, other, true).gone.len();
+            let shown = match gone {
+                0 => String::new(),
+                n => format!(", and {n} element(s) that the page does not have there are shown"),
+            };
+            report.skipped = Some(format!(
+                "this width activates the same rules as the primary capture (or another overlay): the primary's styles are kept{shown}"
+            ));
             overlay_reports.push(report);
             continue;
         }

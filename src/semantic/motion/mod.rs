@@ -27,7 +27,7 @@ const NEAR: f64 = 0.05;
 /// The look of an element: the value of each property.
 type Look = BTreeMap<String, String>;
 
-/// What a motion does at one size. Places as `progressOf` in `scroll.ts` counts them.
+/// What a motion does at one size. Places as `progressIn` in `scroll.ts` counts them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Play {
     /// The look before anything, if the element does not have it anyway.
@@ -607,10 +607,7 @@ fn agreed(plays: Vec<(u32, Option<Play>)>, in_pixels: bool) -> Vec<(u32, Option<
     }
     // Where a page is shorter, something that moves with its pixels comes less far.
     let far = |p: &&Play| p.places().last().copied().unwrap_or_default();
-    let longest = all
-        .iter()
-        .copied()
-        .max_by(|a, b| far(&a).total_cmp(&far(&b)));
+    let longest = all.iter().copied().max_by(|a, b| far(a).total_cmp(&far(b)));
     if let Some(longest) = longest.filter(|l| in_pixels && all.iter().all(|p| p.is_part_of(l))) {
         return vec![(0, Some(longest.clone()))];
     }
@@ -637,8 +634,10 @@ impl Play {
         same_look(&self.from, &longer.from)
             && self.to.keys().eq(longer.to.keys())
             && self.to.iter().all(|(name, to)| {
-                let ends = [&self.from[name], to, &longer.from[name], &longer.to[name]];
-                let ends = ends.map(|v| Value::parse(v));
+                let (Some(from), Some(other)) = (self.from.get(name), longer.from.get(name)) else {
+                    return false;
+                };
+                let ends = [from, to, other, &longer.to[name]].map(|v| Value::parse(v));
                 if !ends.iter().all(|v| v.is_like(&ends[0])) {
                     return false;
                 }
