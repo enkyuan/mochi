@@ -303,7 +303,8 @@ bun benchmarks/src/parity/cli.ts run --inventory inv.json --reference http://127
   --candidate http://127.0.0.1:3101 --out .mochi/generated/parity-runs/<new> --profile core --project /new/dir/project
 ```
 
-Expect the first comparison to differ: styles are statically checked only, and motion is absent.
+Expect the first comparison to differ: styles are statically checked only, and what moves by itself on a
+canvas shows one moment.
 
 ### Offline structure comparison
 
