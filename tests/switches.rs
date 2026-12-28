@@ -1770,7 +1770,7 @@ fn a_container_query_becomes_a_container_variant() {
     assert_eq!(
         classes(&p, 3),
         "@min-[448px]:flex-row @min-[448px]:min-[900px]:opacity-50 @min-[448px]:text-[red] \
-         @min-[600px]:gap-1 @min-[700px]:hover:text-[blue] flex flex-col gap-2 \
+         @min-[599.02px]:gap-1 @min-[700px]:hover:text-[blue] flex flex-col gap-2 \
          hover:text-black text-[gray]"
     );
 }
@@ -1819,6 +1819,77 @@ fn nothing_holds_where_there_is_no_container() {
     let p = plan(&[page(alone, rules)], vec![]);
     decided(&p);
     assert_eq!(classes(&p, 2), "p-1");
+}
+
+fn undecided(plan: &StylePlan, property: &str) -> bool {
+    let all = &plan.report.untranslated.undecidable_properties;
+    all.keys().any(|p| p.contains(property))
+}
+
+/// `rem` in a condition follows the font size of the page, and so does the class. Beside pixels it
+/// is only decided where that size does not depend on the window.
+#[test]
+fn a_threshold_in_rem_follows_the_font_size_of_the_page() {
+    let of = |size: &str, other: &str| {
+        let html = format!("html {{ font-size: {size} }}");
+        let other = format!("@container (min-width: {other}) {{ .row {{ color: red }} }}");
+        let rules = &[
+            html.as_str(),
+            ".card { container-type: inline-size }",
+            "@container (min-width: 40rem) { .row { display: flex } }",
+            other.as_str(),
+        ];
+        plan(&[page(CARD, rules)], vec![])
+    };
+    let fluid = "clamp(14px, 1.25vw, 20px)";
+    for size in ["100%", fluid] {
+        let p = of(size, "20.5rem");
+        decided(&p);
+        let expected = "@min-[20.5rem]:text-[red] @min-[40rem]:flex";
+        assert_eq!(classes(&p, 3), expected);
+    }
+    let p = of("100%", "300px");
+    decided(&p);
+    assert!(classes(&p, 3).contains("px]:flex"));
+    let p = of(fluid, "300px");
+    assert!(undecided(&p, "display"));
+    assert_eq!(classes(&p, 3), "@min-[300px]:text-[red]");
+}
+
+/// Of an element without a block of its own no condition holds, though it says it is a container.
+#[test]
+fn an_element_without_a_box_is_no_container() {
+    let rules = &[
+        ".card { container-type: inline-size }",
+        "@media (min-width: 900px) { .card { display: contents } }",
+        ".row { padding: 4px }",
+        "@container (max-width: 5000px) { .row { padding: 8px } }",
+    ];
+    let p = plan(&[page(CARD, rules)], vec![]);
+    decided(&p);
+    assert!(
+        classes(&p, 3).contains("min-[900px]:p-1"),
+        "{}",
+        classes(&p, 3)
+    );
+}
+
+/// A container only there while a control is on: what is asked of it is not known.
+#[test]
+fn a_container_of_one_state_is_not_decided() {
+    let nodes: &[El<'_>] = &[
+        (Some(1), "div", &[("class", "item")]),
+        (Some(2), "button", &[("aria-expanded", "false")]),
+        (Some(2), "div", &[("class", "panel")]),
+        (Some(4), "p", &[("class", "text")]),
+    ];
+    let rules = &[
+        ".item.is-open .panel { container-type: inline-size; padding: 8px }",
+        ".text { padding: 2px }",
+        "@container (min-width: 200px) { .text { padding: 14px } }",
+    ];
+    let p = plan(&[page(nodes, rules)], vec![item(0, false, 2, 3, 4)]);
+    assert!(undecided(&p, "padding"), "{}", classes(&p, 5));
 }
 
 /// The open look of a panel in a container of either size, and its pseudo-element.

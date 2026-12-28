@@ -1147,7 +1147,7 @@ pub fn translate_page(
         let mut of = |node: usize| {
             let on = switch_plan.looks(node);
             let on = on.iter().map(|(_, on)| pages.at(&switch_plan, node, on));
-            containers.queried(page, node, &on.collect::<Vec<_>>(), captured_ix)
+            containers.queried(page, node, &on.collect::<Vec<_>>(), captured_ix, None)
         };
         match cascades.iter().any(|c| c.has_queries) {
             true => (nodes.iter()).filter_map(|&n| Some((n, of(n)?))).collect(),
@@ -1258,7 +1258,7 @@ pub fn translate_page(
                 let here = queried.get(&w)?;
                 let on = switch_plan.looks(w);
                 let on = on.iter().map(|(_, on)| pages_other.at(&switch_plan, w, on));
-                let there = containers.queried(page, o, &on.collect::<Vec<_>>(), 0)?;
+                let there = containers.queried(page, o, &on.collect::<Vec<_>>(), 0, Some(here))?;
                 there.in_sizes_of(here)
             };
             let all = items.iter().filter_map(|&(w, o)| Some((w, of(w, o)?)));
