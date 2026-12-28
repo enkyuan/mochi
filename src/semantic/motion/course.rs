@@ -27,12 +27,20 @@ pub enum Course {
     Follows(Vec<(f64, Value)>),
 }
 
+/// Where a step is taken back on the way up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Back {
+    At(f64),
+    /// Wherever the page is scrolled up: a header that hides on the way down.
+    Up,
+}
+
 #[derive(Debug, Clone)]
 pub struct Change {
     pub rest: Value,
     pub course: Course,
     /// Where the first step is taken back, when that is elsewhere.
-    pub back: Option<f64>,
+    pub back: Option<Back>,
     pub once: bool,
     pub delay: u32,
     pub duration: u32,
@@ -41,8 +49,9 @@ pub struct Change {
 }
 
 impl Change {
-    /// `None` for what nobody would see. `back`: the page was scrolled back to its top as well.
-    pub fn of(track: &Track, back: bool) -> Option<Change> {
+    /// `None` for what nobody would see. `back`: the page was scrolled back to its top as well,
+    /// from `bottom`.
+    pub fn of(track: &Track, back: bool, bottom: f64) -> Option<Change> {
         let texts: Vec<&str> = (track.down.iter().chain(&track.up))
             .map(|(_, v)| v.as_str())
             .collect();
@@ -61,7 +70,10 @@ impl Change {
             return None;
         }
         // What goes back and forth between the same looks beats, wherever the page is.
-        let again = |i: &usize| down[*i].1.is_near(&down[*i - 2].1);
+        let again = |i: &usize| {
+            let [first, between, last] = [2, 1, 0].map(|n| &down[*i - n].1);
+            last.is_near(first) && !between.is_near(first) && !between.is_near(last)
+        };
         if (2..down.len()).filter(again).count() > 2 {
             return None;
         }
@@ -113,8 +125,10 @@ impl Change {
             let (low, high) = (from.max(up_from), to.min(up_to));
             if low <= high {
                 step.0 = (low + high) / 2.0;
+            } else if up_to + 2.0 * STEP >= bottom && to + 8.0 * STEP < bottom {
+                change.back = Some(Back::Up);
             } else {
-                change.back = Some((up_from + up_to) / 2.0);
+                change.back = Some(Back::At((up_from + up_to) / 2.0));
             }
         }
         change.course = Course::Steps(steps);
@@ -160,10 +174,12 @@ fn samples(down: &[(f64, Value)]) -> Vec<(f64, Value)> {
         out.push((*y, value.clone()));
     }
     // Before it begins, it is at rest.
-    while out.len() > 2 && out[0].1.is_near(&out[1].1) {
+    let far = out[0].1.distance(&out[out.len() - 1].1);
+    let stays = |a: &Value, b: &Value| a.is_like(b) && a.distance(b) <= (far * 0.0002).max(0.0001);
+    while out.len() > 2 && stays(&out[0].1, &out[1].1) {
         out.remove(0);
     }
-    while out.len() > 2 && out[out.len() - 1].1.is_near(&out[out.len() - 2].1) {
+    while out.len() > 2 && stays(&out[out.len() - 1].1, &out[out.len() - 2].1) {
         out.pop();
     }
     out
@@ -276,6 +292,7 @@ mod tests {
                 400,
             ),
             true,
+            9000.0,
         );
         let change = change.unwrap();
         let Course::Steps(steps) = &change.course else {
@@ -289,10 +306,14 @@ mod tests {
             &[(1500.0, "0")],
             400,
         );
-        assert_eq!(Change::of(&far, true).unwrap().back, Some(1550.0));
+        assert_eq!(
+            Change::of(&far, true, 9000.0).unwrap().back,
+            Some(Back::At(1550.0))
+        );
         let stays = Change::of(
             &track("opacity", &[(0.0, "0"), (2100.0, "1")], &[], 400),
             true,
+            9000.0,
         );
         assert!(stays.unwrap().once);
     }
@@ -300,7 +321,7 @@ mod tests {
     #[test]
     fn a_step_seen_too_early_is_still_one() {
         let down = [(0.0, "0px 12px"), (2250.0, "0px 0.2px"), (2300.0, "none")];
-        let change = Change::of(&track("translate", &down, &[], 100), false).unwrap();
+        let change = Change::of(&track("translate", &down, &[], 100), false, 9000.0).unwrap();
         let Course::Steps(steps) = &change.course else {
             panic!("{change:?}")
         };
@@ -319,7 +340,7 @@ mod tests {
             .collect();
         let mut down: Vec<(f64, &str)> = down.iter().map(|(y, v)| (*y, v.as_str())).collect();
         down[0] = (0.0, "1");
-        let change = Change::of(&track("opacity", &down, &[], 0), true).unwrap();
+        let change = Change::of(&track("opacity", &down, &[], 0), true, 9000.0).unwrap();
         let Course::Follows(stops) = &change.course else {
             panic!("{change:?}")
         };
@@ -332,11 +353,42 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_way_is_no_beat_and_reaches_its_end() {
+        let down: Vec<(f64, String)> = (0..=100)
+            .map(|i| (50.0 * f64::from(i), format!("{}px", 14.4 * f64::from(i))))
+            .collect();
+        let down: Vec<(f64, &str)> = down.iter().map(|(y, v)| (*y, v.as_str())).collect();
+        let change = Change::of(&track("width", &down, &[], 0), true, 5000.0).unwrap();
+        let Course::Follows(stops) = &change.course else {
+            panic!("{change:?}")
+        };
+        assert_eq!(stops[stops.len() - 1].0, 5000.0);
+        assert_eq!(change.last().text(), "1440px");
+        let beats: Vec<(f64, &str)> = (0..8)
+            .map(|i| (500.0 * f64::from(i), ["0", "1"][i as usize % 2]))
+            .collect();
+        assert!(Change::of(&track("opacity", &beats, &[], 0), true, 5000.0).is_none());
+    }
+
+    #[test]
+    fn a_header_that_comes_back_on_the_way_up() {
+        let hides = track(
+            "translate",
+            &[(0.0, "none"), (150.0, "0px -64px")],
+            &[(4850.0, "none")],
+            200,
+        );
+        let change = Change::of(&hides, true, 5000.0).unwrap();
+        assert_eq!((change.back, change.once), (Some(Back::Up), false));
+    }
+
+    #[test]
     fn what_nobody_sees_is_no_change() {
         assert!(
             Change::of(
                 &track("opacity", &[(0.0, "0.95"), (50.0, "1")], &[], 0),
-                true
+                true,
+                9000.0,
             )
             .is_none()
         );

@@ -1,7 +1,7 @@
 // Draws the canvases of a page. A canvas says with `data-drawing` what it shows; the shapes are in
 // `public/drawings`, one file for each size of the window.
 import { useEffect } from 'react'
-import { forWidth, progressOf, sceneOf, whileScrolling } from './scroll'
+import { forWidth, progressIn, whenAdded, whileScrolling } from './scroll'
 
 type Shape = {
   stroke?: string
@@ -15,7 +15,7 @@ type Shape = {
   /** Circles as x, y, radius. */
   dots?: number[][]
 }
-/** Frames at places of the page, see `progressOf`; between two that are alike, the shapes move. */
+/** Frames at places of the page, see `progressIn`; between two that are alike, the shapes move. */
 type Drawing = { width: number; height: number; frames: { at: number; shapes: Shape[] }[] }
 
 export interface Drawn {
@@ -63,13 +63,32 @@ function paint(brush: CanvasRenderingContext2D, shape: Shape, next: Shape | unde
   }
 }
 
+/** How large the picture of a canvas is on the page, without the space around it. */
+function sizeOf(canvas: HTMLCanvasElement): [width: number, height: number] {
+  const style = getComputedStyle(canvas)
+  const [left, right, top, bottom] = [style.paddingLeft, style.paddingRight, style.paddingTop, style.paddingBottom].map(parseFloat)
+  return [canvas.clientWidth - left - right, canvas.clientHeight - top - bottom]
+}
+
+/** Gives a canvas pixels. One without a size in its styles would get larger with them. */
+function fit(canvas: HTMLCanvasElement, wide: number, high: number) {
+  if (canvas.width === wide && canvas.height === high) return
+  const [width, height] = sizeOf(canvas)
+  canvas.width = wide
+  canvas.height = high
+  const [w, h] = sizeOf(canvas)
+  if (Math.abs(w - width) < 1 && Math.abs(h - height) < 1) return
+  canvas.style.boxSizing = 'content-box'
+  canvas.style.width = `${width}px`
+  canvas.style.height = `${height}px`
+}
+
 function draw(canvas: HTMLCanvasElement, { width, height, frames }: Drawing, progress: number) {
   const brush = canvas.getContext('2d')
-  const [w, h] = [canvas.clientWidth, canvas.clientHeight]
+  const [w, h] = sizeOf(canvas)
   if (!brush || !w || !h || !frames.length) return
   const [wide, high] = [Math.round(w * devicePixelRatio), Math.round(h * devicePixelRatio)]
-  if (canvas.width !== wide) canvas.width = wide
-  if (canvas.height !== high) canvas.height = high
+  fit(canvas, wide, high)
   const after = frames.findIndex(({ at }) => at > progress)
   const frame = frames[Math.max(0, (after < 0 ? frames.length : after) - 1)]
   const next = after > 0 && isAlike(frame.shapes, frames[after].shapes) ? frames[after] : undefined
@@ -81,16 +100,17 @@ function draw(canvas: HTMLCanvasElement, { width, height, frames }: Drawing, pro
 
 /** Loads what a canvas shows and draws it, again whenever the page is scrolled. */
 function show(canvas: HTMLCanvasElement, { scene, sizes }: Drawn): () => void {
-  const place = sceneOf(canvas, scene)
+  const progress = progressIn(canvas, scene)
   let source: string | undefined
   let drawing: Drawing | HTMLImageElement | undefined
   const redraw = () => {
     if (drawing instanceof HTMLImageElement) {
       const { naturalWidth: width, naturalHeight: height } = drawing
-      if (canvas.width !== width) canvas.width = width
-      if (canvas.height !== height) canvas.height = height
-      canvas.getContext('2d')?.drawImage(drawing, 0, 0)
-    } else if (drawing) draw(canvas, drawing, progressOf(place))
+      const brush = canvas.getContext('2d')
+      fit(canvas, width, height)
+      brush?.clearRect(0, 0, width, height)
+      brush?.drawImage(drawing, 0, 0)
+    } else if (drawing) draw(canvas, drawing, progress())
   }
   const load = async () => {
     const wanted = forWidth(sizes)
@@ -117,11 +137,17 @@ function show(canvas: HTMLCanvasElement, { scene, sizes }: Drawn): () => void {
 /** Draws the canvases of the page that is shown. */
 export function useDrawings(drawings: Record<string, Drawn>) {
   useEffect(() => {
-    const canvases = [...document.querySelectorAll<HTMLCanvasElement>('canvas[data-drawing]')]
-    const stops = canvases.map((canvas) => {
-      const drawn = drawings[canvas.dataset.drawing ?? '']
-      return drawn ? show(canvas, drawn) : () => {}
+    const shown = new Map<HTMLCanvasElement, () => void>()
+    const stopFinding = whenAdded(() => {
+      for (const [canvas, stop] of shown) if (!canvas.isConnected && shown.delete(canvas)) stop()
+      for (const canvas of document.querySelectorAll<HTMLCanvasElement>('canvas[data-drawing]')) {
+        const drawn = drawings[canvas.dataset.drawing ?? '']
+        if (drawn && !shown.has(canvas)) shown.set(canvas, show(canvas, drawn))
+      }
     })
-    return () => stops.forEach((stop) => stop())
+    return () => {
+      stopFinding()
+      for (const stop of shown.values()) stop()
+    }
   }, [drawings])
 }

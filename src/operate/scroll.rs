@@ -6,10 +6,12 @@ use crate::evidence::motion::{self, Canvas, Motion, Place as Box, Track};
 pub(super) const SCRIPT: &str = include_str!("scroll.js");
 
 /// What the page answers (`scroll.js`).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct Seen {
     bottom: f64,
     whole: bool,
+    /// It is no page that is scrolled, but something in it.
+    inside: bool,
     back: bool,
     restless: usize,
     tracks: Vec<Track>,
@@ -59,7 +61,11 @@ impl Operator<'_> {
         session.scrolls = true;
         let seen = session.scrolled(self.options.scrolling);
         session.close();
-        let seen = seen?;
+        // What went wrong is kept as well: the page was scrolled, and nobody knows what it does.
+        let (seen, failed) = match seen {
+            Ok(seen) => (seen, None),
+            Err(error) => (Seen::default(), Some(format!("{error:#}"))),
+        };
         let mut motion = Motion {
             schema_version: 1,
             url: session.out.url,
@@ -75,12 +81,24 @@ impl Operator<'_> {
             restless: seen.restless,
             issues: Vec::new(),
         };
+        let (code, detail) = match &failed {
+            Some(why) => (motion::FAILED, why.clone()),
+            None if seen.inside => (
+                motion::INSIDE,
+                "something in the page is scrolled instead of the page".to_owned(),
+            ),
+            None => (
+                "not_to_the_end",
+                format!("there was time for the first {} pixels only", motion.bottom),
+            ),
+        };
         if !motion.whole {
-            let detail = format!("there was time for the first {} pixels only", motion.bottom);
-            motion.issues.push(issue("not_to_the_end", &detail));
+            motion.issues.push(issue(code, &detail));
         }
+        motion.fit(|node| motion::is_element(capture, node))?;
         motion.check(capture, sha256)?;
         motion::write(self.root, Path::new(snapshot), &motion)?;
+        ensure!(failed.is_none(), "{detail}");
         Ok(motion)
     }
 }

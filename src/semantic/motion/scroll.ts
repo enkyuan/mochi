@@ -1,14 +1,5 @@
 // Where a page is scrolled to, seen from one of its scenes.
 
-/**
- * What the motions of an element are measured from: the `data-scene` around it that goes by the
- * name, or the element itself. `null` for `page`, the top of the page.
- */
-export function sceneOf(element: Element, name?: string): HTMLElement | null {
-  if (name === 'page') return null
-  return name ? element.closest<HTMLElement>(`[data-scene="${name}"]`) : (element as HTMLElement)
-}
-
 /** Where an element starts in the page, whatever its transforms do to it. */
 function topOf(element: HTMLElement): number {
   let top = 0
@@ -16,12 +7,30 @@ function topOf(element: HTMLElement): number {
   return top
 }
 
+const rangeOf = () => document.documentElement.scrollHeight - innerHeight
+
+/** Can the page be scrolled no further? */
+export const isAtEnd = () => scrollY >= rangeOf() - 1
+
 /**
  * How far a scene has come: 0 when its top reaches the top of the window, -1 when it is still a
- * window below. For the page, the pixels that it is scrolled.
+ * window below. The scene is the `data-scene` around an element that goes by the name, or the
+ * element itself. For `page` it is the pixels that the page is scrolled, for `whole-page` the
+ * share of all that it can be.
  */
-export function progressOf(scene: HTMLElement | null): number {
-  return scene ? (scrollY - topOf(scene)) / innerHeight : scrollY
+export function progressIn(element: HTMLElement, name?: string): () => number {
+  if (name === 'page') return () => scrollY
+  if (name === 'whole-page') return () => scrollY / Math.max(1, rangeOf())
+  const scene = (name && element.closest<HTMLElement>(`[data-scene="${name}"]`)) || element
+  return () => (scrollY - topOf(scene)) / innerHeight
+}
+
+/** Calls `find` now and whenever something is added to the page, such as what a control shows. */
+export function whenAdded(find: () => void): () => void {
+  find()
+  const added = new MutationObserver(find)
+  added.observe(document.body, { subtree: true, childList: true })
+  return () => added.disconnect()
 }
 
 /** Calls `update` whenever the page is scrolled or gets another size. Returns how to stop. */

@@ -6,6 +6,10 @@ use super::{operated::Source, *};
 const MAX_TRACKS: usize = 20_000;
 const MAX_CANVASES: usize = 64;
 
+/// The codes of the issues that say why nothing is known of a page.
+pub const FAILED: &str = "not_scrolled";
+pub const INSIDE: &str = "scrolls_inside";
+
 /// A page at one size, scrolled from its top to its end and back.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -110,10 +114,46 @@ pub enum Part {
     },
 }
 
+pub(crate) fn is_element(capture: &Capture, node: usize) -> bool {
+    let node = capture.nodes.get(node);
+    node.is_some_and(|n| matches!(n.content, Content::Element { .. }))
+}
+
 impl Motion {
     /// Where what scrolling a page does is kept.
     pub fn path(snapshot: &Path) -> Option<std::path::PathBuf> {
         Some(Path::new("reconstruction/motion").join(snapshot.file_name()?))
+    }
+
+    /// Leave out what is too much, and say so: the rest is still worth having.
+    pub(crate) fn fit(&mut self, is_element: impl Fn(usize) -> bool) -> Result<()> {
+        let count = |m: &Motion| m.tracks.len() + m.canvases.len();
+        let had = count(self);
+        self.tracks.retain(|t| {
+            let mut values = t.down.iter().chain(&t.up);
+            is_element(t.node) && values.all(|(_, v)| v.len() <= MAX_VALUE / 16)
+        });
+        self.tracks.truncate(MAX_TRACKS);
+        self.canvases.retain(|c| is_element(c.node));
+        self.canvases.truncate(MAX_CANVASES);
+        // Pictures and shapes take the most.
+        while serde_json::to_vec(self)?.len() as u64 > MAX_BYTES - 4096 {
+            let size = |c: &Canvas| serde_json::to_vec(c).map_or(0, |c| c.len());
+            let largest = (0..self.canvases.len()).max_by_key(|i| size(&self.canvases[*i]));
+            match largest {
+                Some(largest) => drop(self.canvases.remove(largest)),
+                None => self.tracks.truncate(self.tracks.len() / 2),
+            }
+        }
+        let left_out = had - count(self);
+        if left_out > 0 {
+            self.issues.push(Issue {
+                code: "too_much".into(),
+                detail: format!("{left_out} changes and canvases of the page are left out"),
+                node: None,
+            });
+        }
+        Ok(())
     }
 
     /// Check the file against the snapshot it is stored for.
@@ -134,10 +174,7 @@ impl Motion {
                 && self.issues.len() <= 32,
             "motion limit exceeded"
         );
-        let is_element = |node: usize| {
-            let node = capture.nodes.get(node);
-            node.is_some_and(|n| matches!(n.content, Content::Element { .. }))
-        };
+        let is_element = |node: usize| is_element(capture, node);
         let nodes = (self.tracks.iter().map(|t| t.node))
             .chain(self.boxes.iter().map(|b| b.node))
             .chain(self.canvases.iter().map(|c| c.node));
@@ -252,5 +289,55 @@ pub(crate) fn write(root: &Path, snapshot: &Path, motion: &Motion) -> Result<()>
         util::atomic_replace(&path, &bytes)
     } else {
         write_new(root, &relative, &bytes).map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_too_much_is_left_out_and_the_rest_stays() {
+        let track = |node: usize, value: String| Track {
+            node,
+            property: "opacity".into(),
+            down: vec![(0.0, value)],
+            up: Vec::new(),
+            delay: 0,
+            duration: 0,
+        };
+        let canvas = |node: usize| Canvas {
+            node,
+            width: 1.0,
+            height: 1.0,
+            alive: false,
+            frames: Vec::new(),
+            picture: Some("x".repeat(if node == 3 { 17 << 20 } else { 10 })),
+            why: None,
+        };
+        let mut motion = Motion {
+            schema_version: 1,
+            url: String::new(),
+            viewport: "375x812".parse().unwrap(),
+            snapshot_sha256: String::new(),
+            source: Source::Live,
+            bottom: 0.0,
+            whole: true,
+            back: true,
+            tracks: vec![
+                track(1, "0".into()),
+                track(2, "0".into()),
+                track(1, "0".repeat(MAX_VALUE)),
+            ],
+            boxes: Vec::new(),
+            canvases: (3..=70).map(canvas).collect(),
+            restless: 0,
+            issues: Vec::new(),
+        };
+        motion.fit(|node| node != 2).unwrap();
+        assert_eq!(motion.tracks.len(), 1);
+        assert_eq!(motion.canvases.len(), MAX_CANVASES - 1);
+        assert_eq!(motion.canvases[0].node, 4);
+        assert_eq!(motion.issues[0].code, "too_much");
     }
 }

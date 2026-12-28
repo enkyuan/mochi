@@ -96,17 +96,18 @@ pub fn short(n: f64) -> String {
     format!("{}", if n == 0.0 { 0.0 } else { n })
 }
 
+fn hex(colour: [f64; 3]) -> String {
+    let [r, g, b] = colour.map(|n| n.round() as u8);
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
 /// Opaque colours as they are usually written: `rgb(31, 35, 40)` is `#1f2328`.
 pub fn colours(text: &str) -> String {
     let value = Value::parse(text);
     match (value.form.strip_prefix("rgb("), value.numbers.as_slice()) {
+        (None, &[r, g, b, 1.0]) if value.form.starts_with("rgba(") => hex([r, g, b]),
         (Some(_), &[r, g, b]) if [r, g, b].iter().all(|n| (0.0..=255.0).contains(n)) => {
-            format!(
-                "#{:02x}{:02x}{:02x}",
-                r.round() as u8,
-                g.round() as u8,
-                b.round() as u8
-            )
+            hex([r, g, b])
         }
         _ => text.to_owned(),
     }
@@ -132,8 +133,51 @@ pub fn alike(property: &str, values: &[&str]) -> Vec<Value> {
             };
             values.iter().map(full).collect()
         }
-        _ => values.iter().map(|v| Value::parse(v)).collect(),
+        // A colour that is partly to be seen at one place is mixed with one that is not.
+        _ if values.iter().any(|v| v.contains("rgba(")) => values
+            .iter()
+            .map(|v| Value::parse(&with_alpha(v)))
+            .collect(),
+        _ => {
+            let mut all: Vec<Value> = values.iter().map(|v| Value::parse(v)).collect();
+            // Nothing is nothing in any unit.
+            let is_zero = |v: &Value| v.numbers.iter().all(|n| *n == 0.0);
+            if let Some(form) = all.iter().find(|v| !is_zero(v)).map(|v| v.form.clone()) {
+                for value in all.iter_mut().filter(|v| is_zero(v)) {
+                    if without_units(&value.form) == without_units(&form) {
+                        value.form.clone_from(&form);
+                    }
+                }
+            }
+            all
+        }
     }
+}
+
+/// The form of lengths and shares, whatever they are counted in.
+fn without_units(form: &str) -> String {
+    let mut out = String::new();
+    let mut parts = form.split(HOLE);
+    out.extend(parts.next());
+    for part in parts {
+        out.push(HOLE);
+        let unit = |c: char| c.is_ascii_alphabetic() || c == '%';
+        out.push_str(part.trim_start_matches(unit));
+    }
+    out
+}
+
+/// `rgb(1, 2, 3)` as `rgba(1, 2, 3, 1)`.
+fn with_alpha(text: &str) -> String {
+    let mut parts = text.split("rgb(");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        match part.split_once(')') {
+            Some((numbers, rest)) => out.push_str(&format!("rgba({numbers}, 1){rest}")),
+            None => out.push_str(&format!("rgb({part}")),
+        }
+    }
+    out
 }
 
 /// `matrix(1, 0, 0, 1, 0, 12)` is `translateY(12px)`.
@@ -219,6 +263,12 @@ mod tests {
             texts("translate", &["0px 12px", "none"]),
             ["0px 12px", "0px 0px"]
         );
+        assert_eq!(
+            texts("background-color", &["rgba(0, 0, 0, 0)", "rgb(17, 17, 17)"]),
+            ["rgba(0, 0, 0, 0)", "rgba(17, 17, 17, 1)"]
+        );
+        assert_eq!(colours("rgba(17, 17, 17, 1)"), "#111111");
+        assert_eq!(texts("width", &["0px", "0.5%", "100%"])[0], "0%");
         assert_eq!(texts("scale", &["0.5", "none"]), ["0.5", "1"]);
         let path = Value::parse("path(\"M 0 272 C 1e-05 -3.25149 .5 8\")");
         assert_eq!(path.numbers, [0.0, 272.0, 1e-5, -3.25149, 0.5, 8.0]);

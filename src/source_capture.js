@@ -1,4 +1,6 @@
 async (limits) => {
+  // A page may have a class of its own that goes by one of these names.
+  const {Map, Set, Promise, Node} = window;
   // Old libraries teach lists to write themselves as text: this answer is JSON.
   for (const {prototype} of [Object, Array, String, Number]) delete prototype.toJSON;
   window.__mochiCapturedNodes=[];

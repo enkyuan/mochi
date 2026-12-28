@@ -4,6 +4,10 @@
 // every line a canvas draws, and before `operate.js`, whose node numbers it uses.
 (() => {
   if (window.top !== window || window.mochiScroll) return;
+  // A page may have a class of its own that goes by one of these names.
+  const { Map, Set, WeakMap, Promise, Node, MutationObserver } = window;
+  // Or put its own functions in the place of these.
+  const scrollTo = window.scrollTo.bind(window);
   const clock = performance.now.bind(performance);
   const later = setTimeout.bind(window);
   const paint = requestAnimationFrame.bind(window);
@@ -29,13 +33,17 @@
   const MOST_SHAPES = 4000;
   const { prototype: brush } = CanvasRenderingContext2D;
   const matrixOf = brush.getTransform;
+  /** `'12'` is a number here, too. */
+  const number = (value) => (typeof value === 'string' && value.trim() && Number.isFinite(Number(value)) ? Number(value) : value);
+  /** Such a call does nothing. */
+  const isVoid = (args) => args.some((value) => typeof value === 'number' && !Number.isFinite(value));
   /** Hear of a call before the canvas does. */
   const hear = (name, told) => {
     const original = brush[name];
     brush[name] = function (...args) {
       const drawing = drawingOf(this.canvas, '2d');
       try {
-        told(drawing, this, args);
+        if (!isVoid(args)) told(drawing, this, args.map(number));
       } catch {
         drawing.foreign ??= name;
       }
@@ -76,8 +84,10 @@
   hear('arc', (d, c, [x, y, r, from, to, back]) => {
     const [cx, cy] = placed(d, c, x, y);
     const radius = r * scaleOf(d.by);
-    if (Math.abs(to - from) >= 2 * Math.PI - 0.001) return void d.path.push({ circle: [cx, cy, radius] });
-    let turn = to - from;
+    // One that goes backwards may cut a hole.
+    const isRound = Math.abs(to - from) >= 2 * Math.PI - 0.001;
+    if (isRound && !back) return void d.path.push({ circle: [cx, cy, radius] });
+    let turn = isRound ? -2 * Math.PI : to - from;
     if (back && turn > 0) turn -= 2 * Math.PI;
     if (!back && turn < 0) turn += 2 * Math.PI;
     for (let step = 0; step <= 24; step++) {
@@ -101,12 +111,13 @@
       if (c.lineCap !== 'butt') shape.cap = c.lineCap;
       if (c.getLineDash().length) d.foreign ??= 'dashes';
     }
-    if (c.globalCompositeOperation !== 'source-over' || c.shadowBlur) d.foreign ??= 'compositing';
+    if (c.globalCompositeOperation !== 'source-over' || c.shadowBlur || (c.filter ?? 'none') !== 'none') d.foreign ??= 'compositing';
     d.shapes.push({ ...shape, path: path.map((part) => ({ ...part, points: part.points && [...part.points] })) });
   };
   for (const how of ['stroke', 'fill'])
     hear(how, (d, c, [other]) => {
       if (other instanceof Path2D) d.foreign ??= 'path';
+      else if (other === 'evenodd') d.foreign ??= other;
       else if (d.path.length) show(d, c, d.path, how);
     });
   const wipes = (d, c, [x, y, w, h]) => {
@@ -119,28 +130,61 @@
   };
   hear('clearRect', (d, c, args) => (wipes(d, c, args) ? wiped(d) : (d.foreign ??= 'clearRect')));
   hear('fillRect', (d, c, args) => {
-    if (c.globalAlpha === 1 && wipes(d, c, args)) wiped(d);
+    if (wipes(d, c, args)) {
+      if (c.globalAlpha === 1 && /^#/.test(c.fillStyle)) wiped(d);
+      // What was there before shows through, a little less every time.
+      else if (d.shapes.length) d.foreign ??= 'fading';
+    }
     show(d, c, [box(d, c, args)], 'fill');
   });
   hear('strokeRect', (d, c, args) => show(d, c, [box(d, c, args)], 'stroke'));
   for (const name of ['drawImage', 'putImageData', 'fillText', 'strokeText', 'clip', 'ellipse', 'arcTo', 'roundRect'])
     if (brush[name]) hear(name, (d) => (d.foreign ??= name));
   // A canvas that gets a size is empty.
+  const emptied = (canvas) => {
+    const drawing = drawings.get(canvas);
+    if (drawing) Object.assign(drawing, { shapes: [], path: [], by: null, foreign: null });
+  };
+  if (brush.reset) hear('reset', (_, c) => emptied(c.canvas));
+  const { prototype: canvasOf } = HTMLCanvasElement;
   for (const name of ['width', 'height']) {
-    const { get, set } = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, name);
-    Object.defineProperty(HTMLCanvasElement.prototype, name, {
+    const { get, set } = Object.getOwnPropertyDescriptor(canvasOf, name);
+    Object.defineProperty(canvasOf, name, {
       configurable: true,
       enumerable: true,
       get,
       set(value) {
-        const drawing = drawings.get(this);
-        if (drawing) Object.assign(drawing, { shapes: [], path: [], by: null, foreign: null });
+        emptied(this);
         set.call(this, value);
       },
     });
   }
+  const { setAttribute } = Element.prototype;
+  canvasOf.setAttribute = function (name, value) {
+    if (/^(width|height)$/i.test(name)) emptied(this);
+    setAttribute.call(this, name, value);
+  };
+  // Another one draws in its place, perhaps in a worker.
+  const { transferControlToOffscreen } = canvasOf;
+  if (transferControlToOffscreen)
+    canvasOf.transferControlToOffscreen = function () {
+      const other = transferControlToOffscreen.call(this);
+      drawingOf(this, 'offscreen');
+      return other;
+    };
+  // Sliders and the like go on after a while. How long the longest of them waits.
+  let waits = 0;
+  for (const name of ['setTimeout', 'setInterval']) {
+    const original = window[name];
+    window[name] = function (what, milliseconds, ...rest) {
+      if (milliseconds >= 1000 && milliseconds <= 10_000) waits = Math.max(waits, milliseconds);
+      return original.call(window, what, milliseconds, ...rest);
+    };
+  }
   // Without a graphics card a scene takes all the time there is, so it stops after a while.
   const DRAWING = 3000;
+  /** The page has left its top: a picture shows how a canvas was there. */
+  let hasLeft = false;
   let holds = false;
   for (const { prototype } of [window.WebGLRenderingContext, window.WebGL2RenderingContext].filter(Boolean))
     for (const name of Object.getOwnPropertyNames(prototype)) {
@@ -154,7 +198,7 @@
         drawing.drew = true;
         original.apply(this, args);
         // What was drawn is gone after the picture, unless it is taken in the same one.
-        if (!drawing.taking) {
+        if (!drawing.taking && !(hasLeft && drawing.copy)) {
           drawing.taking = true;
           queueMicrotask(() => {
             drawing.taking = false;
@@ -165,7 +209,7 @@
     }
   let taken = 0;
   function take(canvas, drawing) {
-    if (clock() - (drawing.at ?? -1000) < 700 || taken > 40) return;
+    if (clock() - (drawing.at ?? -1000) < 700 || taken > 40 || !canvas.width || !canvas.height) return;
     drawing.at = clock();
     taken++;
     const copy = (drawing.copy ??= document.createElement('canvas'));
@@ -180,7 +224,7 @@
   /** Properties that change nothing around the element. */
   const LOOKS = [
     'opacity', 'visibility', 'transform', 'translate', 'scale', 'rotate', 'clip-path', 'filter', 'backdrop-filter',
-    'background-color', 'color', 'border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color',
+    'background-color', 'background-image', 'background-size', 'background-position', 'color', 'border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color',
     'box-shadow', 'stroke-dashoffset', 'stroke-dasharray', 'stroke', 'fill', 'stroke-opacity', 'fill-opacity',
     'cx', 'cy', 'r', 'd',
   ];
@@ -188,6 +232,7 @@
   const LAYOUT = [
     'display', 'position', 'width', 'height', 'max-height', 'max-width', 'min-height', 'top', 'right', 'bottom', 'left',
     'padding-top', 'padding-right', 'padding-bottom', 'padding-left', 'margin-top', 'margin-bottom', 'border-radius',
+    'border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width',
     'font-size', 'column-gap', 'row-gap',
   ];
   const INHERITED = new Set(['visibility', 'color', 'stroke-dashoffset', 'stroke-dasharray', 'stroke', 'fill', 'stroke-opacity', 'fill-opacity', 'font-size']);
@@ -243,7 +288,7 @@
       // What a class changes, it may change anywhere; a style or the shape of a drawing is its own.
       if (!STATES.has(attributeName) && !/^(data|aria)-/.test(attributeName)) continue;
       everywhere = true;
-      for (const below of [...target.querySelectorAll('*')].slice(0, 400)) if (places.has(below)) touched.add(places.get(below));
+      for (const below of [...target.querySelectorAll('*')].slice(0, 5000)) if (places.has(below)) touched.add(places.get(below));
     }
   };
   const observer = new MutationObserver(heard);
@@ -257,6 +302,8 @@
     everywhere = false;
     const changing = watched();
     for (const i of all ? elements.keys() : changing) {
+      // What was taken away has no look.
+      if (!elements[i].isConnected) continue;
       const [was, is] = [now[i], lookOf(elements[i])];
       LOOKS.forEach((name, at) => {
         if (is[at] !== was.looks[at] && !restless.has(nameOf(i, name))) out.push([i, name, was.looks[at], is[at]]);
@@ -264,6 +311,7 @@
       was.looks = is;
     }
     for (const i of changing) {
+      if (!elements[i].isConnected) continue;
       const was = now[i];
       const [layout, custom] = [layoutOf(elements[i]), customOf(elements[i])];
       for (const [old, is] of [[was.layout, layout], [was.custom, custom]])
@@ -333,16 +381,22 @@
   }
 
   /** Which looks only follow from a custom property that a script writes on an element around them. */
-  let asked = 0;
+  const asked = new Map();
   function follow(y) {
     const fresh = [...tracks.values()].filter(({ down }) => down.at(-1)[0] === y);
     const causes = fresh.filter(({ name }) => name.startsWith('--'));
-    if (!causes.length || asked > 12) return;
-    asked++;
-    const rest = document.createElement('style');
-    rest.textContent = '*, ::before, ::after { transition: none !important }';
-    document.head.append(rest);
-    const others = fresh.filter(({ name }) => !name.startsWith('--'));
+    if (!causes.length) return;
+    const others = fresh.filter(({ i, name }) => {
+      const key = nameOf(i, name);
+      const times = asked.get(key) ?? 0;
+      asked.set(key, times + 1);
+      return !name.startsWith('--') && !derived.has(key) && times < 3;
+    });
+    if (!others.length) return;
+    const still = new CSSStyleSheet();
+    still.replaceSync('*, ::before, ::after { transition: none !important }');
+    const sheets = [...document.adoptedStyleSheets];
+    document.adoptedStyleSheets = [...sheets, still];
     const read = ({ i, name }) =>
       LOOKS.includes(name) ? plain(name, getComputedStyle(elements[i]).getPropertyValue(name)) : String(elements[i].computedStyleMap().get(name) ?? '');
     const before = others.map(read);
@@ -352,7 +406,7 @@
     });
     for (const { i, name, down } of causes) elements[i].style.setProperty(name, down.at(-1)[1]);
     others.forEach(read);
-    rest.remove();
+    document.adoptedStyleSheets = sheets;
   }
 
   // ----- the frames of the canvases -----------------------------------------------------------
@@ -401,7 +455,7 @@
       let frame = frameOf(canvas, drawing);
       if (!frame) {
         known.foreign = drawing.kind === '2d' ? drawing.foreign : drawing.kind;
-        if (drawing.kind === '2d') take(canvas, drawing);
+        if (!/^webgl/.test(drawing.kind) && !drawing.copy) take(canvas, drawing);
         continue;
       }
       if (!frame.length || known.alive > 2 || known.frames.at(-1)?.text === written(frame)) continue;
@@ -426,6 +480,31 @@
   const furthest = () => Math.max(0, document.documentElement.scrollHeight - innerHeight);
   const go = (y) => scrollTo({ top: y, behavior: 'instant' });
 
+  /**
+   * What goes on after a while although nobody scrolls: the slides of a slider, one after the other.
+   * Its other slides will do the same.
+   */
+  async function idle() {
+    const until = clock() + (waits && waits + 700);
+    while (clock() < until) {
+      await pause(200);
+      for (const [i, name] of differences()) {
+        restless.add(nameOf(i, name));
+        for (const { localName, parentElement } of [elements[i]])
+          for (const other of parentElement?.children ?? [])
+            if (other.localName === localName && places.has(other)) restless.add(nameOf(places.get(other), name));
+      }
+    }
+  }
+  /** Is there something else in the page that is scrolled instead of it? */
+  const scrollsInside = () =>
+    furthest() < innerHeight / 4 &&
+    elements.some((element) => {
+      const { clientHeight, clientWidth, scrollHeight } = element;
+      const isLarge = clientHeight > innerHeight / 2 && clientWidth > innerWidth / 2 && scrollHeight > clientHeight * 1.25;
+      return isLarge && element !== document.documentElement && /auto|scroll/.test(getComputedStyle(element).overflowY);
+    });
+
   /** `node`: the number of an element in the snapshot. */
   async function run(numbered, milliseconds) {
     const end = clock() + milliseconds;
@@ -442,14 +521,21 @@
     await settle('first', 0, clock() + 6000);
     await pause(500);
     for (const [i, name] of differences()) restless.add(nameOf(i, name));
+    await idle();
     await drawn(0, 4000);
     const boxes = elements.map((element) => element.getBoundingClientRect());
     const top = scrollY;
+    hasLeft = true;
     let y = 0;
     let isWhole = true;
     // Many headers change as soon as the page is not at its top.
     const first = [2, 12, 28, 50];
-    while (y < furthest()) {
+    while (true) {
+      if (y >= furthest()) {
+        // Some pages get longer at their end.
+        if (y) await pause(700);
+        if (y >= furthest()) break;
+      }
       if (clock() > end) {
         isWhole = false;
         break;
@@ -470,7 +556,7 @@
       await settle('up', y, back);
     }
     observer.disconnect();
-    return { bottom, isWhole, isBack: y <= 0, boxes, top };
+    return { bottom, isWhole: isWhole && !scrollsInside(), isInside: scrollsInside(), isBack: y <= 0, boxes, top };
   }
   const STEP = 50;
 
@@ -551,7 +637,7 @@
     });
   }
 
-  function result({ bottom, isWhole, isBack, boxes, top }) {
+  function result({ bottom, isWhole, isInside, isBack, boxes, top }) {
     const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)] ?? 0;
     const out = [];
     for (const [key, track] of tracks) {
@@ -572,11 +658,21 @@
     for (const [canvas, { frames, alive, foreign }] of canvases) {
       const [i, drawing] = [places.get(canvas), drawings.get(canvas)];
       const one = { node: now[i].id, width: round(canvas.clientWidth), height: round(canvas.clientHeight), alive: alive > 0, frames: [], picture: null, why: foreign };
-      if (frames.length) one.frames = JSON.parse(written(framesOf(frames), fine));
-      else if (drawing.copy) one.picture = drawing.copy.toDataURL('image/webp', 0.86);
+      if (frames.some(({ frame }) => !numbersOf(frame).every(Number.isFinite))) one.why = 'no numbers';
+      else if (frames.length) one.frames = JSON.parse(written(framesOf(frames), fine));
+      else if (drawing.copy)
+        try {
+          one.picture = drawing.copy.toDataURL('image/webp', 0.86);
+        } catch {
+          // The browser gives nobody the pixels of an image from another site.
+          one.why = 'image of another site';
+        }
       pictures.push(one);
     }
-    return { bottom, whole: isWhole, back: isBack, restless: restless.size, tracks: out, boxes: [...around.values()], canvases: pictures };
+    for (const canvas of drawings.keys())
+      if (places.has(canvas) && !canvases.has(canvas))
+        pictures.push({ node: now[places.get(canvas)].id, width: 0, height: 0, alive: false, frames: [], picture: null, why: 'never in sight' });
+    return { bottom, whole: isWhole, inside: isInside, back: isBack, restless: restless.size, tracks: out, boxes: [...around.values()], canvases: pictures };
   }
 
   let answer = null;

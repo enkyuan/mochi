@@ -15,9 +15,13 @@ use tower_http::services::ServeDir;
 
 const SIZES: [&str; 2] = ["1440x900", "375x812"];
 
-/// Serve the test site on a free port of this machine; the address ends with a slash.
-async fn serve() -> String {
-    let site = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/site");
+/// The test site.
+fn site() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/site")
+}
+
+/// Serve a folder on a free port of this machine; the address ends with a slash.
+async fn serve(site: std::path::PathBuf) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let app = Router::new().fallback_service(ServeDir::new(site));
@@ -36,7 +40,7 @@ fn project(out: &Path) -> Project {
     assemble(out, &options).unwrap()
 }
 
-/// Clone the page `story` of the test site.
+/// Clone one page.
 fn clone(url: &str, out: &Path) {
     let options = crawl::Options {
         max_pages: 1,
@@ -46,7 +50,7 @@ fn clone(url: &str, out: &Path) {
     };
     let viewports: Vec<Viewport> = SIZES.iter().map(|v| v.parse().unwrap()).collect();
     let report = crawl::clone_with_controls(
-        &format!("{url}scroll/story/"),
+        url,
         out,
         &options,
         &crawl::PipelineOptions::default(),
@@ -92,7 +96,7 @@ impl Page {
 #[tokio::test]
 #[ignore = "requires Chromium"]
 async fn scrolling_a_page_is_recorded_and_written_as_motions() {
-    let url = serve().await;
+    let url = serve(site()).await;
     let done = tokio::task::spawn_blocking(move || check(&url));
     done.await.unwrap();
 }
@@ -100,7 +104,7 @@ async fn scrolling_a_page_is_recorded_and_written_as_motions() {
 fn check(url: &str) {
     let root = tempfile::tempdir().unwrap();
     let out = root.path().join("story");
-    clone(url, &out);
+    clone(&format!("{url}scroll/story/"), &out);
     let report = evidence::inspect(&out).unwrap();
     assert_eq!(report.motion.len(), 2, "{:?}", report.motion);
     for size in SIZES {
@@ -227,4 +231,87 @@ fn check(url: &str) {
             .iter()
             .any(|g| g.contains("were not scrolled"))
     );
+}
+
+/// A page whose scripts have names and habits of their own.
+const ODD: &str = r##"<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width"><title>Odd</title><link rel="icon" href="data:,"><style>
+*{box-sizing:border-box}body{margin:0;font:16px/1.5 sans-serif}
+.top{position:fixed;inset:0 0 auto;height:60px;background:#fff;transition:transform .2s}
+.top.away{transform:translateY(-60px)}
+.bar{position:fixed;top:0;left:0;height:4px;width:0;background:#c30}
+.slides{padding-top:80px}.slide{height:20px;opacity:.3}.slide.on{opacity:1}
+section{height:900px;padding:60px}
+.card{opacity:0;transform:translateY(40px);transition:opacity .3s,transform .3s}
+.card.in{opacity:1;transform:none}
+</style><script>class Map{} function scrollTo(name){document.querySelector(name).focus()}</script></head><body>
+<header class="top">Odd</header><div class="bar"></div>
+<div class="slides"><p class="slide on">One</p><p class="slide">Two</p><p class="slide">Three</p></div>
+<canvas id="ring" width="200" height="100"></canvas>
+<section><p class="card">First</p></section><section><p class="card">Second</p></section>
+<section><p class="card">Third</p></section>
+<details><summary>More</summary><p class="card">Fourth</p></details>
+<script>
+const all = (s) => [...document.querySelectorAll(s)];
+document.body.className = innerWidth < 800 ? 'small' : 'large';
+const seen = new IntersectionObserver((es) => es.forEach((e) => e.isIntersecting && e.target.classList.add('in')));
+all('.card').forEach((e) => seen.observe(e));
+let last = 0;
+addEventListener('scroll', () => {
+  document.querySelector('.top').classList.toggle('away', scrollY > last && scrollY > 100);
+  last = scrollY;
+  document.querySelector('.bar').style.width = 100 * scrollY / (document.documentElement.scrollHeight - innerHeight) + '%';
+});
+let at = 0;
+setInterval(() => { at = (at + 1) % 3; all('.slide').forEach((e, i) => e.classList.toggle('on', i === at)); }, 2500);
+const g = document.getElementById('ring').getContext('2d');
+g.lineTo(NaN, 3); g.arc(50, 50, 40, 0, 7); g.arc(50, 50, 20, 0, 7); g.fill('evenodd');
+</script></body></html>"##;
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires Chromium; explicit opt-in never downloads"]
+async fn an_odd_page_is_scrolled_as_well() {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("index.html"), ODD).unwrap();
+    let url = serve(folder.path().to_owned()).await;
+    let done = tokio::task::spawn_blocking(move || check_odd(&url));
+    done.await.unwrap();
+}
+
+fn check_odd(url: &str) {
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("odd");
+    clone(url, &out);
+    for size in SIZES {
+        let page = Page::load(&out, size);
+        assert!(page.motion.issues.is_empty(), "{:?}", page.motion.issues);
+        assert!(page.motion.whole && page.motion.back, "{size}");
+        // Nobody scrolls for the slides to change.
+        assert!(page.tracks("slide", "opacity").is_empty(), "{size}");
+        assert!(page.tracks("card", "opacity").len() >= 2, "{size}");
+        let canvas = &page.motion.canvases[0];
+        assert_eq!(canvas.why.as_deref(), Some("evenodd"));
+        assert!(canvas.picture.is_some(), "{size}");
+    }
+    let written = project(&out);
+    let text = |path: &str| String::from_utf8_lossy(&written.files[path]).into_owned();
+    let motions = text("src/motion/home.ts");
+    println!("{motions}");
+    // The header comes back wherever the page is scrolled up, the bar is about all of the page.
+    assert!(motions.contains("back: 'up'"));
+    assert!(motions.contains("scene: 'whole-page'"));
+    assert!(motions.contains("scrub: [[0, 0], [1, 1]]"));
+    let markup: String = (written.files.iter())
+        .filter(|(path, _)| path.ends_with(".tsx"))
+        .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
+        .collect();
+    // The class of the page is another one on a phone, and still it is there.
+    assert!(!markup.contains("max-[800px]:hidden"), "{markup}");
+    // Nobody saw the last card, in its closed panel: it appears like the others.
+    let before = markup.split("Fourth").next().unwrap();
+    let tag = &before[before.rfind('<').unwrap()..];
+    assert_eq!(tag.trim_end(), "<CardText>", "{markup}");
+    let card = markup.split("function CardText").nth(1).unwrap();
+    let card = card.split("\n}").next().unwrap();
+    assert!(card.contains("data-motion=\"rise\""), "{card}");
 }

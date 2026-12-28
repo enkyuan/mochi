@@ -1,4 +1,6 @@
 (() => {
+  // A page may have a class of its own that goes by one of these names.
+  const { Map, Set, Node } = window;
   const nodes = [], styles = [], styleIds = new Map();
   const attributes = ['id', 'class', 'role', 'type', 'name', 'href', 'src', 'alt', 'title',
     'aria-label', 'aria-labelledby', 'aria-describedby', 'aria-expanded', 'aria-pressed',

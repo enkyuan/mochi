@@ -78,6 +78,12 @@ struct Sibling {
     kind: String,
     /// What must match for two elements to be the same one.
     key: String,
+    tag: String,
+    classes: BTreeSet<String>,
+    /// What it is called and leads to.
+    identity: String,
+    /// See [`Tree::said`].
+    said: u64,
     /// All that tells it from others of one key: variants, what scripts know it by, its text.
     marks: BTreeSet<String>,
 }
@@ -91,12 +97,12 @@ fn siblings(tree: &dyn Tree, parent: usize) -> Vec<Sibling> {
         };
         let classes: Vec<&str> = attr("class").split_ascii_whitespace().collect();
         let stable: BTreeSet<String> = classes.iter().filter_map(|c| stable_class(c)).collect();
-        let stable: Vec<String> = stable.into_iter().collect();
-        let kind = format!("{}|{}", tree.tag_of(node), stable.join("."));
-        let mut key = kind.clone();
+        let names: Vec<&str> = stable.iter().map(String::as_str).collect();
+        let kind = format!("{}|{}", tree.tag_of(node), names.join("."));
+        let mut identity = String::new();
         for name in ["id", "role", "href", "src", "type", "name", "for", "alt"] {
-            key.push('|');
-            key.push_str(attr(name));
+            identity.push('|');
+            identity.push_str(attr(name));
         }
         let data = attributes.iter().filter(|(n, _)| n.starts_with("data-"));
         let marks = (classes.iter().map(|c| (*c).to_owned()))
@@ -105,12 +111,32 @@ fn siblings(tree: &dyn Tree, parent: usize) -> Vec<Sibling> {
             .collect();
         Sibling {
             node,
+            key: format!("{kind}{identity}"),
             kind,
-            key,
+            tag: tree.tag_of(node).to_owned(),
+            classes: stable,
+            identity,
+            said: tree.said(node),
             marks,
         }
     };
     tree.below(parent).into_iter().map(one).collect()
+}
+
+impl Sibling {
+    /// How much an element is like one whose classes differ, 0 if they are not the same: a script
+    /// says with a class how wide the window is or what was scrolled to. They say the same, or
+    /// have most classes in common. A page has one `<body>`.
+    fn likeness(&self, other: &Sibling) -> usize {
+        if self.tag != other.tag || self.identity != other.identity {
+            return 0;
+        }
+        let same = self.classes.intersection(&other.classes).count();
+        let all = self.classes.union(&other.classes).count();
+        let says = self.said != 0 && self.said == other.said;
+        let is_same = says || 2 * same >= all || self.tag == "body";
+        usize::from(is_same) * (1 + usize::from(says) * 1000 + 100 * same / all.max(1))
+    }
 }
 
 /// Which elements of two snapshots are the same.
@@ -141,19 +167,54 @@ pub fn align(a: &dyn Tree, b: &dyn Tree, sure: bool) -> Aligned {
         let (ca, cb) = (siblings(a, x), siblings(b, y));
         let count = |all: &[Sibling], key: &str| all.iter().filter(|s| s.key == key).count();
         let mut paired = vec![false; ca.len()];
-        for (i, j) in common(&ca, &cb) {
+        let pairs = common(&ca, &cb);
+        let mut taken: Vec<bool> = cb.iter().map(|_| false).collect();
+        for (i, j) in pairs {
             if !sure || count(&ca, &ca[i].key) >= count(&cb, &cb[j].key) {
                 stack.push((ca[i].node, cb[j].node));
                 paired[i] = true;
+                taken[j] = true;
             }
         }
-        let count = |all: &[Sibling], kind: &str| all.iter().filter(|s| s.kind == kind).count();
-        let mut more: BTreeMap<&str, usize> = BTreeMap::new();
-        for s in &ca {
-            let than = count(&cb, &s.kind);
-            more.insert(&s.kind, count(&ca, &s.kind).saturating_sub(than));
+        // Then those that only differ in their classes, or that their text tells from the others.
+        let free =
+            |marked: &[bool]| -> Vec<usize> { (0..marked.len()).filter(|i| !marked[*i]).collect() };
+        // Of long lists that have nothing in common, nobody can say.
+        let few = free(&paired).len() * free(&taken).len() <= 10_000;
+        for i in free(&paired).into_iter().filter(|_| few) {
+            let like = |j: &usize| {
+                let (a, b) = (&ca[i], &cb[*j]);
+                let is_told = a.key != b.key || (a.said != 0 && a.said == b.said);
+                usize::from(is_told) * a.likeness(b)
+            };
+            let best = free(&taken).into_iter().rev().filter(|j| like(j) > 0);
+            let Some(j) = best.max_by_key(like) else {
+                continue;
+            };
+            let as_much = |n: &usize| *n == like(&j);
+            let here = free(&paired).into_iter();
+            let here = here.filter(|i| as_much(&ca[*i].likeness(&cb[j])));
+            let there = free(&taken).iter().filter(|j| as_much(&like(j))).count();
+            if !sure || here.count() >= there {
+                stack.push((ca[i].node, cb[j].node));
+                paired[i] = true;
+                taken[j] = true;
+            }
         }
-        for i in (0..ca.len()).rev().filter(|i| !paired[*i]) {
+        let count = |all: &[Sibling], left: &[usize], kind: &str| {
+            left.iter().filter(|i| all[**i].kind == kind).count()
+        };
+        let (left, new) = (free(&paired), free(&taken));
+        let mut more: BTreeMap<&str, usize> = BTreeMap::new();
+        for s in left.iter().map(|i| &ca[*i]) {
+            let than = count(&cb, &new, &s.kind);
+            more.insert(&s.kind, count(&ca, &left, &s.kind).saturating_sub(than));
+        }
+        for i in left.into_iter().rev() {
+            // What might be there under other classes is better shown than lost.
+            if new.iter().any(|j| ca[i].likeness(&cb[*j]) > 0) {
+                continue;
+            }
             if let Some(left) = more.get_mut(ca[i].kind.as_str()).filter(|n| **n > 0) {
                 *left -= 1;
                 out.gone.insert(ca[i].node);
@@ -288,6 +349,28 @@ mod tests {
         assert!(gone.is_empty());
         let (all, two) = (["p.a: A", "p.a: B", "p.a: C"], ["p.a: B", "p.a: D"]);
         assert_eq!(of(&all, &two, true).0, [(2, 1), (3, 2)]);
+    }
+
+    #[test]
+    fn an_element_with_other_classes_is_still_there() {
+        let wide = [
+            "p.card in: A",
+            "p.card in: B",
+            "p.card: C",
+            "div.inline: Next",
+            "nav.wide: X",
+        ];
+        let small = [
+            "p.card: A",
+            "p.card: B",
+            "p.card: C",
+            "div.stacked: Next",
+            "nav.small: Y",
+        ];
+        let (pairs, gone) = of(&wide, &small, true);
+        assert_eq!(pairs, [(1, 1), (2, 2), (3, 3), (4, 4)]);
+        // The one that says something else is another one.
+        assert_eq!(gone, [5]);
     }
 
     #[test]

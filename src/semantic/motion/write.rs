@@ -1,4 +1,6 @@
 //! Writes the motions of all pages: one name for elements that move alike, on whichever page.
+use super::course::Back;
+use super::scenes::Scene;
 use super::{Drawn, Found, Look, Moves, NEAR, Play, Taken, Way, shapes, value};
 use crate::evidence::motion::{Canvas, Part, Shape};
 use crate::semantic::components::words;
@@ -159,10 +161,11 @@ pub fn write(
             .attributes
             .push((*node, "data-scene".into(), name.clone()));
     }
-    let scene_name = |page: usize, node: NodeId, scene: Option<NodeId>| match scene {
-        None => Some("page".to_owned()),
-        Some(scene) if scene == node => None,
-        Some(scene) => Some(scenes[&(page, scene)].clone()),
+    let scene_name = |page: usize, node: NodeId, scene: Scene| match scene {
+        Scene::Page => Some("page".to_owned()),
+        Scene::WholePage => Some("whole-page".to_owned()),
+        Scene::Element(scene) if scene == node => None,
+        Scene::Element(scene) => Some(scenes[&(page, scene)].clone()),
     };
     let mut groups: Vec<Group> = Vec::new();
     for moves in found.iter_mut().flat_map(|f| std::mem::take(&mut f.moves)) {
@@ -178,10 +181,10 @@ pub fn write(
             *width = from(page, *width);
         }
         let scene = scene_name(page, node, scene);
-        let near = if scene.as_deref() == Some("page") {
-            50.0
-        } else {
-            NEAR
+        let near = match scene.as_deref() {
+            Some("page") => 50.0,
+            Some("whole-page") => 0.02,
+            _ => NEAR,
         };
         let known = groups.iter_mut().find(|g| {
             let close =
@@ -223,13 +226,13 @@ pub fn write(
             continue;
         };
         let mut choices = vec![verb.clone()];
-        if let Some(scene) = &group.scene {
+        if let Some(scene) = group.scene.as_deref().filter(|s| *s != "whole-page") {
             choices.push(format!("{scene}-{verb}"));
         }
         let name = taken.name(&choices);
-        let in_pixels = group.scene.as_deref() == Some("page");
+        let parts = parts_of(group.scene.as_deref());
         for (page, node, at) in &group.places {
-            let at: Vec<String> = at.iter().map(|at| place(*at, in_pixels)).collect();
+            let at: Vec<String> = at.iter().map(|at| place(*at, parts)).collect();
             let attributes = &mut out.pages[*page].attributes;
             attributes.push((*node, "data-motion-at".into(), at.join(" ")));
         }
@@ -261,7 +264,8 @@ pub fn write(
     for drawn in found.iter().flat_map(|f| &f.drawn) {
         let (ns, doc) = pages[drawn.page];
         let name = taken.name(&[canvas_name(doc, drawn.node)]);
-        let scene = scene_name(drawn.page, drawn.node, drawn.scene);
+        let scene = drawn.scene.map_or(Scene::Page, Scene::Element);
+        let scene = scene_name(drawn.page, drawn.node, scene);
         let text = draw(
             &name,
             ns,
@@ -478,14 +482,18 @@ fn canvas_name(doc: &Doc, node: NodeId) -> String {
 fn name_scenes(pages: &[(&str, &Doc)], found: &[Found]) -> BTreeMap<(usize, NodeId), String> {
     let all = |page: usize| {
         let found = &found[page];
-        let moves = found.moves.iter().map(|m| (m.node, m.scene));
+        let element = |scene: Scene| match scene {
+            Scene::Element(node) => Some(node),
+            Scene::Page | Scene::WholePage => None,
+        };
+        let moves = found.moves.iter().map(move |m| (m.node, element(m.scene)));
         let drawn = found.drawn.iter().map(|d| (d.node, d.scene));
         moves
             .chain(drawn)
             .filter_map(|(node, scene)| Some((node, scene.filter(|s| *s != node)?)))
     };
-    // `page` is where a page starts.
-    let mut taken = Taken(BTreeSet::from(["page".to_owned()]));
+    // `page` is where a page starts, `whole-page` all of it.
+    let mut taken = Taken(["page", "whole-page"].map(str::to_owned).into());
     let mut of_class: BTreeMap<String, String> = BTreeMap::new();
     let mut out: BTreeMap<(usize, NodeId), String> = BTreeMap::new();
     for (page, (_, doc)) in pages.iter().enumerate() {
@@ -568,9 +576,18 @@ fn verb(play: &Play) -> String {
 // ----- code -----------------------------------------------------------------------------------
 
 fn look(look: &Look) -> String {
+    look_with(look, &value::colours)
+}
+
+/// A look that is mixed with others: number by number, so its colours stay numbers.
+fn mixed(look: &Look) -> String {
+    look_with(look, &str::to_owned)
+}
+
+fn look_with(look: &Look, written: &dyn Fn(&str) -> String) -> String {
     let value = |v: &String| match v.parse::<f64>() {
         Ok(_) => v.clone(),
-        Err(_) => ts_string(&value::colours(v)),
+        Err(_) => ts_string(&written(v)),
     };
     let all: Vec<String> = look
         .iter()
@@ -579,12 +596,17 @@ fn look(look: &Look) -> String {
     format!("{{ {} }}", all.join(", "))
 }
 
-fn place(at: f64, in_pixels: bool) -> String {
-    let at = if in_pixels {
-        at.round()
-    } else {
-        (at * 100.0).round() / 100.0
-    };
+/// In how many parts a place is counted: pixels of the page, or hundredths of a window.
+fn parts_of(scene: Option<&str>) -> f64 {
+    match scene {
+        Some("page") => 1.0,
+        Some("whole-page") => 1000.0,
+        _ => 100.0,
+    }
+}
+
+fn place(at: f64, parts: f64) -> String {
+    let at = (at * parts).round() / parts;
     format!("{}", if at == 0.0 { 0.0 } else { at })
 }
 
@@ -637,15 +659,15 @@ fn fields(
     indent: usize,
 ) -> String {
     let mut lines = Vec::new();
-    let in_pixels = group.scene.as_deref() == Some("page");
+    let parts = parts_of(group.scene.as_deref());
     let by_width = |at: f64, of: &dyn Fn(&Play) -> Option<f64>| -> String {
         let all = widths
             .iter()
-            .filter_map(|(w, p)| Some((*w, place(of(p)?, in_pixels))));
+            .filter_map(|(w, p)| Some((*w, place(of(p)?, parts))));
         let mut all: Vec<(u32, String)> = all.collect();
         all.dedup_by(|next, before| next.1 == before.1);
         match all.as_slice() {
-            [] => place(at, in_pixels),
+            [] => place(at, parts),
             [(_, one)] => one.clone(),
             all => {
                 let all: Vec<String> = all.iter().map(|(w, at)| format!("{w}: {at}")).collect();
@@ -657,7 +679,11 @@ fn fields(
         lines.push(format!("scene: {}", ts_string(scene)));
     }
     if !play.from.is_empty() {
-        lines.push(format!("from: {}", look(&play.from)));
+        let from = match play.course {
+            Way::Steps(_) => look(&play.from),
+            _ => mixed(&play.from),
+        };
+        lines.push(format!("from: {from}"));
     }
     let stops = |all: Vec<String>| -> String {
         let line = all.join(", ");
@@ -684,21 +710,28 @@ fn fields(
             }
         }
         Way::Shares(all) => {
-            lines.push(format!("to: {}", look(&play.to)));
-            let all = all.iter().map(|(at, share)| {
-                format!("[{}, {}]", place(*at, in_pixels), value::short(*share))
-            });
+            lines.push(format!("to: {}", mixed(&play.to)));
+            let all = all
+                .iter()
+                .map(|(at, share)| format!("[{}, {}]", place(*at, parts), value::short(*share)));
             lines.push(format!("scrub: {}", stops(all.collect())));
         }
         Way::Looks(all) => {
             let all = all
                 .iter()
-                .map(|(at, l)| format!("[{}, {}]", place(*at, in_pixels), look(l)));
+                .map(|(at, l)| format!("[{}, {}]", place(*at, parts), mixed(l)));
             lines.push(format!("scrub: {}", stops(all.collect())));
         }
     }
     if let Some(back) = play.back {
-        lines.push(format!("back: {}", by_width(back, &|p| p.back)));
+        let at = |p: &Play| match p.back {
+            Some(Back::At(at)) => Some(at),
+            _ => None,
+        };
+        lines.push(match back {
+            Back::At(back) => format!("back: {}", by_width(back, &at)),
+            Back::Up => "back: 'up'".to_owned(),
+        });
     }
     if play.once {
         lines.push("once: true".into());

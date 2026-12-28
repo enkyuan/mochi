@@ -916,7 +916,7 @@ pub fn capture_page(
                     "reconstruction/surfaces/page-{page:05}-{}x{}-node-{node}.png",
                     viewport.width, viewport.height
                 );
-                let pixels=tab.evaluate(&format!("(()=>{{const element=window.__mochiCapturedNodes?.[{node}];if(element?.localName!=='canvas')return null;try{{return element.toDataURL('image/png')}}catch{{return null}}}})()"),false).context("read isolated canvas pixels")?.value.and_then(|value|value.as_str().map(str::to_owned));
+                let pixels=tab.evaluate(&format!("(()=>{{const element=window.__mochiCapturedNodes?.[{node}];if(element?.localName!=='canvas'||!element.width||!element.height)return null;try{{return element.toDataURL('image/png')}}catch{{return null}}}})()"),false).context("read isolated canvas pixels")?.value.and_then(|value|value.as_str().map(str::to_owned));
                 let png = if let Some(data) = pixels {
                     use base64::Engine;
                     ensure!(data.len() <= 90 * 1024 * 1024, "canvas encoding byte limit");

@@ -1,7 +1,7 @@
 // Drawings whose shapes depend on the width of the window. The markup has the shapes of one width;
 // `src/data` says what is different at the others.
 import { useEffect } from 'react'
-import { forWidth } from './scroll'
+import { forWidth, whenAdded } from './scroll'
 
 /** By shape, such as `path 3` for the third path of the drawing: its attributes. */
 type Shapes = Record<string, Record<string, string>>
@@ -29,6 +29,7 @@ function shapeOf(drawing: SVGElement, name: string): SVGElement | undefined {
 
 function fit(drawings: Drawings): () => void {
   let shown: Shapes[] = []
+  let known: SVGElement[] = []
   let undo: (() => void)[] = []
   const reset = () => {
     for (const back of undo.reverse()) back()
@@ -37,9 +38,10 @@ function fit(drawings: Drawings): () => void {
   const update = () => {
     const elements = [...document.querySelectorAll<SVGElement>('[data-shapes]')]
     const wanted = elements.map((element) => forWidth(drawings[element.dataset.shapes ?? ''] ?? {}) ?? {})
-    if (wanted.length === shown.length && wanted.every((shapes, i) => shapes === shown[i])) return
+    if (wanted.length === shown.length && wanted.every((shapes, i) => shapes === shown[i] && elements[i] === known[i])) return
     reset()
     shown = wanted
+    known = elements
     for (const [i, element] of elements.entries()) {
       for (const [name, attributes] of Object.entries(wanted[i])) {
         const shape = shapeOf(element, name)
@@ -49,9 +51,10 @@ function fit(drawings: Drawings): () => void {
       }
     }
   }
-  update()
+  const stopFinding = whenAdded(update)
   addEventListener('resize', update)
   return () => {
+    stopFinding()
     removeEventListener('resize', update)
     reset()
   }

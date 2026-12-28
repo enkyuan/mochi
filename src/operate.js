@@ -6,7 +6,10 @@
 (() => {
   if (window.top !== window || window.mochiOperate) return;
 
-  // A page may put its own functions in the place of these.
+  // A page may have a class of its own that goes by one of these names.
+  const { Map, Set, WeakMap, Promise, Node, MutationObserver } = window;
+  // Or put its own functions in the place of these.
+  const scrollTo = window.scrollTo.bind(window);
   const clock = performance.now.bind(performance);
   const later = setTimeout.bind(window);
   const paint = requestAnimationFrame.bind(window);

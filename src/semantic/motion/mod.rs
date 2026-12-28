@@ -7,8 +7,8 @@ pub mod shapes;
 mod value;
 mod write;
 
-use self::course::{Change, Course};
-use self::scenes::{Place, Seen, scene_of};
+use self::course::{Back, Change, Course};
+use self::scenes::{Place, Scene, Seen, scenes_of};
 use self::shapes::Shaped;
 use self::value::Value;
 use crate::evidence::{self, Capture, Content, Node, motion::Motion};
@@ -34,7 +34,7 @@ pub struct Play {
     pub from: Look,
     pub to: Look,
     pub course: Way,
-    pub back: Option<f64>,
+    pub back: Option<Back>,
     pub once: bool,
 }
 
@@ -51,8 +51,8 @@ pub enum Way {
 pub struct Moves {
     pub page: usize,
     pub node: NodeId,
-    /// The element that places are measured from; `None`: the top of the page.
-    pub scene: Option<NodeId>,
+    /// What places are measured from.
+    pub scene: Scene,
     /// By the width of the window; one for all of them where they agree.
     pub plays: Vec<(u32, Option<Play>)>,
     pub delay: u32,
@@ -192,14 +192,33 @@ pub fn find(
             continue;
         };
         found.scrolled = true;
-        if !motion.whole {
-            found.gaps.push(format!(
-                "motion: at {width} pixels the page was only scrolled for {} pixels, so what is further down stays at rest",
-                motion.bottom
-            ));
+        for issue in &motion.issues {
+            found.gaps.push(match issue.code.as_str() {
+                evidence::motion::FAILED => format!(
+                    "motion: at {width} pixels the page could not be scrolled ({}), so nothing is known of what that does",
+                    issue.detail
+                ),
+                evidence::motion::INSIDE => format!(
+                    "motion: at {width} pixels something in the page is scrolled instead of the page, and what that does is absent"
+                ),
+                "not_to_the_end" => format!(
+                    "motion: at {width} pixels the page was only scrolled for {} pixels, so what is further down stays at rest",
+                    motion.bottom
+                ),
+                _ => format!("motion: at {width} pixels: {}", issue.detail),
+            });
+        }
+        for canvas in &motion.canvases {
+            if canvas.frames.is_empty() && canvas.picture.is_none() {
+                let why = canvas.why.as_deref().unwrap_or("nothing was drawn on it");
+                found.gaps.push(format!(
+                    "motion: at {width} pixels the canvas {} stays empty ({why})",
+                    canvas.node
+                ));
+            }
         }
         for track in &motion.tracks {
-            let Some(change) = Change::of(track, motion.back) else {
+            let Some(change) = Change::of(track, motion.back, motion.bottom) else {
                 continue;
             };
             match to[track.node].filter(|n| *n < doc.at_rest) {
@@ -293,13 +312,13 @@ fn moves(
         let nodes = at_once.entry(when).or_default();
         nodes.entry(node).or_default().push((property, sizes));
     }
-    let mut out = Vec::new();
+    let mut out: Vec<Moves> = Vec::new();
     for nodes in at_once.values() {
         let one = nodes.values().next().map(|all| &all[0].1);
         let Some(one) = one else { continue };
         let members: Vec<NodeId> = nodes.keys().copied().collect();
-        let scene = scene_of(doc, &members, seen, one);
-        for (node, all) in nodes {
+        let scenes = scenes_of(doc, &members, seen, one);
+        for ((node, all), scene) in nodes.iter().zip(scenes) {
             let mut by_size: Together = BTreeMap::new();
             for (property, sizes) in all {
                 for (width, change) in sizes {
@@ -318,14 +337,24 @@ fn moves(
             let plays = seen.iter().map(|(width, seen)| {
                 let own = by_size.get(width).map(|changes| {
                     let place = match scene {
-                        Some(scene) => &seen.places[&scene],
-                        None => &Place::page(),
+                        Scene::Element(scene) => &seen.places[&scene],
+                        Scene::WholePage => &Place::whole(seen.end),
+                        Scene::Page => &Place::page(),
                     };
                     play(changes, place, &kept)
                 });
                 (*width, own)
             });
-            let plays: Vec<(u32, Option<Play>)> = plays.collect();
+            let mut plays: Vec<(u32, Option<Play>)> = plays.collect();
+            // A size without the element says nothing about it: there it does what it does at
+            // the next one, so that nothing waits for a motion that is not written.
+            for i in 0..plays.len() {
+                if plays[i].1.is_none() && !seen[i].1.has.contains(node) {
+                    let near = |j: &usize| (j.abs_diff(i), usize::MAX - j);
+                    let known = (0..plays.len()).filter(|j| by_size.contains_key(&plays[*j].0));
+                    plays[i].1 = known.min_by_key(near).and_then(|j| plays[j].1.clone());
+                }
+            }
             // No longer than where it is quickest.
             let time = |all: &[(&str, &Change)]| {
                 let delay = all.iter().map(|(_, c)| c.delay).min().unwrap_or(0);
@@ -338,14 +367,95 @@ fn moves(
                 page,
                 node: *node,
                 scene,
-                plays: agreed(plays, scene.is_none()),
+                plays: agreed(plays, scene == Scene::Page),
                 delay: (delay + 50) / 100 * 100,
                 duration: (duration + 25) / 50 * 50,
             });
         }
     }
+    let unseen = waiting(page, doc, primary, &out);
+    out.extend(unseen);
     out
 }
+
+/// Elements that stay hidden because scrolling never came to them: they are in a closed panel, and
+/// others of their kind showed up when they came into sight. They do so as well.
+fn waiting(page: usize, doc: &Doc, primary: &Capture, known: &[Moves]) -> Vec<Moves> {
+    let hidden = |look: &Look| {
+        let is = |name: &str, value: f64| look.get(name).is_some_and(|v| v.parse() == Ok(value));
+        is("opacity", 0.0) || look.get("visibility").is_some_and(|v| v == "hidden")
+    };
+    // By class: what an element of it does that shows up in one step, and how it looked before.
+    let mut kinds: BTreeMap<&str, &Moves> = BTreeMap::new();
+    for one in known {
+        let Some((_, Some(play))) = one.plays.last() else {
+            continue;
+        };
+        if matches!(&play.course, Way::Steps(steps) if steps.len() == 1)
+            && hidden(&play.from)
+            && !hidden(&play.to)
+        {
+            for class in &doc.node(one.node).classes {
+                kinds.entry(class).or_insert(one);
+            }
+        }
+    }
+    let moving: BTreeSet<NodeId> = known.iter().map(|m| m.node).collect();
+    let mut out = Vec::new();
+    for node in 0..doc.at_rest {
+        let Content::Element { bounds, .. } = &primary.nodes[node].content else {
+            continue;
+        };
+        // What a closed `<details>` holds has a box, but nobody sees it.
+        let is_closed = doc
+            .ancestors(node)
+            .any(|n| doc.node(n).tag == "details" && !doc.node(n).has_attr("open"));
+        if moving.contains(&node) || (!is_closed && bounds.width * bounds.height > 0.0) {
+            continue;
+        }
+        let style = style_of(primary, node);
+        let like = |one: &&&Moves| {
+            let Some((_, Some(play))) = one.plays.last() else {
+                return false;
+            };
+            // Of an element without a box, lengths are as they were written.
+            let same = |(name, value): (&String, &String)| {
+                name == "transform" || name == "translate" || {
+                    let own = style.get(name).map(|v| Value::parse(v));
+                    own.is_some_and(|own| own.is_near(&Value::parse(value)))
+                }
+            };
+            play.from.iter().all(same)
+        };
+        let mut classes = doc.node(node).classes.iter();
+        let Some(one) = classes.find_map(|c| kinds.get(c.as_str()).filter(like)) else {
+            continue;
+        };
+        let play = one.plays.last().and_then(|(_, play)| play.clone());
+        let play = play.map(|mut play| {
+            if let Way::Steps(steps) = &mut play.course {
+                steps[0].0 = IN_SIGHT;
+            }
+            Play {
+                back: None,
+                once: true,
+                ..play
+            }
+        });
+        out.push(Moves {
+            page,
+            node,
+            scene: Scene::Element(node),
+            plays: vec![(0, play)],
+            delay: 0,
+            duration: one.duration,
+        });
+    }
+    out
+}
+
+/// Where most scripts say that an element is in sight.
+const IN_SIGHT: f64 = -0.9;
 
 fn style_of(capture: &Capture, node: NodeId) -> BTreeMap<String, String> {
     match &capture.nodes[node].content {
@@ -428,7 +538,10 @@ fn play(changes: &[(&str, &Change)], place: &Place, kept: &BTreeSet<String>) -> 
         back: changes
             .iter()
             .find_map(|(_, c)| c.back)
-            .map(|y| place.at(y)),
+            .map(|back| match back {
+                Back::At(y) => Back::At(place.at(y)),
+                Back::Up => Back::Up,
+            }),
         once: changes.iter().all(|(_, c)| c.once),
     }
 }
@@ -489,7 +602,19 @@ fn agreed(plays: Vec<(u32, Option<Play>)>, in_pixels: bool) -> Vec<(u32, Option<
     let Some(mut one) = first else { return plays };
     let near = if in_pixels { 50.0 } else { NEAR };
     let all: Vec<&Play> = plays.iter().filter_map(|(_, p)| p.as_ref()).collect();
-    if all.len() < plays.len() || !all.iter().all(|p| p.agrees(&one, near)) {
+    if all.len() < plays.len() {
+        return plays;
+    }
+    // Where a page is shorter, something that moves with its pixels comes less far.
+    let far = |p: &&Play| p.places().last().copied().unwrap_or_default();
+    let longest = all
+        .iter()
+        .copied()
+        .max_by(|a, b| far(&a).total_cmp(&far(&b)));
+    if let Some(longest) = longest.filter(|l| in_pixels && all.iter().all(|p| p.is_part_of(l))) {
+        return vec![(0, Some(longest.clone()))];
+    }
+    if !all.iter().all(|p| p.agrees(&one, near)) {
         return plays;
     }
     one.settle(&all);
@@ -504,11 +629,42 @@ impl Play {
         }
     }
 
+    /// Does a longer motion do the same as far as this one goes?
+    fn is_part_of(&self, longer: &Play) -> bool {
+        let (Way::Shares(own), Way::Shares(all)) = (&self.course, &longer.course) else {
+            return false;
+        };
+        same_look(&self.from, &longer.from)
+            && self.to.keys().eq(longer.to.keys())
+            && self.to.iter().all(|(name, to)| {
+                let ends = [&self.from[name], to, &longer.from[name], &longer.to[name]];
+                let ends = ends.map(|v| Value::parse(v));
+                if !ends.iter().all(|v| v.is_like(&ends[0])) {
+                    return false;
+                }
+                let [from, to, other, end] = ends;
+                let mix = |a: &Value, b: &Value, share: f64| {
+                    let pairs = a.numbers.iter().zip(&b.numbers);
+                    let numbers = pairs.map(|(a, b)| a + (b - a) * share).collect();
+                    Value {
+                        form: a.form.clone(),
+                        numbers,
+                    }
+                };
+                let near = (other.distance(&end) * 0.01).max(0.002);
+                own.iter().all(|(at, share)| {
+                    let there = mix(&other, &end, share_at(all, *at));
+                    mix(&from, &to, *share).distance(&there) <= near
+                })
+            })
+    }
+
     /// Do two motions do the same at the same places?
     pub fn agrees(&self, other: &Play, near: f64) -> bool {
         let close = |a: f64, b: f64| (a - b).abs() <= near;
         let back = match (self.back, other.back) {
-            (Some(a), Some(b)) => close(a, b),
+            (Some(Back::At(a)), Some(Back::At(b))) => close(a, b),
+            (Some(a), Some(b)) => a == b,
             (a, b) => a.is_none() && b.is_none(),
         };
         if !back
@@ -527,26 +683,14 @@ impl Play {
             }
             (Way::Looks(a), Way::Looks(b)) => a == b,
             (Way::Shares(a), Way::Shares(b)) => {
-                let share = |all: &[(f64, f64)], at: f64| -> f64 {
-                    let next = all.partition_point(|(x, _)| *x <= at);
-                    let (Some(from), to) = (all.get(next.saturating_sub(1)), all.get(next)) else {
-                        return 0.0;
-                    };
-                    match to {
-                        Some(to) if next > 0 => {
-                            from.1 + (to.1 - from.1) * (at - from.0) / (to.0 - from.0)
-                        }
-                        _ => from.1,
-                    }
-                };
                 // A little earlier or later, or a little more or less.
                 let fits = |a: &[(f64, f64)], b: &[(f64, f64)]| {
                     a.iter().all(|(at, is)| {
                         [-near, 0.0, near]
                             .iter()
-                            .any(|d| (share(b, at + d) - is).abs() <= 0.06)
+                            .any(|d| (share_at(b, at + d) - is).abs() <= 0.06)
                             || {
-                                let (x, y) = (share(b, at - near), share(b, at + near));
+                                let (x, y) = (share_at(b, at - near), share_at(b, at + near));
                                 (x.min(y)..=x.max(y)).contains(is)
                             }
                     })
@@ -569,9 +713,25 @@ impl Play {
                 *at = places.iter().map(|p| p[i]).sum::<f64>() / many;
             }
         }
-        if let Some(back) = &mut self.back {
-            *back = all.iter().filter_map(|p| p.back).sum::<f64>() / many;
+        if let Some(Back::At(back)) = &mut self.back {
+            let at = |p: &&Play| match p.back {
+                Some(Back::At(at)) => Some(at),
+                _ => None,
+            };
+            *back = all.iter().filter_map(at).sum::<f64>() / many;
         }
+    }
+}
+
+/// The share of a course at a place.
+fn share_at(all: &[(f64, f64)], at: f64) -> f64 {
+    let next = all.partition_point(|(x, _)| *x <= at);
+    let (Some(from), to) = (all.get(next.saturating_sub(1)), all.get(next)) else {
+        return 0.0;
+    };
+    match to {
+        Some(to) if next > 0 => from.1 + (to.1 - from.1) * (at - from.0) / (to.0 - from.0),
+        _ => from.1,
     }
 }
 
