@@ -407,9 +407,10 @@ fn clone_internal(
             }
         }
     }
+    let rules = pace::rules_of(&robots);
     let may_probe = options.ignore_robots
         || robotstxt::DefaultMatcher::default().one_agent_allowed_by_robots(
-            &robots,
+            &rules,
             "mochi",
             base.as_str(),
         );
@@ -471,7 +472,7 @@ fn clone_internal(
         }
         if !options.ignore_robots
             && !robotstxt::DefaultMatcher::default().one_agent_allowed_by_robots(
-                &robots,
+                &rules,
                 "mochi",
                 u.as_str(),
             )

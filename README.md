@@ -38,8 +38,10 @@ defaults to 200. Trackers and robots rules can be overridden with `--keep-tracke
 When a site answers HTTP 429, mochi waits as long as the site asks (two minutes at most), then goes
 on more slowly. A page that is refused again and again is given up. A site that refuses eight
 addresses in a row is left alone, and the pages that were not tried are listed under `skipped` in the
-manifest. So is a page that answers with a bot check: mochi does not try to pass one. Robots rules
-may set a `Crawl-delay` between pages; 30 seconds is the most it waits.
+manifest. So is a page that answers with a bot check: mochi does not try to pass one. The files of the
+pages it has are still asked for, unless the site asked for a longer wait that is not over; then they
+are listed under `failures`. Robots rules may set a `Crawl-delay` between pages; 30 seconds is the
+most it waits.
 
 The crates.io package is `mochi-web`; the executable and Rust library are named `mochi`.
 

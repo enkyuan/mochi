@@ -101,7 +101,7 @@ fn wait_of(value: &str, now: SystemTime) -> Option<Duration> {
 
 #[derive(Default)]
 struct Host {
-    /// Nothing is sent before this.
+    /// Nothing is sent before this. No answer makes it earlier.
     next: Option<Instant>,
     gap: Duration,
     /// When it last refused: the answer to a request sent before says nothing new.
@@ -158,13 +158,16 @@ impl Pace {
     }
 
     /// Ask the hosts that were left alone once more, for something else than they refused. What
-    /// they last asked to wait still holds.
+    /// they last asked to wait still holds: one that asked for long is left alone until then.
     pub fn reopen(&self) {
+        let now = Instant::now();
         let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
         for host in hosts.values_mut() {
+            let long = host.next.filter(|next| *next > now + MAX_WAIT);
             *host = Host {
                 next: host.next,
                 gap: host.gap,
+                closed: long.zip(host.closed.take().map(|(_, why)| why)),
                 ..Host::default()
             };
         }
@@ -218,14 +221,30 @@ impl Pace {
             if let Some(vendor) = seen.check {
                 if every {
                     let why = format!("{name} keeps answering with a bot check ({vendor})");
-                    host.closed = Some((now + REST, why));
+                    let until = host.next.max(Some(now + REST)).unwrap_or(now);
+                    host.closed = Some((until, why));
                 }
                 bail!("the site answered with a bot check ({vendor}), not with the page");
             }
+            let status = seen.status;
             if !new {
+                // It counts as the refusal before, but it can ask for a longer wait.
+                let Some(wait) = seen.retry_after else {
+                    return Ok(true);
+                };
+                let until = now + wait.min(MAX_REST);
+                let longer = until.saturating_duration_since(host.next.unwrap_or(now).max(now));
+                if let Some((end, _)) = host.closed.as_mut().filter(|(end, _)| *end > now) {
+                    *end = until.max(*end);
+                    host.next = host.next.max(Some(until));
+                } else if wait > MAX_WAIT {
+                    bail!("{name} answers HTTP {status} and asks to wait {wait:?}");
+                } else if host.waited + longer <= MAX_WAITED {
+                    host.waited += longer;
+                    host.next = host.next.max(Some(until));
+                }
                 return Ok(true);
             }
-            let status = seen.status;
             let backoff = self.first_wait * 3u32.pow(host.waits.min(TRIES));
             let wait = seen.retry_after.unwrap_or(backoff.min(MAX_WAIT));
             host.gap = (host.gap * 2).clamp(self.gap.0, self.gap.1);
@@ -235,7 +254,7 @@ impl Pace {
                 println!("  {name} answers HTTP {status}; waiting {wait:.0?}");
                 host.waits += 1;
                 host.waited += wait;
-                host.next = Some(now + wait);
+                host.next = host.next.max(Some(now + wait));
                 return Ok(true);
             }
             let why = if wait > MAX_WAIT {
@@ -244,9 +263,7 @@ impl Pace {
                 format!("{name} keeps answering HTTP {status} (too many requests)")
             };
             if every {
-                if wait <= MAX_WAIT {
-                    host.next = Some(now + wait);
-                }
+                host.next = host.next.max(Some(now + wait.min(MAX_REST)));
                 host.closed = Some((now + wait.clamp(REST, MAX_REST), why.clone()));
             }
             bail!(why)
@@ -273,6 +290,31 @@ impl Pace {
     }
 }
 
+/// The lines of a `robots.txt` that say who may read what. Any other record, such as `Sitemap`, must
+/// not end the group that it stands in (RFC 9309, 2.2.4); `robotstxt` lets it.
+pub(crate) fn rules_of(robots: &str) -> String {
+    // As `robotstxt` reads them, with the misspellings that it knows.
+    const RULES: [&str; 10] = [
+        "user-agent",
+        "useragent",
+        "user agent",
+        "allow",
+        "disallow",
+        "dissallow",
+        "dissalow",
+        "disalow",
+        "diasllow",
+        "disallaw",
+    ];
+    let is_rule = |line: &&str| {
+        let line = line.trim_start_matches('\u{feff}').trim_start();
+        let line = line.to_ascii_lowercase();
+        RULES.iter().any(|rule| line.starts_with(rule))
+    };
+    let lines: Vec<&str> = robots.split(['\n', '\r']).filter(is_rule).collect();
+    lines.join("\n")
+}
+
 /// `Crawl-delay` of the robots rules that apply to mochi. Not part of the standard, so capped.
 pub(crate) fn crawl_delay(robots: &str) -> Duration {
     let (mut own, mut any) = (None, None);
@@ -291,7 +333,8 @@ pub(crate) fn crawl_delay(robots: &str) -> Duration {
             agents.push(value.to_ascii_lowercase());
             continue;
         }
-        in_rules = true;
+        // Any other record, such as `Sitemap`, does not end the lines that say for whom it is.
+        in_rules |= matches!(key.as_str(), "allow" | "disallow" | "crawl-delay");
         if key == "crawl-delay"
             && let Ok(seconds) = value.parse::<f64>()
         {
@@ -521,11 +564,112 @@ mod tests {
                 "User-agent: *\nCrawl-delay: 9\n\nUser-agent: other\nUser-agent: Mochi\nCrawl-delay: 1",
                 1.0,
             ),
+            (
+                "User-agent: mochi\nSitemap: /s.xml\nUser-agent: other\nCrawl-delay: 5",
+                5.0,
+            ),
+            (
+                "User-agent: mochi\nAllow: /\nUser-agent: other\nCrawl-delay: 5",
+                0.0,
+            ),
             ("User-agent: *\nCrawl-delay: 86400", 30.0),
             ("User-agent: *\nCrawl-delay: -4", 0.0),
             ("User-agent: *\nCrawl-delay: NaN", 0.0),
         ] {
             assert_eq!(crawl_delay(robots).as_secs_f64(), want, "{robots}");
         }
+    }
+
+    #[test]
+    fn other_records_do_not_end_a_group_of_rules() {
+        let allowed = |robots: &str| {
+            robotstxt::DefaultMatcher::default().one_agent_allowed_by_robots(
+                &rules_of(robots),
+                "mochi",
+                "https://a.test/a",
+            )
+        };
+        for record in ["Sitemap: /s.xml", "Crawl-delay: 5", "Host: a.test", "# x"] {
+            for end in ["\n", "\r\n", "\r"] {
+                let lines = [
+                    "\u{feff}User-agent: mochi",
+                    record,
+                    "User-agent: *",
+                    "Disallow: /a",
+                ];
+                assert!(!allowed(&lines.join(end)), "{record} {end:?}");
+            }
+        }
+        assert!(allowed(
+            "User-agent: mochi\nDisallow: /b\nUser-agent: *\nDisallow: /a"
+        ));
+        assert!(!allowed("useragent mochi\n  Dissallow: /a"));
+    }
+
+    #[test]
+    fn a_long_wait_that_a_host_asked_for_holds_when_it_is_reopened() {
+        let pace = pace();
+        let (long, over, other) = (url("a.test"), url("b.test"), url("c.test"));
+        for (host, wait) in [(&long, "300"), (&over, "1"), (&other, "")] {
+            for i in 0..ADDRESSES {
+                pace.with(host, |_, h| h.waits = TRIES);
+                let page = host.join(&format!("/{i}")).unwrap();
+                ask(&pace, &page, &answer(429, &[("retry-after", wait)])).unwrap_err();
+            }
+            assert!(pace.closed(host).is_some());
+        }
+        // However often it is asked.
+        for _ in 0..2 {
+            pace.reopen();
+            let why = pace.turn(&long).unwrap_err().to_string();
+            assert_eq!(why, "a.test answers HTTP 429 and asks to wait 300s");
+            assert_eq!(pace.closed(&over), None);
+            assert_eq!(pace.closed(&other), None);
+        }
+        // A bot check that comes late does not end it sooner.
+        let hour = answer(429, &[("retry-after", "3600")]);
+        let late = pace.turn(&other).unwrap();
+        for i in 0..ADDRESSES {
+            let page = other.join(&format!("/{i}")).unwrap();
+            pace.refused(&page, Instant::now(), &hour).unwrap_err();
+        }
+        let check = answer(403, &[("cf-mitigated", "challenge")]);
+        pace.refused(&other, late, &check).unwrap_err();
+        let end = pace.with(&other, |_, h| h.closed.clone().unwrap().0);
+        assert!(end > Instant::now() + 5 * REST);
+        // Once little of the wait is left, it is waited for.
+        let soon = Instant::now() + Duration::from_millis(300);
+        pace.with(&long, |_, h| h.next = Some(soon));
+        pace.reopen();
+        assert!(pace.turn(&long).unwrap() >= soon);
+    }
+
+    #[test]
+    fn of_refusals_that_were_on_their_way_together_the_longest_wait_counts() {
+        let pace = pace();
+        let site = url("a.test");
+        let sent = pace.turn(&site).unwrap();
+        let asks = |wait: &str| answer(429, &[("retry-after", wait)]);
+        let left = || pace.with(&site, |_, h| h.next.unwrap() - Instant::now());
+        assert!(pace.refused(&site, sent, &asks("1")).unwrap());
+        assert!(pace.refused(&site, sent, &asks("60")).unwrap());
+        assert!(left() > Duration::from_secs(59));
+        for less in [asks("2"), answer(429, &[])] {
+            assert!(pace.refused(&site, sent, &less).unwrap());
+            assert!(left() > Duration::from_secs(59));
+        }
+        let (waits, waited) = pace.with(&site, |_, h| (h.waits, h.waited));
+        assert_eq!((waits, waited.as_secs()), (1, 60));
+        // Nor does one to a request that was sent after the first refusal.
+        assert!(pace.refused(&site, Instant::now(), &asks("1")).unwrap());
+        assert!(left() > Duration::from_secs(59));
+        // One that asks for too long is given up, and holds up nothing else.
+        let error = pace.refused(&site, sent, &asks("300")).unwrap_err();
+        assert!(error.to_string().contains("asks to wait 300s"));
+        assert!(left() < Duration::from_secs(61));
+        // Nor do they wait longer than all waits together may take.
+        pace.with(&site, |_, h| h.waited = MAX_WAITED);
+        assert!(pace.refused(&site, sent, &asks("120")).unwrap());
+        assert!(left() < Duration::from_secs(61));
     }
 }
