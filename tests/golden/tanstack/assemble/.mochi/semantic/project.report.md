@@ -57,9 +57,9 @@
 - styles: --no-tokens given; the project has no stylesheet
 - assets: 3 root-relative asset reference(s) in the emitted files have no file under public/ (they answer 404): /ana.png, /bo.png, /cy.png
 - assets: 6 referenced asset(s) were not copied (other hosts, missing from the mirror); see .mochi/provenance/assets.json
-- behavior: no original script runs. Controls that were recognized are Base UI compositions that start as the capture shows them; the capture operated none of them, so what a script adds on use is absent (`mochi operate` records it). Every other interactive behavior (animation, scroll effects, forms, analytics) is absent
-- motion: entrance, scroll and state animations are not translated (milestone: src/semantic/motion)
-- graphics: canvas, WebGL and video elements are markup only, with no drawing code or shaders (milestone: src/semantic/graphics, `mochi lift`)
+- behavior: no original script runs. Controls that were recognized are Base UI compositions that start as the capture shows them; the capture operated none of them, so what a script adds on use is absent (`mochi operate` records it). Every other interactive behavior (forms, analytics) is absent
+- motion: the pages were not scrolled when they were captured, so what that shows and moves is absent (`mochi operate` records it); what moves by itself, or on an entrance, is only there as far as the styles say it
+- graphics: a canvas shows the shapes it was seen to draw while the page was scrolled; one that moves by itself shows a moment of it, and one that shapes cannot say (WebGL, pictures, gradients) a picture of a moment
 - responsive: each route renders the DOM of one evidence viewport; DOM that differs between viewports is not merged
 - layout: 0 component file(s) are shared by routes, 2 component(s) stand for blocks that repeat and 2 for a part of a page; put back in their places they are the pages as they were written (144 elements compared). Their names come from the capture where it has any, else from headings and texts
 - text: copy is inline in the page and component sources; no content or translation layer

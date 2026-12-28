@@ -456,6 +456,23 @@ mod tests {
     }
 
     #[test]
+    fn a_named_area_of_a_grid_is_one_class() {
+        let lines = |end: &str| {
+            let rest = vec![layer(&[
+                ("grid-row-start", "links"),
+                ("grid-column-start", "links"),
+                ("grid-row-end", end),
+                ("grid-column-end", "links"),
+            ])];
+            let states = BTreeMap::new();
+            let placed = place(&[0], &Floor::default(), &rest, &states).placed;
+            render("div", &placed, &rest, &[]).unwrap()
+        };
+        assert_eq!(lines("links"), ["[grid-area:links]"]);
+        assert_eq!(lines("legal").len(), 4);
+    }
+
+    #[test]
     fn unsafe_values_have_no_class_and_recipes_keep_order_and_reverts() {
         let placed = vec![Placed {
             widths: Widths::default(),

@@ -437,6 +437,8 @@ pub struct Overlay {
     pub width: u32,
     pub lo: u32,
     pub hi: u32,
+    /// The elements that only the primary snapshot has: they do not show at these widths.
+    pub gone: BTreeSet<usize>,
     /// Primary-snapshot node -> the paired element's layer.
     pub layers: HashMap<usize, Layer>,
     /// The same elements in each forced state and under reduced motion, resolved on the other
@@ -656,6 +658,11 @@ pub fn undecided_plan(
 }
 
 impl Layer {
+    /// The same element where it does not show.
+    pub fn hide(&mut self) {
+        self.declare(&[("display".to_owned(), "none".to_owned())]);
+    }
+
     /// Take the values of [`undecided_plan`] where the same rule is in play over the same
     /// declaration.
     pub fn apply_undecided(&mut self, plan: &[Settle]) {

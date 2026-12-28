@@ -110,7 +110,8 @@ change makes it better, record the new value.
 - What is wrong in a place that is not judged. The report still gives its value; look at its
   pictures.
 - Words that only the copy shows. They count for the pixels, not for the text.
-- Effects while scrolling, the keyboard, forms, and a second click on the same control.
+- How a page moves between two places, the keyboard, forms, and a second click on the same control. The
+  places it stops at are compared once everything there has come to rest.
 - Controls and links inside a menu that has to open. Only what shows at first is tried.
 - A hover or a click that changes only the control itself, such as its colour, or less than 1% of the
   viewport, and neither words, state nor address.

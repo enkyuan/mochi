@@ -7,7 +7,7 @@
 mod assets;
 pub(crate) mod head;
 mod inventory;
-mod outline;
+pub(crate) mod outline;
 mod refs;
 mod routes;
 pub mod structure;
@@ -17,7 +17,7 @@ mod template;
 use super::emit::{self, EmitOptions, OriginalClasses};
 use super::ir::Doc;
 use super::tokens::capture::{make_way, names_make_way};
-use super::{PageAnalysis, analyze_capture, report, switches};
+use super::{PageAnalysis, analyze_capture, motion, report, switches};
 use crate::evidence::{self, Capture};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -282,7 +282,19 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         }
     }
 
+    // What scrolling a page does is said by attributes, so it comes before the markup.
+    let moving = motions(capture_dir, &manifest, &plans, &pages, translation.as_ref())?;
+    for (path, bytes) in moving.written.files {
+        files.insert(path, bytes);
+    }
+    gaps.extend(moving.gaps);
+
     for (route_ix, (plan, (capture, mut analysis))) in plans.iter().zip(pages).enumerate() {
+        let moves = &moving.written.pages[route_ix];
+        for (node, name, value) in &moves.attributes {
+            let attributes = &mut analysis.doc.nodes[*node].attrs;
+            attributes.insert(name.clone(), value.clone());
+        }
         let bridge = translation.as_ref().map(|t| t.plans[route_ix].bridge());
         let sheets = capture.stylesheets.iter();
         if bridge.is_none()
@@ -364,7 +376,7 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
             }
         }
         let document = document_attrs(&analysis.doc, style);
-        let page = emitted.page.clone().unwrap_or_default();
+        let mut page = emitted.page.clone().unwrap_or_default();
         for (path, text) in &emitted.files {
             if path == "src/types/custom-elements.d.ts" {
                 continue;
@@ -466,6 +478,8 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
             head_skipped: head_info.skipped,
             html_body_attributes_dropped: document.dropped,
         });
+        page.hooks.extend(moves.hooks.iter().cloned());
+        page.imports.extend(moves.imports.iter().cloned());
         sources.push(RouteSource {
             title: capture.metadata.title,
             lang: capture.metadata.lang,
@@ -771,9 +785,9 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
         some => format!("they do what was seen when they were operated, on {some} of {pages} routes: on the others what a script adds on use is absent (`mochi operate` records it)"),
     };
     gaps.extend([
-        format!("behavior: no original script runs. Controls that were recognized are Base UI compositions that start as the capture shows them; {seen}. Every other interactive behavior (animation, scroll effects, forms, analytics) is absent"),
-        "motion: entrance, scroll and state animations are not translated (milestone: src/semantic/motion)".into(),
-        "graphics: canvas, WebGL and video elements are markup only, with no drawing code or shaders (milestone: src/semantic/graphics, `mochi lift`)".into(),
+        format!("behavior: no original script runs. Controls that were recognized are Base UI compositions that start as the capture shows them; {seen}. Every other interactive behavior (forms, analytics) is absent"),
+        motion_said(moving.scrolled, pages),
+        "graphics: a canvas shows the shapes it was seen to draw while the page was scrolled; one that moves by itself shows a moment of it, and one that shapes cannot say (WebGL, pictures, gradients) a picture of a moment".into(),
         "responsive: each route renders the DOM of one evidence viewport; DOM that differs between viewports is not merged".into(),
         layout.said(),
         "text: copy is inline in the page and component sources; no content or translation layer".into(),
@@ -836,6 +850,91 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
     );
     put(&mut files, "README.md", readme(&report));
     Ok(Project { files, report })
+}
+
+fn motion_said(scrolled: usize, pages: usize) -> String {
+    let rest = "what moves by itself, or on an entrance, is only there as far as the styles say it";
+    match scrolled {
+        0 => format!(
+            "motion: the pages were not scrolled when they were captured, so what that shows and moves is absent (`mochi operate` records it); {rest}"
+        ),
+        all if all == pages => {
+            format!("motion: scrolling does what was seen at the captured sizes; {rest}")
+        }
+        some => format!(
+            "motion: scrolling does what was seen at the captured sizes, on {some} of {pages} routes (`mochi operate` records the others); {rest}"
+        ),
+    }
+}
+
+/// What scrolling the pages does (`semantic::motion`).
+struct Moving {
+    written: motion::Written,
+    gaps: Vec<String>,
+    /// Pages that were scrolled when they were captured.
+    scrolled: usize,
+}
+
+fn motions(
+    root: &Path,
+    manifest: &serde_json::Value,
+    plans: &[RoutePlan],
+    pages: &[(Capture, PageAnalysis)],
+    translation: Option<&styles::Translation>,
+) -> Result<Moving> {
+    let mut found = Vec::new();
+    let mut widths: Vec<Vec<u32>> = Vec::new();
+    for (page, (plan, (capture, analysis))) in plans.iter().zip(pages).enumerate() {
+        let sizes = routes::sizes(manifest, &plan.evidence);
+        let mut own: Vec<u32> = sizes
+            .iter()
+            .filter_map(|s| routes::viewport_of(s))
+            .map(|s| s.0)
+            .collect();
+        own.sort_unstable();
+        widths.push(own);
+        let primary = (plan.evidence.as_str(), capture);
+        let seen = motion::find(root, page, &analysis.doc, primary, &sizes)
+            .with_context(|| format!("reading what scrolling {} does", plan.path))?;
+        found.push(seen);
+    }
+    // A page looks as it was captured from the breakpoint before that width on.
+    let from = |page: usize, width: u32| -> u32 {
+        let smaller = widths[page].iter().rev().find(|w| **w < width);
+        let Some(smaller) = smaller.filter(|_| width > 0) else {
+            return 0;
+        };
+        let points = translation.map_or(&[][..], |t| &t.plans[page].report.breakpoints);
+        let middle = (smaller + width) / 2;
+        // Of a query for `600px` both sides are known, 600 and 601: the first is the one it names.
+        let between = (points.iter())
+            .filter(|p| (smaller + 1..=width).contains(*p) && !points.contains(&(*p - 1)));
+        between
+            .min_by_key(|p| p.abs_diff(middle))
+            .copied()
+            .unwrap_or(width)
+    };
+    let mut gaps = Vec::new();
+    for (plan, found) in plans.iter().zip(&mut found) {
+        gaps.extend(
+            found
+                .gaps
+                .drain(..)
+                .map(|gap| format!("{gap} ({})", plan.path)),
+        );
+    }
+    let scrolled = found.iter().filter(|f| f.scrolled).count();
+    let docs: Vec<(&str, &Doc)> = plans
+        .iter()
+        .zip(pages)
+        .map(|(p, (_, a))| (p.ns.as_str(), &a.doc))
+        .collect();
+    let written = motion::write(&docs, found, &from).context("writing what scrolling does")?;
+    Ok(Moving {
+        written,
+        gaps,
+        scrolled,
+    })
 }
 
 /// `<p>` elements that hold block-level content: valid in a DOM built by script, not in HTML.

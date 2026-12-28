@@ -73,11 +73,13 @@ const isWritten = (node: ts.Node): node is ts.LiteralLikeNode =>
 
 /**
  * The words of every class attribute that is written out: `className`, `overlayClassName`, and in
- * the code of one, as in `` className={`p-4 ${className}`} ``.
+ * the code of one, as in `` className={`p-4 ${className}`} ``. Also of a constant with such a name.
  */
 function classesIn(source: ts.SourceFile) {
     return [...nodesIn(source)].flatMap((node) =>
-        ts.isJsxAttribute(node) && /className\d*$/i.test(node.name.getText()) && node.initializer
+        (ts.isJsxAttribute(node) || ts.isVariableDeclaration(node)) &&
+        /className\d*$/i.test(node.name.getText()) &&
+        node.initializer
             ? [...nodesIn(node.initializer)]
                   .filter(isWritten)
                   .flatMap((part) => part.text.split(/\s+/).filter(Boolean))

@@ -24,7 +24,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub use jsx::{
     OriginalClasses, P_CLOSERS, StyleBridge, attr_value, element_props, inline_style_props,
-    is_script_hook, jsx_text, paragraph_holds_block, ts_string as ts_string_lit,
+    is_script_hook, jsx_text, paragraph_holds_block, prop_key, style_key,
+    ts_string as ts_string_lit,
 };
 pub use ts::kebab;
 pub use ui::{is_wrapper_name as is_wrapper, wrapper_name};

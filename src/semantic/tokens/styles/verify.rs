@@ -303,6 +303,11 @@ pub fn check(
                             if width < o.lo || (o.hi != 0 && width >= o.hi) {
                                 continue;
                             }
+                            if o.gone.contains(&node) {
+                                lb.hide();
+                                result.overlay_compared += 1;
+                                continue;
+                            }
                             let Some(target) = o.layer(node, look, state) else {
                                 continue;
                             };

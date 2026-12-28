@@ -23,6 +23,16 @@ Additional unpublished changes:
   page, up to 40 per page and size, and records what each one shows and changes. It takes longer
   for that; `--controls 0` turns it off. `mochi operate <capture>` does it for a capture that
   exists, on the local copy of the site. See [operate.md](../operate.md).
+- `mochi clone --source-evidence` and `mochi operate` also scroll every page to its end and back, and
+  record what that shows, moves and draws; `--no-scroll` leaves it out. `mochi semantic --assemble`
+  writes it as named motions (`data-motion`, `src/motion/`) and draws the canvases of a page. Before,
+  everything stayed as it was at the top of the page. See
+  [What scrolling a page moves and draws](../semantic-conversion.md#what-scrolling-a-page-moves-and-draws).
+- Lines of an `<svg>` that a script draws for the size of the window have the right shape at every
+  captured size, and an element that a page only has at one size is hidden at the others. Elements
+  that are alike are matched between sizes by all their classes and `data-*` attributes.
+- Classes that three or more elements of a file share go by a name at its top, and the four lines of
+  a named grid area are one class.
 - `mochi semantic --assemble` writes what was recorded: content that only appears on use, such as a
   menu fetched on hovering, a "Copied!" or a list that turns into tiles. AlertDialog, Checkbox,
   Combobox, Field, Menu, Menubar, Popover, RadioGroup, Select and Tooltip are Base UI components in

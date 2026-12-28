@@ -1089,7 +1089,7 @@ fn a_shorthand_at_another_width_takes_its_longhand_away() {
 }
 
 #[test]
-fn siblings_one_capture_has_more_of_are_not_paired_by_order() {
+fn siblings_that_one_capture_has_fewer_of_show_as_it_has_them() {
     let three: NodeList = &[
         (None, "html", ""),
         (Some(0), "body", ""),
@@ -1105,20 +1105,23 @@ fn siblings_one_capture_has_more_of_are_not_paired_by_order() {
         (Some(2), "li", "slide slide--b"),
         (Some(2), "li", "slide"),
     ];
-    let p = translate_views(
-        &[(1440, three), (375, two)],
-        &[
-            ".slide { color: red } .slide--b { color: blue }",
-            "@media (min-width: 600px) { .slide { margin-top: 1px } }",
-        ],
-    );
+    let css = [
+        ".slide { color: red } .slide--b { color: blue }",
+        "@media (min-width: 600px) { .slide { margin-top: 1px } }",
+    ];
+    let p = translate_views(&[(1440, three), (375, two)], &css);
     verified(&p);
-    // The three slides are not paired with two: nothing of the narrow capture is applied to them.
+    // The narrow page is a blue slide and a red one, and no third.
+    let has = |node: usize, part: &str| p.classes[&node].contains(part);
+    assert!(has(3, "blue") && !has(4, "blue") && !has(5, "blue"));
+    assert!(!has(3, "hidden") && !has(4, "hidden") && has(5, "hidden"));
+
+    // Which of three slides the two of a page are nobody can say.
+    let p = translate_views(&[(1440, two), (375, three)], &css);
+    verified(&p);
     let o = &p.report.untranslated.viewport_overlays;
     assert!(o[0].aligned_elements <= 3, "{o:?}");
-    for node in [3, 4, 5] {
-        assert!(!p.classes[&node].contains("blue"), "{}", p.classes[&node]);
-    }
+    assert!(!p.classes[&4].contains("blue"), "{}", p.classes[&4]);
 }
 
 #[test]

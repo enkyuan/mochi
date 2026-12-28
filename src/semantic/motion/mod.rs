@@ -1,0 +1,576 @@
+//! What scrolling a page does, as code: `src/evidence/motion.rs` says what was seen at every size,
+//! this says it as few named motions that the elements of the page have, and as drawings for its
+//! canvases. `motion.ts` and `drawing.ts` play them.
+mod course;
+mod scenes;
+mod shapes;
+mod value;
+mod write;
+
+use self::course::{Change, Course};
+use self::scenes::{Place, Seen, scene_of};
+use self::shapes::Shaped;
+use self::value::Value;
+use crate::evidence::{self, Capture, Content, Node, motion::Motion};
+use crate::semantic::ir::{Doc, NodeId};
+use crate::semantic::tokens::styles::align::{Tree, align};
+use anyhow::Result;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+pub use write::{Written, write};
+
+/// How far apart two places may be, as a share of the window, to be the same one: a page is
+/// looked at every 50 pixels.
+const NEAR: f64 = 0.05;
+
+/// The look of an element: the value of each property.
+type Look = BTreeMap<String, String>;
+
+/// What a motion does at one size. Places as `progressOf` in `scroll.ts` counts them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Play {
+    /// The look before anything, if the element does not have it anyway.
+    pub from: Look,
+    pub to: Look,
+    pub course: Way,
+    pub back: Option<f64>,
+    pub once: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Way {
+    Steps(Vec<(f64, Look)>),
+    /// How much of the way from the one look to the other is done.
+    Shares(Vec<(f64, f64)>),
+    Looks(Vec<(f64, Look)>),
+}
+
+/// A motion of one element.
+#[derive(Debug, Clone)]
+pub struct Moves {
+    pub page: usize,
+    pub node: NodeId,
+    /// The element that places are measured from; `None`: the top of the page.
+    pub scene: Option<NodeId>,
+    /// By the width of the window; one for all of them where they agree.
+    pub plays: Vec<(u32, Option<Play>)>,
+    pub delay: u32,
+    pub duration: u32,
+}
+
+pub struct Drawn {
+    pub page: usize,
+    pub node: NodeId,
+    pub scene: Option<NodeId>,
+    /// The width of the window, where the scene stands in it, and what was seen.
+    pub sizes: Vec<(u32, Place, evidence::motion::Canvas)>,
+}
+
+/// What was seen of one page.
+#[derive(Default)]
+pub struct Found {
+    pub moves: Vec<Moves>,
+    pub drawn: Vec<Drawn>,
+    pub shaped: Vec<Shaped>,
+    /// Was it scrolled at all?
+    pub scrolled: bool,
+    pub gaps: Vec<String>,
+}
+
+/// The elements of a snapshot, with those in each.
+struct Elements<'a>(&'a [Node], Vec<Vec<usize>>);
+
+impl Tree for Elements<'_> {
+    fn root(&self) -> Option<usize> {
+        (!self.0.is_empty()).then_some(0)
+    }
+    fn below(&self, node: usize) -> Vec<usize> {
+        self.1[node].clone()
+    }
+    fn tag_of(&self, node: usize) -> &str {
+        match &self.0[node].content {
+            Content::Element { tag, .. } => tag,
+            Content::Text { .. } => "",
+        }
+    }
+    fn attributes(&self, node: usize) -> Vec<(&str, &str)> {
+        match &self.0[node].content {
+            Content::Element { attributes, .. } => {
+                let all = attributes.iter();
+                all.map(|a| (a.name.as_str(), a.value.as_str())).collect()
+            }
+            Content::Text { .. } => Vec::new(),
+        }
+    }
+}
+
+/// Which element of the snapshot `b` every node of `a` is.
+fn same(a: &[Node], b: &[Node]) -> Vec<Option<usize>> {
+    let elements = |nodes| {
+        let mut below = vec![Vec::new(); <[Node]>::len(nodes)];
+        for (i, node) in nodes.iter().enumerate() {
+            if let (Content::Element { .. }, Some(parent)) = (&node.content, node.parent) {
+                below[parent].push(i);
+            }
+        }
+        Elements(nodes, below)
+    };
+    // Elements that this page has more of than the other are compared as well.
+    let pairs = align(&elements(b), &elements(a), false).pairs;
+    let mut out = vec![None; a.len()];
+    for (there, here) in pairs {
+        out[here] = Some(there);
+    }
+    out
+}
+
+/// Properties that keep the value the capture has: each element has one of its own.
+fn is_own(property: &str) -> bool {
+    property.starts_with("--")
+        || matches!(
+            property,
+            "stroke-dasharray" | "stroke-dashoffset" | "d" | "cx" | "cy" | "r"
+        )
+}
+
+/// What scrolling a page did, by the elements of the snapshot `primary` that it is built from.
+/// `sizes`: its snapshots at every size.
+pub fn find(
+    root: &Path,
+    page: usize,
+    doc: &Doc,
+    primary: (&str, &Capture),
+    sizes: &[String],
+) -> Result<Found> {
+    let mut found = Found::default();
+    let mut seen: Vec<(u32, Seen)> = Vec::new();
+    let mut canvases: BTreeMap<NodeId, Vec<(u32, evidence::motion::Canvas)>> = BTreeMap::new();
+    let mut changes: BTreeMap<(NodeId, String), BTreeMap<u32, Change>> = BTreeMap::new();
+    let mut shaped: BTreeMap<NodeId, BTreeMap<_, _>> = BTreeMap::new();
+    let mut widths = Vec::new();
+    let mut lost = 0;
+    for snapshot in sizes {
+        let own;
+        let capture = if snapshot == primary.0 {
+            primary.1
+        } else {
+            own = evidence::load(root, Path::new(snapshot))?;
+            &own
+        };
+        let width = capture.viewport.width;
+        let to: Vec<Option<usize>> = match snapshot == primary.0 {
+            true => (0..capture.nodes.len()).map(Some).collect(),
+            false => same(&capture.nodes, &primary.1.nodes),
+        };
+        widths.push(width);
+        for (node, shapes) in shapes::compare(doc, primary.1, capture, &to) {
+            shaped.entry(node).or_default().insert(width, shapes);
+        }
+        let Some(motion) = Motion::load(root, Path::new(snapshot), capture)? else {
+            continue;
+        };
+        found.scrolled = true;
+        if !motion.whole {
+            found.gaps.push(format!(
+                "motion: at {width} pixels the page was only scrolled for {} pixels, so what is further down stays at rest",
+                motion.bottom
+            ));
+        }
+        for track in &motion.tracks {
+            let Some(change) = Change::of(track, motion.back) else {
+                continue;
+            };
+            match to[track.node].filter(|n| *n < doc.at_rest) {
+                Some(node) => {
+                    let of = changes.entry((node, track.property.clone())).or_default();
+                    of.insert(width, change);
+                }
+                None => lost += 1,
+            }
+        }
+        for canvas in motion
+            .canvases
+            .iter()
+            .filter(|c| !c.frames.is_empty() || c.picture.is_some())
+        {
+            match to[canvas.node] {
+                Some(node) => canvases
+                    .entry(node)
+                    .or_default()
+                    .push((width, canvas.clone())),
+                None => lost += 1,
+            }
+        }
+        seen.push((width, Seen::of(&motion, capture, &to, doc)));
+    }
+    for (node, mut sizes) in shaped {
+        for width in &widths {
+            sizes.entry(*width).or_default();
+        }
+        found.shaped.push(Shaped { page, node, sizes });
+    }
+    if lost > 0 {
+        found.gaps.push(format!(
+            "motion: {lost} changes are of elements that the page only has at another size"
+        ));
+    }
+    seen.sort_by_key(|(width, _)| *width);
+    found.moves = moves(page, doc, primary.1, &seen, changes);
+    for (node, mut sizes) in canvases {
+        sizes.sort_by_key(|(width, _)| *width);
+        let scene = scenes::around(
+            doc,
+            node,
+            &seen,
+            &sizes.iter().map(|s| s.0).collect::<Vec<_>>(),
+        );
+        let place = |width: u32| {
+            let seen = &seen.iter().find(|(w, _)| *w == width)?.1;
+            Some(match scene {
+                Some(scene) => seen.places.get(&scene)?.clone(),
+                None => Place::page(),
+            })
+        };
+        let sizes =
+            (sizes.into_iter()).filter_map(|(width, canvas)| Some((width, place(width)?, canvas)));
+        found.drawn.push(Drawn {
+            page,
+            node,
+            scene,
+            sizes: sizes.collect(),
+        });
+    }
+    Ok(found)
+}
+
+type Together<'a> = BTreeMap<u32, Vec<(&'a str, &'a Change)>>;
+
+/// Properties of an element that change at the same places, at every size, are one motion. Elements
+/// that move at the same places have one scene.
+fn moves(
+    page: usize,
+    doc: &Doc,
+    primary: &Capture,
+    seen: &[(u32, Seen)],
+    changes: BTreeMap<(NodeId, String), BTreeMap<u32, Change>>,
+) -> Vec<Moves> {
+    type When = Vec<(u32, bool, Vec<u32>)>;
+    type Properties = Vec<(String, BTreeMap<u32, Change>)>;
+    let mut at_once: BTreeMap<When, BTreeMap<NodeId, Properties>> = BTreeMap::new();
+    for ((node, property), sizes) in changes {
+        let follows = |c: &Change| matches!(c.course, Course::Follows(_));
+        let when = sizes
+            .iter()
+            .map(|(w, c)| (*w, follows(c), c.places.clone()))
+            .collect();
+        let nodes = at_once.entry(when).or_default();
+        nodes.entry(node).or_default().push((property, sizes));
+    }
+    let mut out = Vec::new();
+    for nodes in at_once.values() {
+        let one = nodes.values().next().map(|all| &all[0].1);
+        let Some(one) = one else { continue };
+        let members: Vec<NodeId> = nodes.keys().copied().collect();
+        let scene = scene_of(doc, &members, seen, one);
+        for (node, all) in nodes {
+            let mut by_size: Together = BTreeMap::new();
+            for (property, sizes) in all {
+                for (width, change) in sizes {
+                    by_size.entry(*width).or_default().push((property, change));
+                }
+            }
+            let style = style_of(primary, *node);
+            // What an element shows at rest is in its styles, where each has a value of its own.
+            let kept = |(property, sizes): &(String, BTreeMap<u32, Change>)| {
+                let change = sizes.get(&primary.viewport.width);
+                let has = style.get(property).map(|has| Value::parse(has));
+                let same = has.zip(change).is_none_or(|(has, c)| has.is_near(&c.rest));
+                (is_own(property) && same).then(|| property.clone())
+            };
+            let kept: BTreeSet<String> = all.iter().filter_map(kept).collect();
+            let plays = seen.iter().map(|(width, seen)| {
+                let own = by_size.get(width).map(|changes| {
+                    let place = match scene {
+                        Some(scene) => &seen.places[&scene],
+                        None => &Place::page(),
+                    };
+                    play(changes, place, &kept)
+                });
+                (*width, own)
+            });
+            let plays: Vec<(u32, Option<Play>)> = plays.collect();
+            // As long as at the size in the middle.
+            let time = |all: &[(&str, &Change)]| {
+                let delay = all.iter().map(|(_, c)| c.delay).min().unwrap_or(0);
+                let end = all.iter().map(|(_, c)| c.delay + c.duration).max();
+                (delay, end.unwrap_or(0) - delay)
+            };
+            let mut times: Vec<(u32, u32)> = by_size.values().map(|all| time(all)).collect();
+            times.sort_unstable();
+            let (delay, duration) = times[(times.len() - 1) / 2];
+            out.push(Moves {
+                page,
+                node: *node,
+                scene,
+                plays: agreed(plays, scene.is_none()),
+                delay: (delay + 50) / 100 * 100,
+                duration: (duration + 25) / 50 * 50,
+            });
+        }
+    }
+    out
+}
+
+fn style_of(capture: &Capture, node: NodeId) -> BTreeMap<String, String> {
+    match &capture.nodes[node].content {
+        evidence::Content::Element { style, .. } => capture.styles[*style].clone(),
+        evidence::Content::Text { .. } => BTreeMap::new(),
+    }
+}
+
+/// Several properties that change at the same places, as one motion measured from a scene.
+fn play(changes: &[(&str, &Change)], place: &Place, kept: &BTreeSet<String>) -> Play {
+    let mut from = Look::new();
+    let mut to = Look::new();
+    for (property, change) in changes {
+        if !kept.contains(*property) {
+            from.insert((*property).to_owned(), change.rest.text());
+        }
+        to.insert((*property).to_owned(), change.last().text());
+    }
+    let look = |i: usize| -> Look {
+        let value = |c: &Change| {
+            let (Course::Steps(stops) | Course::Follows(stops)) = &c.course;
+            stops[i.min(stops.len() - 1)].1.text()
+        };
+        changes
+            .iter()
+            .map(|(p, c)| ((*p).to_owned(), value(c)))
+            .collect()
+    };
+    let (_, first) = changes[0];
+    let course = match &first.course {
+        Course::Steps(steps) => {
+            let steps = steps.iter().enumerate();
+            Way::Steps(steps.map(|(i, (y, _))| (place.at(*y), look(i))).collect())
+        }
+        Course::Follows(_) => {
+            // One way through the places of all properties.
+            let mut ys: Vec<f64> = Vec::new();
+            for (_, change) in changes {
+                if let Course::Follows(stops) = &change.course {
+                    ys.extend(stops.iter().map(|(y, _)| *y));
+                }
+            }
+            ys.sort_by(f64::total_cmp);
+            ys.dedup();
+            let along = |y: f64| -> Vec<(&str, Value)> {
+                let value = |c: &Change| match &c.course {
+                    Course::Follows(stops) => course::at(stops, y),
+                    Course::Steps(_) => c.rest.clone(),
+                };
+                changes.iter().map(|(p, c)| (*p, value(c))).collect()
+            };
+            let all: Vec<(f64, Vec<(&str, Value)>)> = ys.iter().map(|y| (*y, along(*y))).collect();
+            match shares(changes, &all) {
+                Some((far, shares)) => {
+                    to = far
+                        .into_iter()
+                        .map(|(p, v)| (p.to_owned(), v.text()))
+                        .collect();
+                    Way::Shares(shares.into_iter().map(|(y, s)| (place.at(y), s)).collect())
+                }
+                None => {
+                    let text = |look: &Vec<(&str, Value)>| {
+                        look.iter()
+                            .map(|(p, v)| ((*p).to_owned(), v.text()))
+                            .collect()
+                    };
+                    Way::Looks(
+                        all.iter()
+                            .map(|(y, look)| (place.at(*y), text(look)))
+                            .collect(),
+                    )
+                }
+            }
+        }
+    };
+    Play {
+        from,
+        to,
+        course,
+        back: changes
+            .iter()
+            .find_map(|(_, c)| c.back)
+            .map(|y| place.at(y)),
+        once: changes.iter().all(|(_, c)| c.once),
+    }
+}
+
+type Named<'a> = Vec<(&'a str, Value)>;
+
+/// Do all values go one way, from how they are at rest to one other look? Then only how much of it
+/// is done has to be said.
+fn shares<'a>(
+    changes: &[(&'a str, &Change)],
+    all: &[(f64, Named<'a>)],
+) -> Option<(Named<'a>, Vec<(f64, f64)>)> {
+    let like = |(p, v): &(&str, Value)| changes.iter().any(|(q, c)| p == q && v.is_like(&c.rest));
+    if !all.iter().all(|(_, look)| look.iter().all(like)) {
+        return None;
+    }
+    let rest: Vec<f64> = changes
+        .iter()
+        .flat_map(|(_, c)| c.rest.numbers.iter().copied())
+        .collect();
+    let flat = |look: &Named| -> Vec<f64> {
+        look.iter()
+            .flat_map(|(_, v)| v.numbers.iter().copied())
+            .collect()
+    };
+    let off = |look: &Named| -> f64 {
+        flat(look)
+            .iter()
+            .zip(&rest)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max)
+    };
+    let far = all.iter().max_by(|a, b| off(&a.1).total_cmp(&off(&b.1)))?;
+    let way: Vec<f64> = flat(&far.1).iter().zip(&rest).map(|(a, b)| a - b).collect();
+    let (main, length) = way
+        .iter()
+        .copied()
+        .enumerate()
+        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))?;
+    let mut out = Vec::new();
+    for (y, look) in all {
+        let numbers = flat(look);
+        let share = (numbers[main] - rest[main]) / length;
+        for (i, n) in numbers.iter().enumerate() {
+            if (rest[i] + way[i] * share - n).abs() > (way[i].abs() * 0.03).max(0.02) {
+                return None;
+            }
+        }
+        // What a share of one hundredth is has to be small, too.
+        out.push((*y, (share * 1000.0).round() / 1000.0));
+    }
+    Some((far.1.clone(), out))
+}
+
+/// One motion for all sizes where they agree.
+fn agreed(plays: Vec<(u32, Option<Play>)>, in_pixels: bool) -> Vec<(u32, Option<Play>)> {
+    let first = plays.last().and_then(|(_, p)| p.clone());
+    let Some(mut one) = first else { return plays };
+    let near = if in_pixels { 50.0 } else { NEAR };
+    let all: Vec<&Play> = plays.iter().filter_map(|(_, p)| p.as_ref()).collect();
+    if all.len() < plays.len() || !all.iter().all(|p| p.agrees(&one, near)) {
+        return plays;
+    }
+    one.settle(&all);
+    vec![(0, Some(one))]
+}
+
+impl Play {
+    pub fn places(&self) -> Vec<f64> {
+        match &self.course {
+            Way::Steps(all) | Way::Looks(all) => all.iter().map(|(at, _)| *at).collect(),
+            Way::Shares(all) => all.iter().map(|(at, _)| *at).collect(),
+        }
+    }
+
+    /// Do two motions do the same at the same places?
+    pub fn agrees(&self, other: &Play, near: f64) -> bool {
+        let close = |a: f64, b: f64| (a - b).abs() <= near;
+        let back = match (self.back, other.back) {
+            (Some(a), Some(b)) => close(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if !back
+            || self.once != other.once
+            || !same_look(&self.from, &other.from)
+            || !same_look(&self.to, &other.to)
+        {
+            return false;
+        }
+        match (&self.course, &other.course) {
+            (Way::Steps(a), Way::Steps(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .zip(b)
+                        .all(|((x, a), (y, b))| close(*x, *y) && same_look(a, b))
+            }
+            (Way::Looks(a), Way::Looks(b)) => a == b,
+            (Way::Shares(a), Way::Shares(b)) => {
+                let share = |all: &[(f64, f64)], at: f64| -> f64 {
+                    let next = all.partition_point(|(x, _)| *x <= at);
+                    let (Some(from), to) = (all.get(next.saturating_sub(1)), all.get(next)) else {
+                        return 0.0;
+                    };
+                    match to {
+                        Some(to) if next > 0 => {
+                            from.1 + (to.1 - from.1) * (at - from.0) / (to.0 - from.0)
+                        }
+                        _ => from.1,
+                    }
+                };
+                // A little earlier or later, or a little more or less.
+                let fits = |a: &[(f64, f64)], b: &[(f64, f64)]| {
+                    a.iter().all(|(at, is)| {
+                        [-near, 0.0, near]
+                            .iter()
+                            .any(|d| (share(b, at + d) - is).abs() <= 0.06)
+                            || {
+                                let (x, y) = (share(b, at - near), share(b, at + near));
+                                (x.min(y)..=x.max(y)).contains(is)
+                            }
+                    })
+                };
+                fits(a, b) && fits(b, a)
+            }
+            _ => false,
+        }
+    }
+
+    /// The middle of several motions that agree.
+    fn settle(&mut self, all: &[&Play]) {
+        let many = all.len() as f64;
+        if !matches!(self.course, Way::Steps(_)) {
+            return;
+        }
+        let places: Vec<Vec<f64>> = all.iter().map(|p| p.places()).collect();
+        if let Way::Steps(steps) = &mut self.course {
+            for (i, (at, _)) in steps.iter_mut().enumerate() {
+                *at = places.iter().map(|p| p[i]).sum::<f64>() / many;
+            }
+        }
+        if let Some(back) = &mut self.back {
+            *back = all.iter().filter_map(|p| p.back).sum::<f64>() / many;
+        }
+    }
+}
+
+fn same_look(a: &Look, b: &Look) -> bool {
+    let near = |(x, y): (&String, &String)| x == y || Value::parse(x).is_near(&Value::parse(y));
+    a.len() == b.len() && a.keys().eq(b.keys()) && a.values().zip(b.values()).all(near)
+}
+
+/// The names in use, so that no two things go by one.
+#[derive(Default)]
+struct Taken(BTreeSet<String>);
+
+impl Taken {
+    fn name(&mut self, choices: &[String]) -> String {
+        for name in choices {
+            if self.0.insert(name.clone()) {
+                return name.clone();
+            }
+        }
+        let last = &choices[choices.len() - 1];
+        let mut number = 2;
+        while !self.0.insert(format!("{last}-{number}")) {
+            number += 1;
+        }
+        format!("{last}-{number}")
+    }
+}

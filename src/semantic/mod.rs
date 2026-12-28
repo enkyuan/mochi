@@ -10,6 +10,7 @@ pub mod components;
 pub mod emit;
 pub mod ir;
 pub mod js;
+pub mod motion;
 pub mod patterns;
 pub mod project;
 pub mod report;

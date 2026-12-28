@@ -514,3 +514,19 @@ fn a_short_header_is_shared_too() {
         pages[0]
     );
 }
+
+#[test]
+fn classes_that_many_elements_have_are_said_once() {
+    let card = |n: usize, classes: &str| format!("<li className=\"{classes}\">Card {n}</li>");
+    let long = "flex w-90 shrink-0 flex-col gap-4 rounded-sm p-8";
+    let items: String = (0..3).map(|n| card(n, long)).collect();
+    let (markup, short) = (format!("<ul>{items}</ul>"), card(3, "p-4"));
+    let source = format!("function A() {{ return <div>{markup}{short}</div> }}");
+    let parsed = tree::parse(&source).unwrap();
+    let mut root = parsed.body.elements().next().unwrap().clone();
+    let said = named_classes(&mut root);
+    assert_eq!(said, [("liClassName".to_owned(), long.to_owned())]);
+    let written = print::element(&root, 0);
+    assert_eq!(written.matches("className={liClassName}").count(), 3);
+    assert!(written.contains("className=\"p-4\""), "{written}");
+}

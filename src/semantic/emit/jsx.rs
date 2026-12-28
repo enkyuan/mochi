@@ -446,6 +446,21 @@ fn is_transient_style(name: &str) -> bool {
         || name.starts_with("animation")
 }
 
+/// How a line starts that is drawn on the way: its dashes and strokes in an inline `style`
+/// attribute.
+fn dashes_of(value: &str) -> Vec<(String, String)> {
+    crate::semantic::tokens::css::parse_declarations(value)
+        .into_iter()
+        .filter(|d| d.name.starts_with("stroke-") || d.name == "fill-opacity")
+        .map(|d| {
+            (
+                d.name.clone(),
+                d.raw.clone().unwrap_or_else(|| d.value_css()),
+            )
+        })
+        .collect()
+}
+
 /// Split an inline `style` attribute into the declarations that are emitted as a typed style
 /// object (property name as written, value) and the names of the transient ones left out.
 /// Declarations the browser would ignore (empty values) and `!important` flags are not carried.
@@ -1321,7 +1336,7 @@ fn is_jsx_name(name: &str) -> bool {
 
 /// The key React's `style` object uses for a CSS property (`clip-path` -> `clipPath`,
 /// `-webkit-x` -> `WebkitX`, `--custom` stays quoted as written).
-fn style_key(name: &str) -> String {
+pub fn style_key(name: &str) -> String {
     if name.starts_with("--") {
         return ts_string(name);
     }
@@ -1669,10 +1684,18 @@ impl<'a> Jsx<'a> {
             }
             if name == "style" {
                 let own = self.style.inline_style(id);
-                if self.style.translates_inline_styles() && own.is_none() {
+                // A line that is drawn while the page is scrolled starts as its dashes say.
+                let moves = n.attrs.contains_key("data-motion");
+                let dashes = if moves { dashes_of(value) } else { Vec::new() };
+                if self.style.translates_inline_styles() && own.is_none() && dashes.is_empty() {
                     continue;
                 }
-                let (mut kept, _) = inline_style_props(own.as_ref().unwrap_or(value));
+                let known = match own.is_none() && self.style.translates_inline_styles() {
+                    true => "",
+                    false => own.as_ref().unwrap_or(value),
+                };
+                let (mut kept, _) = inline_style_props(known);
+                kept.extend(dashes);
                 if self.placeless.contains(&id) {
                     kept.retain(|(name, value)| !is_place(name, value));
                 }

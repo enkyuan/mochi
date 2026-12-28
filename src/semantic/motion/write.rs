@@ -1,0 +1,839 @@
+//! Writes the motions of all pages: one name for elements that move alike, on whichever page.
+use super::{Drawn, Found, Look, Moves, NEAR, Play, Taken, Way, shapes, value};
+use crate::evidence::motion::{Canvas, Part, Shape};
+use crate::semantic::components::words;
+use crate::semantic::emit::{prop_key, style_key, ts_string_lit as ts_string};
+use crate::semantic::ir::{Doc, NodeId};
+use crate::semantic::project::outline::names::classes;
+use anyhow::{Context, Result};
+use base64::Engine;
+use serde_json::{Value as Json, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+const SCROLL: &str = include_str!("scroll.ts");
+const MOTION: &str = include_str!("motion.ts");
+const DRAWING: &str = include_str!("drawing.ts");
+const SHAPES: &str = include_str!("shapes.ts");
+/// The most lines of a file, with room for its head.
+const LINES: usize = 270;
+
+#[derive(Default)]
+pub struct Written {
+    pub files: BTreeMap<String, Vec<u8>>,
+    pub pages: Vec<PageWritten>,
+}
+
+/// What a page needs for its motions.
+#[derive(Default, Clone)]
+pub struct PageWritten {
+    pub attributes: Vec<(NodeId, String, String)>,
+    pub imports: Vec<String>,
+    pub hooks: Vec<String>,
+}
+
+/// Elements that move alike.
+struct Group {
+    scene: Option<String>,
+    plays: Vec<(u32, Option<Play>)>,
+    members: Vec<(usize, NodeId, u32)>,
+    durations: Vec<u32>,
+    /// The places of each element, where only these differ.
+    places: Vec<(usize, NodeId, Vec<f64>)>,
+}
+
+impl Group {
+    /// The only motion of the group, with the width from which it is there.
+    fn only(&self) -> Option<(u32, &Play)> {
+        let mut there = self
+            .plays
+            .iter()
+            .filter_map(|(w, p)| Some((*w, p.as_ref()?)));
+        there.next().filter(|_| there.next().is_none())
+    }
+}
+
+/// From so many on, motions that only differ in their places are one, and the elements say where.
+const PLACED: usize = 3;
+
+/// A list of links that shows which part of a page is read has a motion for each of them, all the
+/// same but for the places.
+fn placed(groups: Vec<Group>) -> Vec<Group> {
+    let steps = |g: &Group| match g.only() {
+        Some((
+            width,
+            Play {
+                course: Way::Steps(steps),
+                from,
+                back: None,
+                once,
+                ..
+            },
+        )) => Some((width, from.clone(), *once, steps.clone())),
+        _ => None,
+    };
+    let is_same = |a: &Group, b: &Group| {
+        let (Some((w, from, once, x)), Some((v, other, too, y))) = (steps(a), steps(b)) else {
+            return false;
+        };
+        let looks = x.iter().zip(&y).all(|((_, a), (_, b))| a == b);
+        a.scene == b.scene && a.scene.is_some() && (w, once) == (v, too) && from == other && looks
+    };
+    // An element can only say the places of one motion.
+    let mut times: BTreeMap<(usize, NodeId), usize> = BTreeMap::new();
+    for (page, node, _) in groups.iter().flat_map(|g| &g.members) {
+        *times.entry((*page, *node)).or_default() += 1;
+    }
+    let alone = |g: &Group| {
+        g.members
+            .iter()
+            .all(|(page, node, _)| times[&(*page, *node)] == 1)
+    };
+    let mut kinds: Vec<Vec<Group>> = Vec::new();
+    for group in groups {
+        let known = kinds
+            .iter_mut()
+            .find(|k| alone(&k[0]) && alone(&group) && is_same(&k[0], &group));
+        match known {
+            Some(kind) => kind.push(group),
+            None => kinds.push(vec![group]),
+        }
+    }
+    let mut out = Vec::new();
+    for mut kind in kinds {
+        if kind.len() < PLACED {
+            out.append(&mut kind);
+            continue;
+        }
+        // The one with the most looks says all of them.
+        let long = |g: &Group| steps(g).map_or(0, |s| s.3.len());
+        kind.sort_by_key(|g| std::cmp::Reverse(long(g)));
+        let places = |g: &Group| -> Vec<(usize, NodeId, Vec<f64>)> {
+            let at: Vec<f64> = steps(g)
+                .into_iter()
+                .flat_map(|s| s.3)
+                .map(|(at, _)| at)
+                .collect();
+            g.members
+                .iter()
+                .map(|(page, node, _)| (*page, *node, at.clone()))
+                .collect()
+        };
+        let places = kind.iter().flat_map(places).collect();
+        let mut kind = kind.into_iter();
+        if let Some(mut one) = kind.next() {
+            for mut other in kind {
+                one.members.append(&mut other.members);
+                one.durations.append(&mut other.durations);
+            }
+            one.places = places;
+            out.push(one);
+        }
+    }
+    out
+}
+
+/// Without the widths that say nothing new: nothing before the first, or the same as before.
+fn tidy(mut group: Group) -> Group {
+    group.plays.dedup_by(|next, before| next.1 == before.1);
+    let nothing = group.plays.iter().take_while(|(_, p)| p.is_none()).count();
+    group.plays.drain(..nothing);
+    group
+}
+
+/// `pages`: the name of each page in paths, and its document. `from`: the width from which a page
+/// looks as it was captured at a width.
+pub fn write(
+    pages: &[(&str, &Doc)],
+    mut found: Vec<Found>,
+    from: &dyn Fn(usize, u32) -> u32,
+) -> Result<Written> {
+    let mut out = Written {
+        pages: vec![PageWritten::default(); pages.len()],
+        ..Written::default()
+    };
+    let scenes = name_scenes(pages, &found);
+    for ((page, node), name) in &scenes {
+        out.pages[*page]
+            .attributes
+            .push((*node, "data-scene".into(), name.clone()));
+    }
+    let scene_name = |page: usize, node: NodeId, scene: Option<NodeId>| match scene {
+        None => Some("page".to_owned()),
+        Some(scene) if scene == node => None,
+        Some(scene) => Some(scenes[&(page, scene)].clone()),
+    };
+    let mut groups: Vec<Group> = Vec::new();
+    for moves in found.iter_mut().flat_map(|f| std::mem::take(&mut f.moves)) {
+        let Moves {
+            page,
+            node,
+            scene,
+            mut plays,
+            delay,
+            duration,
+        } = moves;
+        for (width, _) in &mut plays {
+            *width = from(page, *width);
+        }
+        let scene = scene_name(page, node, scene);
+        let near = if scene.as_deref() == Some("page") {
+            50.0
+        } else {
+            NEAR
+        };
+        let known = groups.iter_mut().find(|g| {
+            let close =
+                |a: u32, b: u32| a.abs_diff(b) <= 200 || (a.min(b) > 0 && a.max(b) < 2 * a.min(b));
+            g.scene == scene && close(g.durations[0], duration) && alike(&g.plays, &plays, near)
+        });
+        let group = match known {
+            Some(group) => group,
+            None => {
+                groups.push(Group {
+                    scene,
+                    plays,
+                    members: Vec::new(),
+                    durations: Vec::new(),
+                    places: Vec::new(),
+                });
+                groups.last_mut().context("a group")?
+            }
+        };
+        group.members.push((page, node, delay));
+        group.durations.push(duration);
+    }
+    let mut taken = Taken::default();
+    let groups = placed(groups);
+    let mut groups: Vec<Group> = groups.into_iter().map(tidy).collect();
+    let mut names: BTreeMap<(usize, NodeId), (Vec<String>, u32)> = BTreeMap::new();
+    let mut of_page: Vec<Vec<String>> = vec![Vec::new(); pages.len()];
+    let mut shared: Vec<String> = Vec::new();
+    let mut shares: BTreeSet<usize> = BTreeSet::new();
+    // The ones that many elements have get the short names.
+    groups.sort_by_key(|g| std::cmp::Reverse(g.members.len()));
+    for group in &mut groups {
+        let Some(verb) = group
+            .plays
+            .iter()
+            .rev()
+            .find_map(|(_, p)| p.as_ref().map(verb))
+        else {
+            continue;
+        };
+        let mut choices = vec![verb.clone()];
+        if let Some(scene) = &group.scene {
+            choices.push(format!("{scene}-{verb}"));
+        }
+        let name = taken.name(&choices);
+        let in_pixels = group.scene.as_deref() == Some("page");
+        for (page, node, at) in &group.places {
+            let at: Vec<String> = at.iter().map(|at| place(*at, in_pixels)).collect();
+            let attributes = &mut out.pages[*page].attributes;
+            attributes.push((*node, "data-motion-at".into(), at.join(" ")));
+        }
+        for (page, node, delay) in &group.members {
+            let own = names.entry((*page, *node)).or_default();
+            own.0.push(name.clone());
+            own.1 = own.1.max(*delay);
+        }
+        group.durations.sort_unstable();
+        let duration = group.durations[group.durations.len() / 2];
+        let text = definition(&name, group, duration);
+        let on: BTreeSet<usize> = group.members.iter().map(|m| m.0).collect();
+        if on.len() > 1 {
+            shared.push(text);
+            shares.extend(on);
+        } else {
+            of_page[group.members[0].0].push(text);
+        }
+    }
+    for ((page, node), (names, delay)) in names {
+        let attributes = &mut out.pages[page].attributes;
+        attributes.push((node, "data-motion".into(), names.join(" ")));
+        if delay > 0 {
+            attributes.push((node, "data-motion-delay".into(), delay.to_string()));
+        }
+    }
+    let mut taken = Taken::default();
+    let mut drawings: Vec<Vec<String>> = vec![Vec::new(); pages.len()];
+    for drawn in found.iter().flat_map(|f| &f.drawn) {
+        let (ns, doc) = pages[drawn.page];
+        let name = taken.name(&[canvas_name(doc, drawn.node)]);
+        let scene = scene_name(drawn.page, drawn.node, drawn.scene);
+        let text = draw(
+            &name,
+            ns,
+            drawn,
+            scene,
+            &|w| from(drawn.page, w),
+            &mut out.files,
+        )?;
+        drawings[drawn.page].push(text);
+        out.pages[drawn.page]
+            .attributes
+            .push((drawn.node, "data-drawing".into(), name));
+    }
+    // Before the motions, which start from the shapes that a window of this size has.
+    for (page, (ns, doc)) in pages.iter().enumerate() {
+        let shaped = &found[page].shaped;
+        if shaped.is_empty() {
+            continue;
+        }
+        let mut drawings = Vec::new();
+        for one in shaped {
+            let name = taken.name(&[canvas_name(doc, one.node)]);
+            let sizes = one.sizes.iter().map(|(w, shapes)| (from(page, *w), shapes));
+            drawings.push((name.clone(), sizes.collect()));
+            out.pages[page]
+                .attributes
+                .push((one.node, "data-shapes".into(), name));
+        }
+        out.files.insert(
+            format!("src/data/{ns}-shapes.json"),
+            shapes::json(&drawings).into_bytes(),
+        );
+        out.files
+            .insert("src/lib/shapes.ts".into(), SHAPES.as_bytes().to_vec());
+        out.files
+            .insert("src/lib/scroll.ts".into(), SCROLL.as_bytes().to_vec());
+        let page = &mut out.pages[page];
+        page.imports
+            .push("import { useShapes } from '@/lib/shapes'".into());
+        page.imports
+            .push(format!("import shapes from '@/data/{ns}-shapes.json'"));
+        page.hooks.push("useShapes(shapes)".into());
+    }
+    let any_motion = !shared.is_empty() || of_page.iter().any(|m| !m.is_empty());
+    let any_drawing = drawings.iter().any(|d| !d.is_empty());
+    let mut put = |path: &str, text: String| {
+        out.files.insert(path.into(), text.into_bytes());
+    };
+    if any_motion || any_drawing {
+        put("src/lib/scroll.ts", SCROLL.into());
+    }
+    if any_motion {
+        put("src/lib/motion.ts", MOTION.into());
+    }
+    if any_drawing {
+        put("src/lib/drawing.ts", DRAWING.into());
+    }
+    const TYPES: &str = "import type { Motions } from '@/lib/motion'\n";
+    if !shared.is_empty() {
+        put(
+            "src/motion/shared.ts",
+            format!(
+                "{TYPES}\n/** What moves on several pages. */\nexport const shared: Motions = {{\n{}}}\n",
+                shared.concat()
+            ),
+        );
+    }
+    for (page, ((ns, _), motions)) in pages.iter().zip(&of_page).enumerate() {
+        let has_motion = !motions.is_empty() || shares.contains(&page);
+        let drawn = &drawings[page];
+        if !has_motion && drawn.is_empty() {
+            continue;
+        }
+        let mut head = String::new();
+        let mut body = String::new();
+        let mut what = Vec::new();
+        if !drawn.is_empty() {
+            head.push_str("import type { Drawn } from '@/lib/drawing'\n");
+            what.push("drawings");
+            body.push_str(&format!("\n/** What the canvases show. */\nexport const drawings: Record<string, Drawn> = {{\n{}}}\n", drawn.concat()));
+        }
+        if has_motion {
+            head.push_str(TYPES);
+            what.push("motions");
+            let mut parts = Vec::new();
+            if shares.contains(&page) {
+                head.push_str("import { shared } from './shared'\n");
+                parts.push("  ...shared,\n".to_owned());
+            }
+            for (i, part) in split(motions, body.lines().count()).into_iter().enumerate() {
+                if i == 0 {
+                    parts.push(part.concat());
+                    continue;
+                }
+                // What does not fit in a file is in another one.
+                let file = format!("{ns}-{}", i + 1);
+                let name = format!("more{}", if i == 1 { String::new() } else { i.to_string() });
+                head.push_str(&format!("import {{ {name} }} from './{file}'\n"));
+                parts.push(format!("  ...{name},\n"));
+                let text = format!(
+                    "{TYPES}\n/** More of what moves on the page, see `./{ns}`. */\nexport const {name}: Motions = {{\n{}}}\n",
+                    part.concat()
+                );
+                put(&format!("src/motion/{file}.ts"), text);
+            }
+            body.push_str(&format!("\n/** What scrolling the page does. */\nexport const motions: Motions = {{\n{}}}\n", parts.concat()));
+        }
+        put(&format!("src/motion/{ns}.ts"), format!("{head}{body}"));
+        let page = &mut out.pages[page];
+        if !drawn.is_empty() {
+            page.imports
+                .push("import { useDrawings } from '@/lib/drawing'".into());
+            page.hooks.push("useDrawings(drawings)".into());
+        }
+        if has_motion {
+            page.imports
+                .push("import { useMotion } from '@/lib/motion'".into());
+            page.hooks.push("useMotion(motions)".into());
+        }
+        page.imports.push(format!(
+            "import {{ {} }} from '@/motion/{ns}'",
+            what.join(", ")
+        ));
+    }
+    Ok(out)
+}
+
+/// `before`: the lines that the first file has already.
+fn split(motions: &[String], before: usize) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = vec![Vec::new()];
+    let mut lines = before;
+    for motion in motions {
+        let own = motion.lines().count();
+        if lines + own > LINES && lines > 0 {
+            out.push(Vec::new());
+            lines = 0;
+        }
+        lines += own;
+        if let Some(last) = out.last_mut() {
+            last.push(motion.clone());
+        }
+    }
+    out
+}
+
+fn alike(a: &[(u32, Option<Play>)], b: &[(u32, Option<Play>)], near: f64) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|((x, a), (y, b))| {
+            x == y
+                && match (a, b) {
+                    (Some(a), Some(b)) => a.agrees(b, near),
+                    (a, b) => a.is_none() && b.is_none(),
+                }
+        })
+}
+
+// ----- names ----------------------------------------------------------------------------------
+
+/// The last word or two of the class that says what an element is, or its tag.
+fn own_name(doc: &Doc, node: NodeId) -> (String, Vec<String>) {
+    let node = doc.node(node);
+    let id = node.attrs.get("id").into_iter().cloned();
+    let known = classes(node.classes.iter())
+        .into_iter()
+        .chain(classes(id.collect::<Vec<_>>().iter()));
+    for class in known {
+        let last = class.rsplit("__").next().unwrap_or(&class);
+        let short = words(last.split("--").next().unwrap_or(last));
+        let long = words(&class);
+        if !short.is_empty() && short.len() <= 4 {
+            return (class.clone(), vec![short.join("-"), long.join("-")]);
+        }
+    }
+    let tag = match node.tag.as_str() {
+        "" | "div" | "span" => "block",
+        tag => tag,
+    };
+    (String::new(), vec![words(tag).join("-")])
+}
+
+fn canvas_name(doc: &Doc, node: NodeId) -> String {
+    let around = || {
+        doc.ancestors(node)
+            .map(|n| own_name(doc, n))
+            .find(|(class, _)| !class.is_empty())
+    };
+    let (class, names) = own_name(doc, node);
+    let name = match class.is_empty() {
+        true => around().map_or(names[0].clone(), |(_, names)| names[0].clone()),
+        false => names[0].clone(),
+    };
+    match name.strip_suffix("-canvas") {
+        Some(short) => short.to_owned(),
+        None => name,
+    }
+}
+
+/// Elements of one class go by one name; `closest` has to find the right one from inside.
+fn name_scenes(pages: &[(&str, &Doc)], found: &[Found]) -> BTreeMap<(usize, NodeId), String> {
+    let all = |page: usize| {
+        let found = &found[page];
+        let moves = found.moves.iter().map(|m| (m.node, m.scene));
+        let drawn = found.drawn.iter().map(|d| (d.node, d.scene));
+        moves
+            .chain(drawn)
+            .filter_map(|(node, scene)| Some((node, scene.filter(|s| *s != node)?)))
+    };
+    // `page` is where a page starts.
+    let mut taken = Taken(BTreeSet::from(["page".to_owned()]));
+    let mut of_class: BTreeMap<String, String> = BTreeMap::new();
+    let mut out: BTreeMap<(usize, NodeId), String> = BTreeMap::new();
+    for (page, (_, doc)) in pages.iter().enumerate() {
+        let scenes: BTreeSet<NodeId> = all(page).map(|(_, scene)| scene).collect();
+        for scene in &scenes {
+            let (class, choices) = own_name(doc, *scene);
+            let name = match of_class.get(&class).filter(|_| !class.is_empty()) {
+                Some(name) => name.clone(),
+                None => taken.name(&choices),
+            };
+            of_class.insert(class, name.clone());
+            out.insert((page, *scene), name);
+        }
+        for (node, scene) in all(page) {
+            let name = out[&(page, scene)].clone();
+            let nearest = std::iter::once(node)
+                .chain(doc.ancestors(node))
+                .find(|n| out.get(&(page, *n)) == Some(&name));
+            if nearest != Some(scene) {
+                out.insert((page, scene), taken.name(&[name]));
+            }
+        }
+    }
+    out
+}
+
+/// What a motion does, in a word.
+fn verb(play: &Play) -> String {
+    let numbers = |look: &Look, name: &str| look.get(name).map(|v| value::Value::parse(v).numbers);
+    let grows = |name: &str| -> Option<bool> {
+        let (from, to) = (numbers(&play.from, name)?, numbers(&play.to, name)?);
+        (from != to).then(|| to.iter().sum::<f64>() > from.iter().sum::<f64>())
+    };
+    let has = |name: &str| play.to.contains_key(name);
+    let transform = play.to.get("transform").map_or("", String::as_str);
+    let scales = has("scale") || transform.starts_with("scale");
+    let moves = has("translate") || transform.starts_with("translate");
+    let word = match grows("opacity") {
+        _ if has("stroke-dashoffset") || has("stroke-dasharray") => "draw",
+        Some(true) if scales => "grow",
+        Some(true) if moves => "rise",
+        Some(true) => "fade-in",
+        Some(false) => "fade-out",
+        None if scales => match grows("scale").or(grows("transform")) {
+            Some(false) => "shrink",
+            _ => "grow",
+        },
+        None if moves
+            || has("transform")
+            || has("cx")
+            || has("cy")
+            || has("top")
+            || has("left") =>
+        {
+            "move"
+        }
+        None if has("opacity") => "blink",
+        None if has("visibility") => match play.to["visibility"].as_str() {
+            "visible" => "appear",
+            _ => "disappear",
+        },
+        None if has("d") => "reshape",
+        None if has("width") || has("height") => "resize",
+        None if play
+            .to
+            .keys()
+            .any(|p| p.contains("color") || p == "fill" || p == "stroke") =>
+        {
+            "tint"
+        }
+        None => {
+            let own = play.to.keys().find_map(|p| p.strip_prefix("--"));
+            let own = own.map(|p| words(p).join("-")).filter(|w| !w.is_empty());
+            return own.unwrap_or_else(|| "change".into());
+        }
+    };
+    word.to_owned()
+}
+
+// ----- code -----------------------------------------------------------------------------------
+
+fn look(look: &Look) -> String {
+    let value = |v: &String| match v.parse::<f64>() {
+        Ok(_) => v.clone(),
+        Err(_) => ts_string(&value::colours(v)),
+    };
+    let all: Vec<String> = look
+        .iter()
+        .map(|(p, v)| format!("{}: {}", style_key(p), value(v)))
+        .collect();
+    format!("{{ {} }}", all.join(", "))
+}
+
+fn place(at: f64, in_pixels: bool) -> String {
+    let at = if in_pixels {
+        at.round()
+    } else {
+        (at * 100.0).round() / 100.0
+    };
+    format!("{}", if at == 0.0 { 0.0 } else { at })
+}
+
+/// Where the steps are taken at each width, if only that differs between the widths.
+fn at_widths(group: &Group) -> Option<(&Play, Vec<(u32, &Play)>)> {
+    let all: Option<Vec<(u32, &Play)>> = (group.plays.iter())
+        .map(|(w, p)| Some((*w, p.as_ref()?)))
+        .collect();
+    let all = all.filter(|all| all.len() > 1 && all[0].0 == 0 && group.places.is_empty())?;
+    let one = all[all.len() - 1].1;
+    let steps = matches!(one.course, Way::Steps(_));
+    let same = all.iter().all(|(_, p)| p.agrees(one, f64::INFINITY));
+    (steps && same).then_some((one, all))
+}
+
+fn definition(name: &str, group: &Group, duration: u32) -> String {
+    let key = prop_key(name);
+    if let Some((one, widths)) = at_widths(group) {
+        return format!(
+            "  {key}: {{\n{}  }},\n",
+            fields(one, &widths, group, duration, 4)
+        );
+    }
+    if let [(0, Some(play))] = group.plays.as_slice() {
+        return format!(
+            "  {key}: {{\n{}  }},\n",
+            fields(play, &[], group, duration, 4)
+        );
+    }
+    let mut out = format!("  {key}: {{\n");
+    for (width, play) in &group.plays {
+        match play {
+            Some(play) => out.push_str(&format!(
+                "    {width}: {{\n{}    }},\n",
+                fields(play, &[], group, duration, 6)
+            )),
+            None => out.push_str(&format!("    {width}: null,\n")),
+        }
+    }
+    out.push_str("  },\n");
+    out
+}
+
+/// `widths`: the same motion at every width, where it is at other places.
+fn fields(
+    play: &Play,
+    widths: &[(u32, &Play)],
+    group: &Group,
+    duration: u32,
+    indent: usize,
+) -> String {
+    let mut lines = Vec::new();
+    let in_pixels = group.scene.as_deref() == Some("page");
+    let by_width = |at: f64, of: &dyn Fn(&Play) -> Option<f64>| -> String {
+        let all = widths
+            .iter()
+            .filter_map(|(w, p)| Some((*w, place(of(p)?, in_pixels))));
+        let mut all: Vec<(u32, String)> = all.collect();
+        all.dedup_by(|next, before| next.1 == before.1);
+        match all.as_slice() {
+            [] => place(at, in_pixels),
+            [(_, one)] => one.clone(),
+            all => {
+                let all: Vec<String> = all.iter().map(|(w, at)| format!("{w}: {at}")).collect();
+                format!("{{ {} }}", all.join(", "))
+            }
+        }
+    };
+    if let Some(scene) = &group.scene {
+        lines.push(format!("scene: {}", ts_string(scene)));
+    }
+    if !play.from.is_empty() {
+        lines.push(format!("from: {}", look(&play.from)));
+    }
+    let stops = |all: Vec<String>| -> String {
+        let line = all.join(", ");
+        if line.len() < 100 {
+            return format!("[{line}]");
+        }
+        let pad = " ".repeat(indent);
+        let all: Vec<String> = all.iter().map(|s| format!("{pad}  {s},\n")).collect();
+        format!("[\n{}{pad}]", all.concat())
+    };
+    match &play.course {
+        Way::Steps(all) => {
+            let looks: Vec<String> = all.iter().map(|(_, l)| look(l)).collect();
+            let all = all.iter().enumerate().map(|(i, (at, l))| {
+                let at = by_width(*at, &|p| p.places().get(i).copied());
+                format!("[{at}, {}]", look(l))
+            });
+            match group.places.is_empty() {
+                true => lines.push(format!("steps: {}", stops(all.collect()))),
+                false => lines.push(format!("looks: {}", stops(looks))),
+            }
+            if duration > 0 {
+                lines.push(format!("duration: {duration}"));
+            }
+        }
+        Way::Shares(all) => {
+            lines.push(format!("to: {}", look(&play.to)));
+            let all = all.iter().map(|(at, share)| {
+                format!("[{}, {}]", place(*at, in_pixels), value::short(*share))
+            });
+            lines.push(format!("scrub: {}", stops(all.collect())));
+        }
+        Way::Looks(all) => {
+            let all = all
+                .iter()
+                .map(|(at, l)| format!("[{}, {}]", place(*at, in_pixels), look(l)));
+            lines.push(format!("scrub: {}", stops(all.collect())));
+        }
+    }
+    if let Some(back) = play.back {
+        lines.push(format!("back: {}", by_width(back, &|p| p.back)));
+    }
+    if play.once {
+        lines.push("once: true".into());
+    }
+    let pad = " ".repeat(indent);
+    lines.iter().map(|l| format!("{pad}{l},\n")).collect()
+}
+
+// ----- canvases -------------------------------------------------------------------------------
+
+/// The files of a canvas, and what the page says about them.
+fn draw(
+    name: &str,
+    ns: &str,
+    drawn: &Drawn,
+    scene: Option<String>,
+    from: &dyn Fn(u32) -> u32,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<String> {
+    let mut sizes: Vec<(u32, String)> = Vec::new();
+    let is_picture = |c: &Canvas| c.frames.is_empty();
+    // A picture of a scene is of one moment: the widest one will do for windows of any size.
+    let widest = &drawn.sizes[drawn.sizes.len() - 1].2;
+    let same = |c: &Canvas| is_picture(c) && (c.width, c.height) == (widest.width, widest.height);
+    let one = drawn.sizes.iter().all(|(_, _, c)| same(c));
+    let taken = if one {
+        &drawn.sizes[drawn.sizes.len() - 1..]
+    } else {
+        &drawn.sizes[..]
+    };
+    let mut follows = false;
+    for (width, place, canvas) in taken {
+        let file = match one {
+            true => format!("drawings/{ns}-{name}"),
+            false => format!("drawings/{ns}-{name}-{width}"),
+        };
+        let (path, bytes) = match &canvas.picture {
+            Some(picture) if is_picture(canvas) => {
+                let (head, data) = picture
+                    .split_once(";base64,")
+                    .context("the picture of a canvas")?;
+                let kind = head
+                    .strip_prefix("data:image/")
+                    .context("the picture of a canvas")?;
+                let bytes = base64::engine::general_purpose::STANDARD.decode(data)?;
+                (format!("{file}.{kind}"), bytes)
+            }
+            _ => {
+                follows |= canvas.frames.len() > 1;
+                let frames: Vec<Json> = (canvas.frames.iter())
+                    .map(|f| {
+                        let at = (place.at(f.y) * 1000.0).round() / 1000.0;
+                        json!({ "at": at, "shapes": shapes(&f.shapes) })
+                    })
+                    .collect();
+                let all =
+                    json!({ "width": canvas.width, "height": canvas.height, "frames": frames });
+                (format!("{file}.json"), serde_json::to_vec(&all)?)
+            }
+        };
+        files.insert(format!("public/{path}"), bytes);
+        sizes.push((if one { 0 } else { from(*width) }, format!("/{path}")));
+    }
+    let mut out = format!("  {}: {{\n", prop_key(name));
+    if let Some(scene) = scene.filter(|_| follows) {
+        out.push_str(&format!("    scene: {},\n", ts_string(&scene)));
+    }
+    let sizes: Vec<String> = sizes
+        .iter()
+        .map(|(w, file)| format!("{w}: {}", ts_string(file)))
+        .collect();
+    let line = sizes.join(", ");
+    match line.len() < 100 {
+        true => out.push_str(&format!("    sizes: {{ {line} }},\n  }},\n")),
+        false => {
+            let sizes: Vec<String> = sizes.iter().map(|s| format!("      {s},\n")).collect();
+            out.push_str(&format!(
+                "    sizes: {{\n{}    }},\n  }},\n",
+                sizes.concat()
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// The shapes as `drawing.ts` reads them; neighbours with the same paint are one.
+fn shapes(all: &[Shape]) -> Vec<Json> {
+    let mut out: Vec<(Json, bool, Vec<Json>, Vec<Json>)> = Vec::new();
+    let number = |n: f64| json!((n * 10.0).round() / 10.0);
+    for shape in all {
+        let mut closed = false;
+        let (mut lines, mut dots) = (Vec::new(), Vec::new());
+        for part in &shape.path {
+            match part {
+                Part::Circle { circle } => {
+                    dots.push(Json::Array(circle.iter().map(|n| number(*n)).collect()))
+                }
+                Part::Line {
+                    points,
+                    closed: is_closed,
+                } => {
+                    closed |= is_closed;
+                    lines.push(Json::Array(
+                        points.iter().flatten().map(|n| number(*n)).collect(),
+                    ));
+                }
+            }
+        }
+        let mut paint = serde_json::Map::new();
+        for (key, value) in [
+            ("stroke", &shape.stroke),
+            ("fill", &shape.fill),
+            ("cap", &shape.cap),
+        ] {
+            if let Some(value) = value {
+                paint.insert(key.into(), json!(value));
+            }
+        }
+        if let Some(width) = shape.width {
+            paint.insert("width".into(), json!((width * 100.0).round() / 100.0));
+        }
+        if shape.alpha < 1.0 {
+            paint.insert(
+                "alpha".into(),
+                json!((shape.alpha * 1000.0).round() / 1000.0),
+            );
+        }
+        let paint = Json::Object(paint);
+        // Seen through, two would look different over each other.
+        let merges = shape.alpha >= 1.0 || lines.is_empty();
+        match out
+            .last_mut()
+            .filter(|(p, c, ..)| merges && *p == paint && *c == closed)
+        {
+            Some((_, _, l, d)) => {
+                l.append(&mut lines);
+                d.append(&mut dots);
+            }
+            None => out.push((paint, closed, lines, dots)),
+        }
+    }
+    let shape = |(mut paint, closed, lines, dots): (Json, bool, Vec<Json>, Vec<Json>)| {
+        if closed {
+            paint["closed"] = json!(true);
+        }
+        if !lines.is_empty() {
+            paint["lines"] = Json::Array(lines);
+        }
+        if !dots.is_empty() {
+            paint["dots"] = Json::Array(dots);
+        }
+        paint
+    };
+    out.into_iter().map(shape).collect()
+}

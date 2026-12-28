@@ -214,6 +214,62 @@ Verified for the three example captures (this commit): `bun install --frozen-loc
 captured title, and no two routes render the same visible text (called through the built handler, no port opened; `scripts/semantic/ssr-check.mjs`). Hydration and rendering in a
 browser were **not** checked here.
 
+### What scrolling a page moves and draws
+
+`mochi clone --source-evidence` and `mochi operate` record what scrolling a page does
+([operate.md](operate.md#what-scrolling-a-page-does)). The project says it as named motions, and the
+elements say which ones they have:
+
+```tsx
+<h2 className="text-4xl" data-motion="rise">Seeds</h2>
+```
+
+```ts
+// src/motion/home.ts
+export const motions: Motions = {
+  rise: {
+    from: { opacity: 0, translate: '0px 16px' },
+    steps: [[-0.8, { opacity: 1, translate: '0px 0px' }]],
+    duration: 300,
+  },
+  'fade-out': {
+    scene: 'page',
+    from: { opacity: 1 },
+    to: { opacity: 0 },
+    scrub: [[100, 0], [400, 1]],
+  },
+}
+```
+
+- `steps` are taken when the page gets to a place, and taken back on the way up unless the motion is
+  `once`. `scrub` follows the scrolling: how much of the way `to` a look is done at which place.
+- A place is a share of the window: 0 when the top of the element reaches the top of the window, -1
+  when it is still a window below. It is measured from the element, or from a `scene` around it: the
+  nearest element with that `data-scene`. With `scene: 'page'` it is the pixels that are scrolled.
+  Scenes are chosen so that one place fits every captured size. Where none does, the place is one
+  for each width: `{ 0: -0.8, 760: -0.7 }`.
+- `data-motion-delay` is a delay of an element's own, for things that come one after the other. In a
+  list whose items only differ in their places, such as a table of contents, each item says them
+  with `data-motion-at`.
+- Motions that agree have one definition, on whichever page: `src/motion/shared.ts` holds the ones
+  of several pages. Their names say what they do (`rise`, `fade-in`, `draw`, `grow`).
+- `src/lib/motion.ts` plays them with the Web Animations API. For visitors who ask for less motion
+  every step is taken at once.
+
+A canvas has `data-drawing`, and `src/lib/drawing.ts` draws it from `public/drawings/`: a JSON file
+of shapes for each captured size, with frames at places of the page and the shapes on their way
+between two of them, or a picture where the original draws what shapes cannot say.
+
+The markup is that of one captured size, the widest. Where a script draws the lines of an `<svg>` for
+the size of the window, `src/data/<page>-shapes.json` holds what is different at the others, by
+drawing (`data-shapes`), width and shape (`path 3` is the third one), and `src/lib/shapes.ts` writes
+it. An element that the page does not have at another size is hidden there. One that only another
+size has is missing.
+
+Limits: easing is `ease-out` everywhere, because only the beginning and the end of a change are
+recorded. A canvas that moves by itself shows one moment. A WebGL scene is a picture. Between two
+captured widths a page moves as at the smaller one, up to the breakpoint next to the middle.
+
 ### Inventory the IR could not map (per route, widest viewport)
 
 | Site / route | Body elements | In components | Plain markup | Controls (primitive / links / unrecognized) | Landmarks left plain | Graphics, embeds |
@@ -291,19 +347,6 @@ original bundles, not by a browser run; the effect of each fix on the parity cou
 | 7 | Garden canvases blank. | **Plan only** (below). |
 | 8 | Garden `Updated 11/8/2026`. | **Cause found, deferred.** Computed at runtime by the original: `Updated ${new Date().toLocaleDateString("en-US",{month:"numeric",day:"numeric",year:"numeric"})}`; the footer's year is a separate JSX child `new Date().getFullYear()`. The capture holds the capture-day text. Emitting a runtime date needs the JS-fact link from a text node to a call-site child expression that contains a `Date` call (client-only, `suppressHydrationWarning`); not built. |
 
-### Canvas and WebGL milestone plan (not started)
-
-What the original code needs (from the saved bundles): Natural draws its hero with a WebGL scene (`assets/dappled-scene-*.js`,
-923 kB, with its shader strings in `assets/shaders-*.js`, 84 kB; five other chunks use only 2D contexts for small widgets);
-Garden's five canvases are 2D (`getContext("2d")` ×3, `createElement("canvas")` ×2, 20 `requestAnimationFrame`, 11 `ResizeObserver`,
-4 `IntersectionObserver` in the one app chunk that also builds the diagram). Proposed units, each its own new files:
-`src/semantic/graphics/survey.rs` (per canvas: creator, context kind, size source, frame loop, inputs; reads `semantic::js` facts and
-`surfaces` from the evidence), `src/semantic/graphics/shaders.rs` (extract shader source strings with provenance to
-`src/graphics/<name>.glsl.ts`), `src/semantic/graphics/hooks.rs` (a named `use<Name>Canvas` hook per canvas: ref, resize, visibility
-and frame loop, `mochi lift` output for closed pure geometry functions), `src/components/ui` untouched. Open questions before any
-code: whether the scene libraries are vendored in the bundle (then they are imported as owned, provenance-recorded modules, not
-reimplemented) and how the frame-time and scroll inputs are taken. Needs review before starting.
-
 ## Known gaps (kept explicit in the report)
 
 - The DOM of one viewport. Without recorded states ([operate.md](operate.md)) the other state of a
@@ -334,8 +377,7 @@ reimplemented) and how the frame-time and scroll inputs are taken. Needs review 
 
 | Milestone | New files only | Reads |
 | --- | --- | --- |
-| Motion translation (scroll, entrance, state animations → `motion`) | `src/semantic/motion/**` | `semantic::js` call sites and `Ex`; CSS animations from the IR style map |
-| Canvas/WebGL → named modules with owned shader source, `mochi lift` geometry | `src/semantic/graphics/**` | `canvas` nodes, `surfaces`, `lift` manifests |
+| Animations that run by themselves on a canvas or in WebGL, as owned drawing code | `src/semantic/graphics/**` | `canvas` nodes, `surfaces`, `semantic::js` facts, `lift` manifests |
 | Reconstructed assets | `src/semantic/assets/**` | capture `site/` and `resources` |
 | Styles bridge | `impl StyleBridge` in `src/semantic/tokens/bridge.rs` | `semantic::tokens::TokenSet` |
 | A layout route for the shared header and footer (each page places the shared components itself today) | `src/semantic/layout/**` | `src/components/shared/` as `project::outline` writes it |

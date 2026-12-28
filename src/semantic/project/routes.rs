@@ -31,10 +31,24 @@ pub struct RouteSkip {
     pub reason: String,
 }
 
-fn viewport_of(evidence: &str) -> Option<(u32, u32)> {
+pub fn viewport_of(evidence: &str) -> Option<(u32, u32)> {
     let stem = evidence.rsplit('/').next()?.strip_suffix(".json")?;
     let (w, h) = stem.rsplit_once('-')?.1.split_once('x')?;
     Some((w.parse().ok()?, h.parse().ok()?))
+}
+
+/// The evidence files of one page at every size.
+pub fn sizes(manifest: &Value, evidence: &str) -> Vec<String> {
+    let pages = manifest["pages"].as_array().into_iter().flatten();
+    let files = pages.filter_map(|page| page["source_evidence"].as_array());
+    let own = |files: &&Vec<Value>| files.iter().any(|f| f.as_str() == Some(evidence));
+    let mut found = files.into_iter().filter(own).flatten();
+    let mut out: Vec<String> = found
+        .by_ref()
+        .filter_map(|f| f.as_str().map(str::to_owned))
+        .collect();
+    out.dedup();
+    out
 }
 
 /// The evidence file for a viewport (`1440x900`), else the widest captured.

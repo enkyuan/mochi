@@ -1142,7 +1142,7 @@ pub fn translate_page(
             overlay_reports.push(report);
             continue;
         }
-        let pairs = align::align(snap, other);
+        let align::Aligned { pairs, gone } = align::align(snap, other, true);
         let other_elements = other.elements().count();
         report.aligned_elements = pairs.len();
         report.primary_only = nodes.iter().filter(|n| !pairs.contains_key(n)).count();
@@ -1318,6 +1318,7 @@ pub fn translate_page(
             width: other.width,
             lo: from,
             hi: to,
+            gone,
             layers: layers
                 .iter()
                 .map(|(w, looks, _)| (*w, looks[0].0.clone()))
@@ -1589,6 +1590,15 @@ pub fn translate_page(
             }
             // Another captured viewport's own styles for this element (see `Overlay`).
             for (oi, o) in overlays.iter().enumerate() {
+                if o.gone.contains(&node) {
+                    let (from, to) = overlay_range[oi];
+                    for (_, _, (rest, states)) in &mut looks {
+                        for layers in std::iter::once(rest).chain(states.values_mut()) {
+                            layers[from..=to].iter_mut().for_each(Layer::hide);
+                        }
+                    }
+                    continue;
+                }
                 let Some(target) = o.layers.get(&node) else {
                     continue;
                 };

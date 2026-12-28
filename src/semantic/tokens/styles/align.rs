@@ -9,7 +9,7 @@
 
 use super::super::capture::Snapshot;
 use super::super::selector::Dom;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A class that says what the element is, not what state or variant it is in.
 fn stable_class(c: &str) -> Option<String> {
@@ -29,91 +29,157 @@ fn stable_class(c: &str) -> Option<String> {
     Some(base.to_string())
 }
 
-/// Equality key of an element: what must match for two elements to be the same one.
-pub fn key(snap: &Snapshot, node: usize) -> String {
-    let mut classes: Vec<String> = snap
-        .attr(node, "class")
-        .unwrap_or("")
-        .split_ascii_whitespace()
-        .filter_map(stable_class)
-        .collect();
-    classes.sort();
-    classes.dedup();
-    let attr = |n: &str| snap.attr(node, n).unwrap_or("");
-    format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-        snap.tag(node),
-        classes.join("."),
-        attr("id"),
-        attr("role"),
-        attr("href"),
-        attr("src"),
-        attr("type"),
-        attr("name"),
-        attr("for"),
-        attr("alt"),
-    )
+/// The elements of a snapshot, however it is stored.
+pub trait Tree {
+    fn root(&self) -> Option<usize>;
+    /// The elements in an element.
+    fn below(&self, node: usize) -> Vec<usize>;
+    fn tag_of(&self, node: usize) -> &str;
+    fn attributes(&self, node: usize) -> Vec<(&str, &str)>;
 }
 
-/// Pair the elements of `b` with those of `a` (`a` index -> `b` index). Children of paired parents
-/// are matched by the longest common subsequence of their keys.
-pub fn align(a: &Snapshot, b: &Snapshot) -> HashMap<usize, usize> {
-    let mut out = HashMap::new();
-    let root = |s: &Snapshot| s.elements().find(|&n| s.parent(n).is_none());
-    let (Some(ra), Some(rb)) = (root(a), root(b)) else {
+impl Tree for Snapshot {
+    fn root(&self) -> Option<usize> {
+        self.elements().find(|&n| self.parent(n).is_none())
+    }
+    fn below(&self, node: usize) -> Vec<usize> {
+        self.element_children(node).to_vec()
+    }
+    fn tag_of(&self, node: usize) -> &str {
+        self.tag(node)
+    }
+    fn attributes(&self, node: usize) -> Vec<(&str, &str)> {
+        let all = self.element(node).map(|e| e.attributes.iter());
+        let all = all.into_iter().flatten();
+        all.map(|(n, v)| (n.as_str(), v.as_str())).collect()
+    }
+}
+
+/// An element among its siblings.
+struct Sibling {
+    node: usize,
+    /// Its tag and its classes: what it is, whatever it shows.
+    kind: String,
+    /// What must match for two elements to be the same one.
+    key: String,
+    /// All that tells it from others of one key: variants, and what scripts know it by.
+    marks: BTreeSet<String>,
+}
+
+fn siblings(tree: &dyn Tree, parent: usize) -> Vec<Sibling> {
+    let one = |node: usize| {
+        let attributes = tree.attributes(node);
+        let attr = |name: &str| {
+            let own = attributes.iter().find(|(n, _)| *n == name);
+            own.map_or("", |(_, v)| *v)
+        };
+        let classes: Vec<&str> = attr("class").split_ascii_whitespace().collect();
+        let stable: BTreeSet<String> = classes.iter().filter_map(|c| stable_class(c)).collect();
+        let stable: Vec<String> = stable.into_iter().collect();
+        let kind = format!("{}|{}", tree.tag_of(node), stable.join("."));
+        let mut key = kind.clone();
+        for name in ["id", "role", "href", "src", "type", "name", "for", "alt"] {
+            key.push('|');
+            key.push_str(attr(name));
+        }
+        let data = attributes.iter().filter(|(n, _)| n.starts_with("data-"));
+        let marks = (classes.iter().map(|c| (*c).to_owned()))
+            .chain(data.map(|(n, v)| format!("{n}={v}")))
+            .collect();
+        Sibling {
+            node,
+            kind,
+            key,
+            marks,
+        }
+    };
+    tree.below(parent).into_iter().map(one).collect()
+}
+
+/// Which elements of two snapshots are the same.
+#[derive(Default)]
+pub struct Aligned {
+    /// Of `a`, which ones they are of `b`.
+    pub pairs: HashMap<usize, usize>,
+    /// What `b` does not have: of the children of one element that are of one kind, those that
+    /// `a` has more than `b`.
+    pub gone: BTreeSet<usize>,
+}
+
+/// Pair the elements of `b` with those of `a`. Children of paired parents are matched in their
+/// order, as many as possible, and of equal ones those that say most of the same. `sure`: where `b`
+/// has more equal siblings than `a` (a list item added), order cannot tell them apart, so they stay
+/// unpaired.
+pub fn align(a: &dyn Tree, b: &dyn Tree, sure: bool) -> Aligned {
+    let mut out = Aligned::default();
+    let (Some(ra), Some(rb)) = (a.root(), b.root()) else {
         return out;
     };
-    if key(a, ra) != key(b, rb) {
+    if a.tag_of(ra) != b.tag_of(rb) {
         return out;
     }
     let mut stack = vec![(ra, rb)];
     while let Some((x, y)) = stack.pop() {
-        out.insert(x, y);
-        let (ca, cb) = (a.element_children(x), b.element_children(y));
-        let (ka, kb): (Vec<String>, Vec<String>) = (
-            ca.iter().map(|&n| key(a, n)).collect(),
-            cb.iter().map(|&n| key(b, n)).collect(),
-        );
-        for (i, j) in lcs(&ka, &kb) {
-            // Equal siblings that one capture has more of than the other (a carousel slide
-            // removed, a list item added) cannot be told apart by order: leave them unpaired.
-            let n = |list: &[String], k: &str| list.iter().filter(|x| *x == k).count();
-            if n(&ka, &ka[i]) == n(&kb, &kb[j]) {
-                stack.push((ca[i], cb[j]));
+        out.pairs.insert(x, y);
+        let (ca, cb) = (siblings(a, x), siblings(b, y));
+        let count = |all: &[Sibling], key: &str| all.iter().filter(|s| s.key == key).count();
+        let mut paired = vec![false; ca.len()];
+        for (i, j) in common(&ca, &cb) {
+            if !sure || count(&ca, &ca[i].key) >= count(&cb, &cb[j].key) {
+                stack.push((ca[i].node, cb[j].node));
+                paired[i] = true;
+            }
+        }
+        let count = |all: &[Sibling], kind: &str| all.iter().filter(|s| s.kind == kind).count();
+        let mut more: BTreeMap<&str, usize> = BTreeMap::new();
+        for s in &ca {
+            let than = count(&cb, &s.kind);
+            more.insert(&s.kind, count(&ca, &s.kind).saturating_sub(than));
+        }
+        for i in (0..ca.len()).rev().filter(|i| !paired[*i]) {
+            if let Some(left) = more.get_mut(ca[i].kind.as_str()).filter(|n| **n > 0) {
+                *left -= 1;
+                out.gone.insert(ca[i].node);
             }
         }
     }
     out
 }
 
-/// Longest common subsequence of two key lists, as index pairs.
-fn lcs(a: &[String], b: &[String]) -> Vec<(usize, usize)> {
+/// The longest common subsequence by key, as pairs of places; among those of one length, the one
+/// whose elements share most marks.
+fn common(a: &[Sibling], b: &[Sibling]) -> Vec<(usize, usize)> {
+    const PAIR: u32 = 1000;
     let (n, m) = (a.len(), b.len());
-    if n == 0 || m == 0 {
-        return Vec::new();
-    }
     // Siblings beyond this many make the quadratic table not worth it: pair by position only
     // while the keys agree.
     if n * m > 4_000_000 {
         return (0..n.min(m))
-            .filter(|&i| a[i] == b[i])
+            .filter(|&i| a[i].key == b[i].key)
             .map(|i| (i, i))
             .collect();
     }
+    // All marks of all pairs together are worth less than one more pair.
+    let most = PAIR / (n.min(m) as u32 + 1);
+    let worth = |i: usize, j: usize| -> Option<u32> {
+        let (x, y) = (&a[i], &b[j]);
+        (x.key == y.key).then(|| {
+            let all = x.marks.union(&y.marks).count().max(1);
+            let same = x.marks.intersection(&y.marks).count();
+            PAIR + most * same as u32 / all as u32
+        })
+    };
     let mut table = vec![vec![0u32; m + 1]; n + 1];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
-            table[i][j] = if a[i] == b[j] {
-                table[i + 1][j + 1] + 1
-            } else {
-                table[i + 1][j].max(table[i][j + 1])
-            };
+            let both = worth(i, j).map_or(0, |w| w + table[i + 1][j + 1]);
+            table[i][j] = both.max(table[i + 1][j]).max(table[i][j + 1]);
         }
     }
     let (mut i, mut j) = (0, 0);
     let mut out = Vec::new();
     while i < n && j < m {
-        if a[i] == b[j] {
+        if worth(i, j).is_some_and(|w| w + table[i + 1][j + 1] == table[i][j]) {
             out.push((i, j));
             i += 1;
             j += 1;
@@ -130,15 +196,75 @@ fn lcs(a: &[String], b: &[String]) -> Vec<(usize, usize)> {
 mod tests {
     use super::*;
 
-    fn s(items: &[&str]) -> Vec<String> {
-        items.iter().map(|i| (*i).to_string()).collect()
+    /// A list of elements, each `tag.class data-name`, in one parent.
+    struct List<'a>(&'a [&'a str]);
+
+    impl Tree for List<'_> {
+        fn root(&self) -> Option<usize> {
+            Some(0)
+        }
+        fn below(&self, node: usize) -> Vec<usize> {
+            match node {
+                0 => (1..=self.0.len()).collect(),
+                _ => Vec::new(),
+            }
+        }
+        fn tag_of(&self, node: usize) -> &str {
+            match node {
+                0 => "ul",
+                _ => self.0[node - 1].split('.').next().unwrap_or_default(),
+            }
+        }
+        fn attributes(&self, node: usize) -> Vec<(&str, &str)> {
+            match node {
+                0 => Vec::new(),
+                _ => vec![(
+                    "class",
+                    self.0[node - 1].split_once('.').map_or("", |p| p.1),
+                )],
+            }
+        }
+    }
+
+    fn of(a: &[&str], b: &[&str], sure: bool) -> (Vec<(usize, usize)>, Vec<usize>) {
+        let found = align(&List(a), &List(b), sure);
+        let mut pairs: Vec<_> = found.pairs.into_iter().filter(|p| p.0 > 0).collect();
+        pairs.sort_unstable();
+        (pairs, found.gone.into_iter().collect())
     }
 
     #[test]
-    fn common_subsequence_pairs_equal_keys_in_order() {
-        let pairs = lcs(&s(&["a", "b", "c", "d"]), &s(&["x", "a", "c", "d", "y"]));
-        assert_eq!(pairs, vec![(0, 1), (2, 2), (3, 3)]);
-        assert!(lcs(&s(&[]), &s(&["a"])).is_empty());
+    fn equal_children_are_paired_in_order() {
+        let (pairs, gone) = of(&["a", "b", "i", "p"], &["em", "a", "i", "p", "u"], true);
+        assert_eq!(pairs, [(1, 2), (3, 3), (4, 4)]);
+        assert_eq!(gone, [2]);
+        assert_eq!(of(&[], &["a"], true), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn of_equal_children_the_ones_that_say_the_same_are_paired() {
+        let wide = [
+            "li.card card--from card--wide",
+            "li.card card--brand",
+            "li.card card--brand",
+            "li.card card--result",
+            "li.card card--result",
+            "li.card card--answer",
+        ];
+        let small = [
+            "li.card card--from",
+            "li.card card--brand",
+            "li.card card--result",
+            "li.card card--answer",
+        ];
+        let (pairs, gone) = of(&wide, &small, true);
+        assert_eq!(pairs, [(1, 1), (2, 2), (4, 3), (6, 4)]);
+        assert_eq!(gone, [3, 5]);
+        // The other way round some of them are new, and nobody can say which.
+        assert!(of(&small, &wide, true).0.is_empty());
+        let (pairs, gone) = of(&small, &wide, false);
+        assert_eq!(pairs, [(1, 1), (2, 2), (3, 4), (4, 6)]);
+        assert!(gone.is_empty());
     }
 
     #[test]

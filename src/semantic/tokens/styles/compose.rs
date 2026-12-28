@@ -424,6 +424,24 @@ impl Composer<'_> {
                 g.take(&[start.to_owned(), end], class);
             }
         }
+        // An area of the grid that has a name.
+        let lines = [
+            "grid-row-start",
+            "grid-column-start",
+            "grid-row-end",
+            "grid-column-end",
+        ]
+        .map(str::to_owned);
+        let is_name = |v: &String| {
+            let mut letters = v.chars();
+            letters.next().is_some_and(char::is_alphabetic)
+                && letters.all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+                && v != "auto"
+                && !super::normal::wide(v)
+        };
+        if let Some(area) = self.shared(g, &lines).filter(is_name) {
+            g.take(&lines, format!("[grid-area:{area}]"));
+        }
         if let (Some(grow), Some(basis)) = (g.left.get("flex-grow"), g.left.get("flex-basis"))
             && basis == "0%"
             && grow.parse::<u32>().is_ok_and(|n| n > 1)

@@ -3,7 +3,7 @@
 //! list of named sections. The emitters write every page out by itself; this pass works on their
 //! TSX and changes no element of any page. That is proven: every component it made is put back in
 //! its place, and the pages have to be the ones it began with (`proof`).
-mod names;
+pub(crate) mod names;
 mod print;
 mod proof;
 mod repeats;
@@ -886,7 +886,14 @@ impl World<'_> {
                 } else {
                     String::new()
                 };
-                (String::new(), made_text(&m.name, &m.props, root, &hook))
+                let mut root = root.clone();
+                let classes = named_classes(&mut root);
+                let mut text: String = classes.iter().map(said_first).collect();
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&made_text(&m.name, &m.props, &root, &hook));
+                (String::new(), text)
             }
         };
         for p in &m.props {
@@ -969,6 +976,73 @@ impl World<'_> {
         }
         out + body.trim_end() + "\n"
     }
+}
+
+/// Classes that many elements of a file have, such as the cards of a list, are said once and go by
+/// a name.
+fn named_classes(root: &mut Element) -> Vec<(String, String)> {
+    const USES: usize = 3;
+    const WORDS: usize = 5;
+    let long = |a: &tree::Attr| match &a.value {
+        Value::Str(s) if a.name.to_lowercase().ends_with("classname") => {
+            (s.split_whitespace().count() >= WORDS).then(|| s.clone())
+        }
+        _ => None,
+    };
+    let mut uses: Vec<(String, String, usize)> = Vec::new();
+    root.each(&mut |e| {
+        for a in &e.attrs {
+            let Some(classes) = long(a) else { continue };
+            match uses.iter_mut().find(|u| u.0 == classes) {
+                Some(known) => known.2 += 1,
+                None => {
+                    let of = e.tag.rsplit('.').next().unwrap_or_default();
+                    let (first, rest) = of.split_at(of.len().min(1));
+                    let attr = format!("C{}", &a.name[a.name.len() - "lassName".len()..]);
+                    uses.push((classes, first.to_lowercase() + rest + &attr, 1));
+                }
+            }
+        }
+    });
+    uses.retain(|u| u.2 >= USES);
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut again: BTreeMap<String, usize> = BTreeMap::new();
+    for (classes, name, _) in uses {
+        let number = again.entry(name.clone()).or_default();
+        *number += 1;
+        let own = match *number {
+            1 => name,
+            n => format!("{name}{n}"),
+        };
+        out.push((own, classes));
+    }
+    root.each_mut(&mut |e| {
+        for a in &mut e.attrs {
+            let own = long(a).and_then(|classes| out.iter().find(|(_, own)| *own == classes));
+            if let Some((name, _)) = own {
+                a.value = Value::Slot(name.clone());
+            }
+        }
+    });
+    out
+}
+
+fn said_first((name, classes): &(String, String)) -> String {
+    let classes = crate::semantic::emit::ts_string_lit(classes);
+    format!("const {name} =\n  {classes}\n")
+}
+
+/// The text of a file with its named classes where they are used.
+fn in_place(m: &Module, text: &str) -> String {
+    let mut text = text.to_owned();
+    if let Body::Made { root } = &m.body {
+        for named in named_classes(&mut root.clone()) {
+            let classes = crate::semantic::emit::attr_value(&named.1);
+            text = text.replacen(&said_first(&named), "", 1);
+            text = text.replace(&format!("={{{}}}", named.0), &format!("={classes}"));
+        }
+    }
+    text
 }
 
 fn made_text(name: &str, props: &[Prop], root: &Element, hook: &str) -> String {
@@ -1098,7 +1172,8 @@ pub fn outline(files: &mut BTreeMap<String, Vec<u8>>, pages: &[Page<'_>]) -> Res
         }
         let text = world.written(m);
         ensure!(!text.contains('§'), "{}: a slot without a name", m.file);
-        let read = tree::parse(&text).with_context(|| format!("writing {}", m.file))?;
+        let read =
+            tree::parse(&in_place(m, &text)).with_context(|| format!("writing {}", m.file))?;
         proof::reads_back(m, &read.body)?;
         current |= text.contains("useIsCurrent");
         let lines = text.lines().count();
