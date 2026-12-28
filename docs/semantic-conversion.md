@@ -262,6 +262,8 @@ export const motions: Motions = {
 - What appears at a place and fades with the scrolling later on has a motion for each, as in
   `data-motion="rise fade-out"`. The one that follows says `goesOn: true`: before its first place the
   look is up to the steps of the other.
+- A place is seen to 50 pixels, as the page is looked at every 50 pixels. Where several elements do
+  the same and one height of the window fits all of them, that is the place, and it is better known.
 - `data-motion-delay` is a delay of an element's own, for things that come one after the other. In a
   list whose items only differ in their places, such as a table of contents, each item says them
   with `data-motion-at`.

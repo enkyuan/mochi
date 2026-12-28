@@ -53,6 +53,11 @@ pub struct Change {
     pub goes_on: bool,
     /// The places where something changed: what changes at the same ones belongs together.
     pub places: Vec<u32>,
+    /// Between which places its only step is taken, and between which it is taken back.
+    pub taken: Option<(f64, f64)>,
+    pub undone: Option<(f64, f64)>,
+    /// Others that do the same say more exactly where that is.
+    pub is_exact: bool,
 }
 
 /// What `none` is as a matrix.
@@ -80,6 +85,9 @@ impl Change {
             is_quiet: true,
             goes_on: false,
             places: vec![*y as u32],
+            taken: None,
+            undone: None,
+            is_exact: false,
         })
     }
 
@@ -189,6 +197,9 @@ impl Change {
             is_quiet: false,
             goes_on: false,
             places,
+            taken: None,
+            undone: None,
+            is_exact: false,
             course: Course::Steps(Vec::new()),
         };
         if follows {
@@ -199,15 +210,17 @@ impl Change {
         for (y, value) in down.into_iter().skip(1) {
             steps.push(((before(y) + y) / 2.0, value));
         }
+        if let [_] = steps.as_slice() {
+            let to = f64::from(change.places[0]);
+            change.taken = Some((before(to), to));
+        }
         // On the way back it changed between `y` and the place before, 100 pixels further down.
         if let ([step], Some((y, _))) = (steps.as_mut_slice(), track.up.first())
             && up_values.first().is_some_and(|v| *v != step.1)
         {
-            let (from, to) = (
-                before(track.down.last()?.0.min(f64::from(change.places[0]))),
-                f64::from(change.places[0]),
-            );
+            let (from, to) = change.taken?;
             let (up_from, up_to) = (*y, *y + 2.0 * STEP);
+            change.undone = Some((up_from, up_to));
             let (low, high) = (from.max(up_from), to.min(up_to));
             if low <= high {
                 step.0 = (low + high) / 2.0;

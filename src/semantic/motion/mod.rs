@@ -23,6 +23,8 @@ pub use write::{Written, write};
 /// How far apart two places may be, as a share of the window, to be the same one: a page is
 /// looked at every 50 pixels.
 const NEAR: f64 = 0.05;
+/// The same where the places are known better.
+const EXACT: f64 = 0.005;
 
 /// The look of an element: the value of each property.
 type Look = BTreeMap<String, String>;
@@ -40,6 +42,8 @@ pub struct Play {
     pub holds: bool,
     /// Before it begins, the look is up to the steps that another motion takes.
     pub goes_on: bool,
+    /// Several elements say where it is, see [`measure_together`].
+    pub is_exact: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -265,6 +269,7 @@ pub fn find(
         ));
     }
     seen.sort_by_key(|(width, _)| *width);
+    measure_together(&seen, &mut changes);
     found.moves = moves(page, doc, primary.1, &seen, changes);
     for (node, mut sizes) in canvases {
         sizes.sort_by_key(|(width, _)| *width);
@@ -296,6 +301,87 @@ pub fn find(
 /// By element, property and which part of what that does.
 type Changes = BTreeMap<(NodeId, String, usize), BTreeMap<u32, Change>>;
 type Together<'a> = BTreeMap<u32, Vec<(&'a str, &'a Change)>>;
+
+/// A place is only known to 50 pixels, the distance between two looks at the page. Where several
+/// elements do the same, and there is one place in the window that fits what was seen of each, it
+/// is the place for all of them, and known that much better.
+fn measure_together(seen: &[(u32, Seen)], changes: &mut Changes) {
+    // With about how long it takes: twice as long is something else.
+    type Does<'a> = Vec<(&'a str, String, String, bool, u32)>;
+    type Ranges = Vec<((f64, f64), Option<(f64, f64)>)>;
+    type Alike<'a> = BTreeMap<(u32, Does<'a>), Vec<(NodeId, u32, Ranges)>>;
+    let mut does: BTreeMap<(u32, NodeId, u32), (Does, Ranges)> = BTreeMap::new();
+    let top = |width: u32, node: NodeId| -> Option<f64> {
+        let (_, seen) = seen.iter().find(|(w, _)| *w == width)?;
+        Some(seen.places.get(&node)?.top)
+    };
+    for ((node, property, _), sizes) in changes.iter() {
+        for (width, change) in sizes {
+            let (Some(taken), Some(top)) = (change.taken, top(*width, *node)) else {
+                continue;
+            };
+            if change.back == Some(Back::Up) {
+                continue;
+            }
+            let from = |(a, b): (f64, f64)| (a - top, b - top);
+            let own = does.entry((*width, *node, change.places[0])).or_default();
+            let (rest, last) = (change.rest.text(), change.last().text());
+            let takes = change.duration.max(1).ilog2();
+            own.0.push((property, rest, last, change.once, takes));
+            own.1.push((from(taken), change.undone.map(from)));
+        }
+    }
+    let mut alike = Alike::new();
+    for ((width, node, place), (does, ranges)) in does {
+        let all = alike.entry((width, does)).or_default();
+        all.push((node, place, ranges));
+    }
+    let common = |all: &[(f64, f64)]| {
+        let from = all.iter().map(|r| r.0).fold(f64::MIN, f64::max);
+        let to = all.iter().map(|r| r.1).fold(f64::MAX, f64::min);
+        (from < to).then_some((from, to))
+    };
+    let middle = |(from, to): (f64, f64)| (from + to) / 2.0;
+    let mut known: Vec<(u32, NodeId, u32, f64, Option<f64>)> = Vec::new();
+    for ((width, _), all) in alike {
+        let ranges = || all.iter().flat_map(|(.., ranges)| ranges);
+        let taken: Vec<_> = ranges().map(|(taken, _)| *taken).collect();
+        let undone: Vec<_> = ranges().filter_map(|(_, undone)| *undone).collect();
+        let Some(taken) = common(&taken).filter(|_| all.len() > 1) else {
+            continue;
+        };
+        let (at, back) = if undone.is_empty() {
+            (middle(taken), None)
+        } else if let Some(undone) = common(&undone) {
+            match common(&[taken, undone]) {
+                Some(both) => (middle(both), None),
+                None => (middle(taken), Some(middle(undone))),
+            }
+        } else {
+            continue;
+        };
+        known.extend(
+            all.iter()
+                .map(|(node, place, _)| (width, *node, *place, at, back)),
+        );
+    }
+    for (width, node, place, at, back) in known {
+        let Some(top) = top(width, node) else {
+            continue;
+        };
+        let own = changes.range_mut((node, String::new(), 0)..(node + 1, String::new(), 0));
+        for change in own.filter_map(|(_, sizes)| sizes.get_mut(&width)) {
+            if change.places == [place]
+                && let Course::Steps(steps) = &mut change.course
+                && let [step] = steps.as_mut_slice()
+            {
+                step.0 = top + at;
+                change.back = back.map(|back| Back::At(top + back));
+                change.is_exact = true;
+            }
+        }
+    }
+}
 
 /// Properties of an element that change at the same places, at every size, are one motion. Elements
 /// that move at the same places have one scene.
@@ -557,6 +643,7 @@ fn play(changes: &[(&str, &Change)], place: &Place, kept: &BTreeSet<String>) -> 
         once: changes.iter().all(|(_, c)| c.once),
         holds: changes.iter().any(|(_, c)| c.holds),
         goes_on: changes.iter().any(|(_, c)| c.goes_on),
+        is_exact: changes.iter().any(|(_, c)| c.is_exact),
     }
 }
 
@@ -614,8 +701,12 @@ fn shares<'a>(
 fn agreed(plays: Vec<(u32, Option<Play>)>, in_pixels: bool) -> Vec<(u32, Option<Play>)> {
     let first = plays.last().and_then(|(_, p)| p.clone());
     let Some(mut one) = first else { return plays };
-    let near = if in_pixels { 50.0 } else { NEAR };
     let all: Vec<&Play> = plays.iter().filter_map(|(_, p)| p.as_ref()).collect();
+    let near = match in_pixels {
+        true => 50.0,
+        false if all.iter().any(|p| p.is_exact) => EXACT,
+        false => NEAR,
+    };
     if all.len() < plays.len() {
         return plays;
     }
@@ -772,5 +863,69 @@ impl Taken {
             number += 1;
         }
         format!("{last}-{number}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::evidence::motion::Track;
+
+    /// Elements that stand at `tops` and appear between two looks at the page.
+    fn found(tops: &[f64], down: &[f64], up: &[f64]) -> Vec<(f64, Option<Back>, bool)> {
+        let place = |top: &f64| Place {
+            top: *top,
+            window: 900.0,
+        };
+        let seen = Seen {
+            places: tops.iter().map(place).enumerate().collect(),
+            end: None,
+            has: (0..tops.len()).collect(),
+        };
+        let mut changes = Changes::new();
+        for (node, (down, up)) in down.iter().zip(up).enumerate() {
+            let track = Track {
+                node,
+                property: "opacity".into(),
+                down: vec![(0.0, "0".into()), (*down, "1".into())],
+                up: vec![(*up, "0".into())],
+                delay: 0,
+                duration: 400,
+                kept: false,
+            };
+            let change = Change::of(&track, true, 20_000.0).unwrap();
+            let sizes = BTreeMap::from([(1440, change)]);
+            changes.insert((node, "opacity".into(), 0), sizes);
+        }
+        measure_together(&[(1440, seen)], &mut changes);
+        let all = changes.into_values().map(|mut sizes| {
+            let change = sizes.remove(&1440).unwrap();
+            let Course::Steps(steps) = &change.course else {
+                panic!("{change:?}")
+            };
+            (steps[0].0, change.back, change.is_exact)
+        });
+        all.collect()
+    }
+
+    #[test]
+    fn several_elements_say_better_where_a_place_is() {
+        // Each appears 865 pixels below the top of the window and goes away 950 below it.
+        let tops = [4069.0, 7968.0, 10510.0];
+        let down = [3250.0, 7150.0, 9650.0];
+        let up = [3066.0, 6966.0, 9466.0];
+        for ((at, back, is_exact), top) in found(&tops, &down, &up).into_iter().zip(tops) {
+            assert!(is_exact);
+            assert!((860.0..=868.0).contains(&(top - at)), "{}", top - at);
+            let Some(Back::At(back)) = back else {
+                panic!("it goes away further up")
+            };
+            assert!((944.0..=1002.0).contains(&(top - back)));
+        }
+        // One that appears elsewhere: no place fits all of them, so each keeps its own.
+        let down = [3250.0, 7350.0, 9650.0];
+        let own = found(&tops, &down, &up);
+        assert!(own.iter().all(|(.., is_exact)| !is_exact));
+        assert_eq!(own[0].0, 3225.0);
     }
 }

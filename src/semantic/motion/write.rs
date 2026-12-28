@@ -193,7 +193,15 @@ pub fn write(
             g.scene == scene && close(g.durations[0], duration) && alike(&g.plays, &plays, near)
         });
         let group = match known {
-            Some(group) => group,
+            Some(group) => {
+                let is_exact = |plays: &[(u32, Option<Play>)]| {
+                    plays.iter().flat_map(|(_, p)| p).any(|p| p.is_exact)
+                };
+                if is_exact(&plays) && !is_exact(&group.plays) {
+                    group.plays = plays;
+                }
+                group
+            }
             None => {
                 groups.push(Group {
                     scene,
