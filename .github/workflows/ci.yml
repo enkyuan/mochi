@@ -59,7 +59,7 @@ jobs:
       - name: Rebuild the test site and compare it with the original
         if: runner.os == 'Linux'
         run: |
-          MOCHI_REQUIRE_BROWSER=1 bun test --cwd benchmarks duplication
+          MOCHI_REQUIRE_BROWSER=1 bun test --cwd benchmarks duplication motion
           bun benchmarks/src/duplication/cli.ts --site tests/fixtures/site --start /controls/ --pages 7 \
             --mochi target/debug/mochi --known-gaps benchmarks/fixtures/duplication-gaps.json \
             --out "$RUNNER_TEMP/duplication"

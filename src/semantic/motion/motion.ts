@@ -120,7 +120,8 @@ function stepper(element: HTMLElement, motion: Motion, steps: Stops<Look>, taken
       let next = isEnd ? places.length : places.filter((place) => at >= place).length
       if (motion.once) next = Math.max(next, step, taken)
       else if (next === 0 && step > 0 && at >= back) next = 1
-      else if (next === 1 && at < back && isUp) next = 0
+      // At the end nothing is left to scroll that would show it again.
+      else if (next === 1 && isUp && at < back && (motion.back === 'up' || !isEnd)) next = 0
       if (next === step) return undefined
       player.step = next
       return () => {
