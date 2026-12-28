@@ -31,6 +31,16 @@ Additional unpublished changes:
 - `mochi clone --source-evidence` asks for the document of a page once and uses it for every size,
   for the controls and for the saved file. A site that shuffles its cards on every request was
   captured in another order each time. Capture such a site again to get one page.
+- What appears when it comes into sight and fades with the scrolling later on has a motion for each.
+  Before, both were one that followed the scrolling: a text was half visible where the site shows it
+  at once, and disappeared too early on the way up.
+- What shows and hides several times on the way down, and appears more than three seconds after the
+  page came to its place, is written as a motion if the way up takes it back there. It was left out
+  as something that has a beat of its own, and the last card of a long row stayed empty.
+- Elements that are alike and stand in another order at another size are matched by what they say.
+- The comparison tells both sites that it is the time of the capture.
+- Links, pictures and texts that two components say in different looks, such as a footer of the home
+  page and the one of all others, stand once in `src/data/`, and each component says how they look.
 - Lines of an `<svg>` that a script draws for the size of the window have the right shape at every
   captured size, and an element that a page only has at one size is hidden at the others. Elements
   that are alike are matched between sizes by their classes, `data-*` attributes and text.

@@ -401,6 +401,7 @@ fn the_proof_notices_every_change() {
             modules: modules.clone(),
             imported: BTreeMap::new(),
             hints: &|_| names::Hint::default(),
+            contents: Vec::new(),
             report: Report::default(),
         };
         world.find_repeats();
@@ -529,4 +530,139 @@ fn classes_that_many_elements_have_are_said_once() {
     let written = print::element(&root, 0);
     assert_eq!(written.matches("className={liClassName}").count(), 3);
     assert!(written.contains("className=\"p-4\""), "{written}");
+}
+
+/// Two footers that are laid out differently say the same things from one file.
+#[test]
+fn what_two_footers_say_is_written_once() {
+    let out = r#"rel="noopener" target="_blank""#;
+    let links = |item: &dyn Fn(&str) -> String| {
+        [
+            item(r#"href="/articles">Articles<"#),
+            item(&format!("href=\"https://jobs.example/\" {out}>Join Us<")),
+            item(r#"href="mailto:us@example.com">Contact<"#),
+        ]
+        .concat()
+    };
+    let logo = r#"<img alt="Garden" src="/logo.svg" width="620" DATA />"#;
+    let logo = |own: &str| logo.replace("DATA", own);
+    let plain = format!(
+        "<footer className=\"p-4\"><nav>{}</nav>{}<span>Copyright 2026 Garden</span></footer>",
+        links(&|a| format!("<a className=\"underline\" {a}/a>")),
+        logo("className=\"w-full\"")
+    );
+    let panel = format!(
+        "<div className=\"grid\"><div><div>{}</div></div><ul>{}</ul><p><b className=\"m-0\">Copyright 2026 Garden</b></p></div>",
+        logo("className=\"order-1\" data-motion=\"rise\""),
+        links(&|a| format!("<li className=\"m-0\"><a className=\"py-4\" {a}/a></li>"))
+    );
+    let footer = |name: &str, markup: &str| {
+        format!("export function {name}() {{\n  return (\n    {markup}\n  )\n}}\n")
+    };
+    let panel = footer("HomeFooterPanel", &panel);
+    let plain = footer("SiteFooter", &plain);
+    let own = [("home-footer-panel", panel.as_str())];
+    let other = [("site-footer", plain.as_str())];
+    let main = |t: &str| format!("<main><h1>{t}</h1></main>");
+    let (files, report) = lay_out(&[
+        ("/", "home", &(main("Us") + "<HomeFooterPanel />"), &own),
+        ("/pay", "pay", &(main("Pay") + "<SiteFooter />"), &other),
+        ("/ask", "ask", &(main("Ask") + "<SiteFooter />"), &other),
+    ]);
+    assert_eq!(report.contents, ["src/data/shared/footer-content.ts"]);
+    let said = text(&files, "src/data/shared/footer-content.ts");
+    for line in [
+        "export const footerContent = {",
+        "  articles: { href: '/articles', children: 'Articles' },",
+        "    target: '_blank',\n    children: 'Join Us',\n  },",
+        "  gardenImage: { alt: 'Garden', src: '/logo.svg', width: '620' },",
+        "  copyright2026Garden: 'Copyright 2026 Garden',",
+        "} as const",
+    ] {
+        assert!(said.contains(line), "{line}\n{said}");
+    }
+    let plain = text(&files, "src/components/shared/site-footer.tsx");
+    let panel = text(&files, "src/components/home/home-footer-panel.tsx");
+    for file in [&plain, &panel] {
+        assert!(file.contains("import { footerContent } from '@/data/shared/footer-content'"));
+        assert!(
+            !file.contains("Join Us") && !file.contains("logo.svg"),
+            "{file}"
+        );
+        assert!(
+            file.contains("{footerContent.copyright2026Garden}"),
+            "{file}"
+        );
+    }
+    let link = "<a className=\"py-4\" {...footerContent.joinUs} />";
+    assert!(panel.contains(link), "{panel}");
+    assert!(
+        panel.contains("className=\"order-1\" data-motion=\"rise\" {...footerContent.gardenImage}")
+    );
+
+    // Parts that share a link or two are not two of a kind.
+    let more = |n: usize| format!("<p>Text {n}</p><p>Words {n}</p><p>More {n}</p>");
+    let part = |name: &str, n: usize| {
+        let link = "<a href=\"/articles\">Articles</a><a href=\"/pay\">Pay now</a>";
+        footer(name, &format!("<div>{link}{}</div>", more(n)))
+    };
+    let (one, two) = (part("NewsPanel", 1), part("ShopPanel", 2));
+    let (_, report) = lay_out(&[
+        (
+            "/",
+            "home",
+            "<main><NewsPanel /></main>",
+            &[("news-panel", &one)],
+        ),
+        (
+            "/pay",
+            "pay",
+            "<main><ShopPanel /></main>",
+            &[("shop-panel", &two)],
+        ),
+    ]);
+    assert!(report.contents.is_empty(), "{:?}", report.contents);
+}
+
+/// The links of a header, a menu and a footer have one file, though the header and the footer say
+/// little else that is the same.
+#[test]
+fn links_of_the_header_and_the_footer_are_written_once() {
+    let link = |own: &str| {
+        let all = [("/news", "News"), ("/jobs", "Jobs"), ("/help", "Help")];
+        let one =
+            |(to, name): &(&str, &str)| format!("<a className=\"{own}\" href=\"{to}\">{name}</a>");
+        all.iter().map(one).collect::<String>()
+    };
+    let part = |name: &str, markup: &str| {
+        format!("export function {name}() {{\n  return (\n    {markup}\n  )\n}}\n")
+    };
+    let legal = "<span>All rights reserved</span><b>12 High Street</b><i>Call us today</i>";
+    let header = part(
+        "SiteHeader",
+        &format!("<header><nav>{}</nav></header>", link("p-1")),
+    );
+    let menu = part("MenuSheet", &format!("<div><ul>{}</ul></div>", link("p-2")));
+    let footer = |name: &str, own: &str| {
+        part(
+            name,
+            &format!("<footer><div>{}</div><p>{legal}</p></footer>", link(own)),
+        )
+    };
+    let (wide, small) = (footer("WideFooter", "p-3"), footer("SmallFooter", "p-4"));
+    let page = "<SiteHeader /><MenuSheet /><main><h1>Us</h1></main><WideFooter /><SmallFooter />";
+    let own = [
+        ("site-header", header.as_str()),
+        ("menu-sheet", menu.as_str()),
+        ("wide-footer", wide.as_str()),
+        ("small-footer", small.as_str()),
+    ];
+    let (files, report) = lay_out(&[("/", "home", page, &own)]);
+    assert_eq!(report.contents, ["src/data/home/home-content.ts"]);
+    let said = text(&files, "src/data/home/home-content.ts");
+    assert_eq!(said.matches("href: '/news'").count(), 1, "{said}");
+    let twice = files.iter().filter(|(path, bytes)| {
+        path.starts_with("src/components") && String::from_utf8_lossy(bytes).contains("/news")
+    });
+    assert_eq!(twice.count(), 0);
 }

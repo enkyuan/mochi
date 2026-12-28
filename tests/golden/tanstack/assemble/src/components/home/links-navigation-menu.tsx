@@ -28,15 +28,11 @@ export function LinksNavigationMenu({ dropdowns, ...props }: Props) {
       <NavigationMenuList render={<nav />} className="links">
         <NavigationMenuItem value="products" render={<div />}>
           <NavigationMenuTrigger className="nav-link">Products</NavigationMenuTrigger>
-          <NavigationMenuContent>
-            {dropdowns.products}
-          </NavigationMenuContent>
+          <NavigationMenuContent>{dropdowns.products}</NavigationMenuContent>
         </NavigationMenuItem>
         <NavigationMenuItem value="features" render={<div />}>
           <NavigationMenuTrigger className="nav-link">Features</NavigationMenuTrigger>
-          <NavigationMenuContent>
-            {dropdowns.features}
-          </NavigationMenuContent>
+          <NavigationMenuContent>{dropdowns.features}</NavigationMenuContent>
         </NavigationMenuItem>
         <NavigationMenuLink className="nav-link" href="/pricing">Pricing</NavigationMenuLink>
       </NavigationMenuList>

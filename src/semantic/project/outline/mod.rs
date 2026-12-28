@@ -3,6 +3,7 @@
 //! list of named sections. The emitters write every page out by itself; this pass works on their
 //! TSX and changes no element of any page. That is proven: every component it made is put back in
 //! its place, and the pages have to be the ones it began with (`proof`).
+mod content;
 pub(crate) mod names;
 mod print;
 mod proof;
@@ -44,6 +45,8 @@ pub struct Report {
     pub repeated: BTreeMap<String, usize>,
     /// Components for one part of a page or of a long component.
     pub sections: Vec<String>,
+    /// Files with what several components say, each in its own way.
+    pub contents: Vec<String>,
     /// Files with more lines than [`LONGEST`], as nothing in them could be taken out.
     pub long: BTreeMap<String, usize>,
     /// Elements that the pages were compared by, before and after.
@@ -72,6 +75,12 @@ impl Report {
             self.sections.len(),
             self.compared
         );
+        if !self.contents.is_empty() {
+            let files = self.contents.join(", ");
+            out.push_str(&format!(
+                "; what components that look different both say: {files}"
+            ));
+        }
         if !self.long.is_empty() {
             out.push_str(&format!("; longer than {LONGEST} lines: {:?}", self.long));
         }
@@ -150,6 +159,7 @@ struct World<'a> {
     /// Modules by what files import them as.
     imported: BTreeMap<String, usize>,
     hints: names::Hints<'a>,
+    contents: Vec<content::Content>,
     report: Report,
 }
 
@@ -1148,6 +1158,7 @@ pub fn outline(files: &mut BTreeMap<String, Vec<u8>>, pages: &[Page<'_>]) -> Res
         modules,
         imported,
         hints: &hints,
+        contents: Vec::new(),
         report: Report::default(),
     };
     world.share_components(&mut proof);
@@ -1156,11 +1167,12 @@ pub fn outline(files: &mut BTreeMap<String, Vec<u8>>, pages: &[Page<'_>]) -> Res
     world.name_by_place();
     world.find_routes();
     world.settle_current();
-    world.report.compared = proof.check(&world)?;
     old.iter().for_each(|file| {
         out.remove(file);
     });
     let spoken_for = out.keys().cloned().collect();
+    world.share_content(&spoken_for);
+    world.report.compared = proof.check(&world)?;
     world.place(&spoken_for);
     let mut current = false;
     for m in &world.modules {
@@ -1181,6 +1193,10 @@ pub fn outline(files: &mut BTreeMap<String, Vec<u8>>, pages: &[Page<'_>]) -> Res
             world.report.long.insert(m.file.clone(), lines);
         }
         out.insert(m.file.clone(), text.into_bytes());
+    }
+    for c in &world.contents {
+        out.insert(c.file.clone(), c.written().into_bytes());
+        world.report.contents.push(c.file.clone());
     }
     if current {
         out.insert(

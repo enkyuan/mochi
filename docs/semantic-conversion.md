@@ -122,6 +122,13 @@ The emitters write each page on its own, in one file and the files of its contro
    components, and what is still too long is split again at its largest parts. State and handlers
    stay with their component and are handed down.
 
+4. **What two components both say is written once.** A footer that is laid out differently on the
+   home page stays a component of its own, but its links, pictures and texts stand in one file that
+   both read, such as `src/data/shared/footer-content.ts`: `<a className={…}
+   {...footerContent.joinUs} />`. That takes two components that say at least 60% the same, and three
+   things or more; any other that says three of these reads them there too, such as the header. How
+   each looks is written in each.
+
 Names come from the capture where it has any (`data-component`, a class such as `.site-footer`),
 else from the heading, the label or the text. They are a guess where a page gives little to go by:
 a card without a heading can be called `HomeCard2`.
@@ -252,6 +259,9 @@ export const motions: Motions = {
   for each width: `{ 0: -0.8, 760: -0.7 }`.
 - `back` says where a step is taken back, when that is elsewhere; `back: 'up'` wherever somebody
   scrolls up, as for a header that hides on the way down.
+- What appears at a place and fades with the scrolling later on has a motion for each, as in
+  `data-motion="rise fade-out"`. The one that follows says `goesOn: true`: before its first place the
+  look is up to the steps of the other.
 - `data-motion-delay` is a delay of an element's own, for things that come one after the other. In a
   list whose items only differ in their places, such as a table of contents, each item says them
   with `data-motion-at`.

@@ -1,5 +1,6 @@
 //! The proof that laying out the sources changes no page: every component that was made is put
 //! back in its place, and what comes out has to be the markup that the emitters wrote.
+use super::content::Said;
 use super::tree::{Attr, Code, Element, Mark, Node, Piece, Value};
 use super::unify::{count, path};
 use super::{Body, Module, World};
@@ -54,6 +55,13 @@ impl Pages {
                 Body::Source { .. } => None,
             })
             .collect();
+        let said: BTreeMap<String, &Said> = (world.contents.iter())
+            .flat_map(|c| {
+                c.all
+                    .iter()
+                    .map(|(key, s)| (format!("{}.{key}", c.name), s))
+            })
+            .collect();
         ensure!(
             made.len() == world.modules.iter().filter(|m| m.is_made()).count(),
             "two components have one name"
@@ -69,10 +77,12 @@ impl Pages {
             let none = BTreeMap::new();
             let plain = Expander {
                 made: &none,
+                said: &BTreeMap::new(),
                 route: &f.route,
             };
             let laid_out = Expander {
                 made: &made,
+                said: &said,
                 route: &f.route,
             };
             let before = plain.code(&f.code, &Env::new(), 0)?;
@@ -186,6 +196,8 @@ fn spelled(e: &Element) -> Element {
 
 struct Expander<'a> {
     made: &'a BTreeMap<&'a str, &'a Element>,
+    /// What stands in files of its own, by the code that brings it.
+    said: &'a BTreeMap<String, &'a Said>,
     route: &'a str,
 }
 
@@ -196,6 +208,13 @@ fn classes(text: &str) -> Vec<&str> {
 }
 
 impl Expander<'_> {
+    fn said(&self, c: &Code) -> Option<&Said> {
+        match &c.pieces[..] {
+            [Piece::Text(t)] => self.said.get(t.trim()).copied(),
+            _ => None,
+        }
+    }
+
     fn code(&self, c: &Code, env: &Env, depth: usize) -> Result<Code> {
         let mut pieces = Vec::new();
         for p in &c.pieces {
@@ -240,6 +259,7 @@ impl Expander<'_> {
                 Node::Element(e) => self.element(e, env, depth, &mut out)?,
                 Node::Code(c) => match (&c.pieces[..], c.uses.len()) {
                     ([Piece::Text(t)], 0) if t.trim().is_empty() => {}
+                    _ if let Some(Said::Text(text)) = self.said(c) => say(&mut out, text),
                     _ => out.push(Node::Code(self.code(c, env, depth)?)),
                 },
                 Node::Slot(slot) => match env.get(slot) {
@@ -307,7 +327,21 @@ impl Expander<'_> {
     fn element(&self, e: &Element, env: &Env, depth: usize, out: &mut Vec<Node>) -> Result<()> {
         ensure!(depth < 200, "`{}` holds itself", e.tag);
         let mut attrs = Vec::new();
+        let mut children = self.nodes(&e.children, env, depth)?;
         for a in &e.attrs {
+            if let Value::Code(c) = &a.value
+                && let Some(Said::Props { attrs: own, text }) = self.said(c)
+            {
+                let of = |(name, value): &(String, String)| Attr {
+                    name: name.clone(),
+                    value: Value::Str(value.clone()),
+                };
+                attrs.extend(own.iter().map(of));
+                if let Some(text) = text {
+                    say(&mut children, text);
+                }
+                continue;
+            }
             if let Some(value) = self.value(e, &a.value, env, depth)? {
                 attrs.push(Attr {
                     name: a.name.clone(),
@@ -315,7 +349,6 @@ impl Expander<'_> {
                 });
             }
         }
-        let children = self.nodes(&e.children, env, depth)?;
         if let Some(root) = self.made.get(e.tag.as_str()) {
             let mut env: Env = attrs.into_iter().map(|a| (a.name, a.value)).collect();
             if !children.is_empty() {

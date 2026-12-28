@@ -119,6 +119,15 @@ pub fn attr(a: &Attr, e: &Element, indent: usize) -> String {
     }
 }
 
+/// Code that only names something, `footerContent.joinUs`.
+fn path(c: &Code) -> Option<&str> {
+    let [Piece::Text(text)] = &c.pieces[..] else {
+        return None;
+    };
+    let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.');
+    Some(text.trim()).filter(|t| !t.is_empty() && t.chars().all(part))
+}
+
 /// An element at an indent, with the end of its last line.
 pub fn element(e: &Element, indent: usize) -> String {
     let own = pad(indent);
@@ -149,6 +158,7 @@ pub fn element(e: &Element, indent: usize) -> String {
     let short = match &e.children[..] {
         [Node::Text(t)] => Some(plain(t).filter(whole).unwrap_or_else(|| in_code(t))),
         [Node::Slot(slot)] => Some(format!("{{{slot}}}")),
+        [Node::Code(c)] => path(c).map(|path| format!("{{{path}}}")),
         _ => None,
     };
     if let Some(short) = short.map(|s| format!("{open}>{s}</{tag}>"))
