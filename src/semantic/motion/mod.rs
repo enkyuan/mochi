@@ -67,6 +67,9 @@ pub struct Drawn {
     pub sizes: Vec<(u32, Place, evidence::motion::Canvas)>,
 }
 
+/// By the width of the window, the files of a `<source>` that is only there.
+type Files = Vec<(u32, Option<String>)>;
+
 /// What was seen of one page.
 #[derive(Default)]
 pub struct Found {
@@ -74,7 +77,7 @@ pub struct Found {
     pub drawn: Vec<Drawn>,
     pub shaped: Vec<Shaped>,
     /// Pictures that show another file at another size, with that size.
-    pub pictures: Vec<(NodeId, Vec<(u32, Option<String>)>)>,
+    pub pictures: Vec<(NodeId, Files)>,
     /// Was it scrolled at all?
     pub scrolled: bool,
     pub gaps: Vec<String>,

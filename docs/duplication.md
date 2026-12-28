@@ -40,7 +40,7 @@ The browser is the one that `playwright-core` installs, or the one that `MOCHI_C
 | Behaviour: controls | 90% | Of the hovers and clicks that change the original, those that do the same on the copy |
 | Behaviour: links | 90% | Of the links the original shows, those that the copy shows under the same name and that lead to the same place |
 | Legible: components | 90% | Of the HTML elements, those written in a named component instead of a page |
-| Legible: classes | 90% | Of the classes, those that are Tailwind utilities with a named value |
+| Legible: classes | 90% | Of the classes, in the markup and in constants called `…ClassName`, those that are Tailwind utilities with a named value |
 | Legible: once | 0 | Headers, footers, navigations and components that are written again in another file |
 | Legible: length | 300 lines | The longest `.tsx` file |
 
