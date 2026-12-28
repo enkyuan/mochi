@@ -191,6 +191,14 @@ it had then:
   written inside it. The element they share belongs to the outer one.
 - **A tip and a click** on one button are both written. The buttons of a form keep their `name` and
   value, so the form sends what it did.
+- **A control that a script writes once more** when it is first used, as search fields that load
+  late do, is the one that was there: what appears beside it is what it opens. A custom property
+  that the script sets around the place at that moment is written on what appears. One that holds
+  the height of the window (`--vh`) is written in units of the window, so it is right on every
+  screen. The shapes of a drawing with a `<style>` of its own say their colours themselves.
+- **A sidebar that a narrow page slides in** and a wide one always shows stays a part of the page.
+  The button holds the state, the cover behind the sidebar and the Escape key close it, and it is
+  no dialog. Where the wide page does not show it either, it is one.
 - **What the browser does by itself** it goes on doing: `<details>`, `popover` with `popovertarget`,
   native inputs, and `<dialog>`, whose buttons say `command="show-modal"` and `commandfor`
   ([supported by the current browsers](https://developer.mozilla.org/en-us/docs/web/api/invoker_commands_api)).

@@ -205,6 +205,11 @@ impl Effects {
         inside || self.comes.iter().any(|c| added(c.node))
     }
 
+    /// The elements that come with a state of the control.
+    pub fn come(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.comes.iter().map(|c| c.node)
+    }
+
     /// Do not write what belongs to this place in what the control shows.
     pub fn leave_inside(&mut self, place: Point) {
         self.inside.retain(|i| i.place() != place);

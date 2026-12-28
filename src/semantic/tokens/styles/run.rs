@@ -17,6 +17,7 @@ use super::classes::{Speller, Theme};
 use super::closing::Closing;
 use super::compose::{Looks, classes_of, floor_of};
 use super::emit::{GateLayers, pseudo_css, recipe_css};
+use super::inherited::{self, inherited};
 use super::layers::{
     AtWidth, ElementLayers, ForcedDom, Layer, Overlay, Settle, State, Widths, layer_for, layer_of,
     place, place_gate, reveal_plan, scrolled_plan, settle_plan, undecided_plan, width_breakpoints,
@@ -1337,6 +1338,74 @@ pub fn translate_page(
         overlay_reports.push(report);
     }
     lap("viewport overlays");
+    let said_again = {
+        let build = |w: u32| {
+            let mut env = environment(snap);
+            env.width = f64::from(w);
+            Cascade::build(&base_input, &env)
+        };
+        let base_cascades: Vec<Cascade> = reps.iter().map(|&w| build(w)).collect();
+        let (at_rules, _) = at_rules(&sheet_refs);
+        let resolver = Resolver {
+            snap,
+            cascades: &cascades,
+            reduced: &reduced_main,
+            rep_of: &rep_of,
+            states: &states_in_play,
+            classes: None,
+        };
+        let looks = |node: usize| -> inherited::InLooks {
+            let looks = switch_plan.looks(node);
+            let all = looks.iter().map(|(look, on)| {
+                let overrides = pages.at(&switch_plan, node, on);
+                let (mut rest, mut states) = resolver.layers(overrides, node);
+                // Other sizes of the page say it with their own DOM.
+                for o in &overlays {
+                    rest.extend(o.layer(node, *look, None).cloned());
+                    for (state, layers) in &mut states {
+                        layers.extend(o.layer(node, *look, Some(*state)).cloned());
+                    }
+                }
+                (rest, states)
+            });
+            all.collect()
+        };
+        let page = inherited::Page {
+            parent: &|node| snap.element(node).and_then(|e| e.parent),
+            captured: &|node| {
+                let looks = switch_plan.looks(node);
+                let all = looks.iter().map(|(_, on)| {
+                    let dom = EditedDom {
+                        inner: snap,
+                        overrides: pages.at(&switch_plan, node, on),
+                    };
+                    layer_of(&cascades[captured_ix], &dom, node, None)
+                });
+                all.collect()
+            },
+            looks: &looks,
+            floor: &|node| {
+                let dom = ForcedDom {
+                    inner: snap,
+                    forced: None,
+                    classes: Some(&bare),
+                    styles: None,
+                };
+                per_width(&rep_of, &base_cascades, |_, c| {
+                    layer_of(c, &dom, node, None)
+                })
+            },
+            inline: &|node| {
+                let style = snap.attr(node, "style").unwrap_or_default();
+                let all = style.split(';').filter_map(|d| d.split_once(':'));
+                all.map(|(p, _)| p.trim().to_owned()).collect()
+            },
+            switches: &switch_plan,
+            at_rules: &at_rules,
+        };
+        inherited(&page, &nodes)
+    };
+    lap("custom properties said again");
     let outs: Vec<NodeOut> = par::map_with(
         &nodes,
         || {
@@ -1578,6 +1647,13 @@ pub fn translate_page(
                         for (l, decls) in layers.iter_mut().zip(decls) {
                             l.declare(decls);
                         }
+                    }
+                }
+            }
+            if let Some(props) = said_again.get(&node) {
+                for (.., (rest, states)) in &mut looks {
+                    for l in rest.iter_mut().chain(states.values_mut().flatten()) {
+                        l.leave_out(props);
                     }
                 }
             }
@@ -2201,6 +2277,7 @@ pub fn translate_page(
             reveals: &reveal_map,
             shown: &shown_map,
             closed: &closed_map,
+            said_again: &said_again,
             bounds: &bounds,
             overlays: &overlays,
             switches: &switch_plan,
@@ -2783,6 +2860,7 @@ mod tests {
                 reveals: &HashMap::new(),
                 shown: &HashMap::new(),
                 closed: &HashMap::new(),
+                said_again: &HashMap::new(),
                 bounds: &[0],
                 overlays: &[],
                 switches: &SwitchPlan::default(),

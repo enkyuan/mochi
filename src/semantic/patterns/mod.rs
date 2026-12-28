@@ -20,7 +20,10 @@ pub use bind::{UNLINKED, slug};
 pub use link::{Link, Links};
 pub use linked::Linked;
 pub use matcher::{places_in, recognize};
-pub use recorded::{Shown, floats, is_in_sight, is_shut, placed_by_script, shows_something, told};
+pub use recorded::{
+    Shown, covers, floats, holds_something, is_in_sight, is_shut, placed_by_script,
+    shows_something, told,
+};
 pub use rules::{Candidate, Check, CheckKind, NATIVE_DIALOG, Pred, RULES, RootSel, Rule};
 
 /// The rule of buttons that were seen to take turns: one of them is always on.

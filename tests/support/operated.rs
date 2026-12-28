@@ -25,6 +25,7 @@ pub struct Did<'a> {
     by: Option<&'a str>,
     closes: bool,
     copied: Option<&'a str>,
+    away: Vec<&'a str>,
 }
 
 pub fn click(control: &str) -> Did<'_> {
@@ -41,6 +42,7 @@ pub fn click(control: &str) -> Did<'_> {
         by: None,
         closes: false,
         copied: None,
+        away: Vec::new(),
     }
 }
 
@@ -119,6 +121,12 @@ impl<'a> Did<'a> {
 
     pub fn closes(mut self) -> Self {
         self.closes = true;
+        self
+    }
+
+    /// Seen on a narrow page, where this element was out of sight before.
+    pub fn slides_in(mut self, element: &'a str) -> Self {
+        self.away.push(element);
         self
     }
 
@@ -222,6 +230,7 @@ pub fn operated(html: &str, states: &[Did<'_>]) -> Doc {
     let mut all = Nodes::default();
     all.add(html, None);
     let at_rest = all.nodes.len();
+    let mut away = std::collections::BTreeSet::new();
     let mut written = Vec::new();
     for did in states {
         let id = |all: &Nodes, name: &str| match all.ids.get(name) {
@@ -252,6 +261,7 @@ pub fn operated(html: &str, states: &[Did<'_>]) -> Doc {
         let checked = did.ticks.iter();
         let checked = checked.map(|(e, on)| json!({"node": id(&all, e), "value": on}));
         let checked: Vec<Value> = checked.collect();
+        away.extend((did.away.iter()).map(|e| (written.len(), id(&all, e))));
         let control = id(&all, did.control);
         let ends = match did.by {
             Some(other) => json!({ "by": id(&all, other) }),
@@ -289,5 +299,6 @@ pub fn operated(html: &str, states: &[Did<'_>]) -> Doc {
         .map(|v| serde_json::from_value(v).unwrap());
     let added = (nodes.collect(), capture.styles.clone(), states.collect());
     recorded.append(&rest, added, 1000);
+    recorded.aloft_and_away = away;
     Doc::with_states(&capture, Arc::new(recorded)).unwrap()
 }

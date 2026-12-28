@@ -7,6 +7,7 @@ pub mod classes;
 pub mod closing;
 pub mod compose;
 pub mod emit;
+pub mod inherited;
 pub mod layers;
 pub mod names;
 pub mod normal;

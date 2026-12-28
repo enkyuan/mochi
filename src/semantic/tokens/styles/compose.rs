@@ -256,6 +256,7 @@ impl Composer<'_> {
 
     /// Width and style of lines.
     fn lines(&self, g: &mut Group<'_>) -> Result<(), Retry> {
+        let wanted = g.left.clone();
         for (i, f) in FAMILIES.iter().enumerate().filter(|(_, f)| f.is_line()) {
             let widths = &self.speller.atoms[i];
             let mode = match f.prefix {
@@ -310,6 +311,26 @@ impl Composer<'_> {
             let whole = known
                 && left.iter().all(|a| g.left[a] == style)
                 && atoms.iter().all(|a| self.given(&g.looks, a, &style));
+            // Without a reset of the site a side that says nothing of its line has one as soon
+            // as it gets a style, of a medium width.
+            let bare = |a: &String| {
+                let width = a.replace("style", "width");
+                let open = |l: &&Layer| !l.decls.contains_key(a) && !l.decls.contains_key(&width);
+                prefix == "border" && !wanted.contains_key(a) && g.looks.iter().any(open)
+            };
+            let (bare, drawn): (Vec<&String>, Vec<&String>) = atoms.iter().partition(|a| bare(a));
+            if whole && !bare.is_empty() && mode != Lines::Apart {
+                let quiet = |a: &&String| {
+                    let width = a.replace("style", "width");
+                    let mut looks = g.looks.iter();
+                    looks.all(|l| !l.decls.contains_key(*a) && !l.decls.contains_key(&width))
+                };
+                let has_width = |a: &&String| wanted.contains_key(&a.replace("style", "width"));
+                if !bare.iter().all(quiet) || !drawn.iter().all(has_width) {
+                    return Err(Retry);
+                }
+                g.out.push((rank("border"), "border-0".to_owned()));
+            }
             match (whole, mode) {
                 (true, Lines::Solid | Lines::Named) => {
                     g.take(&left, format!("{prefix}-{style}"));

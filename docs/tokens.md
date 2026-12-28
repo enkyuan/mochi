@@ -258,6 +258,11 @@ site's own reset is in `base.css`; a second one would disagree with it):
    expanded so layers compare property by property.
 2. **Base.** Rules that ask for nothing but a tag or every element stay rules, in `base.css`.
    What they and the browser give an element is its floor: classes say only what differs from it.
+   A custom property that an element says again, although the next one around it that says it has
+   the same value in every look and at every width, is left out (`styles::inherited`): a rule such
+   as `[class*="Search"] { --search-text: … }` is written on the outermost element it matches. It
+   stays where a variable in the value is another one there, and where `@property` or
+   `@keyframes` name it.
 3. **Placement.** Mobile-first deltas: the narrowest layer is the base; each wider interval adds
    `min-[Wpx]:` utilities for what changed (a declaration that disappears becomes `revert`);
    state layers add `hover:` … utilities for what the state changes, carrying overrides across

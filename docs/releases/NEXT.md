@@ -28,6 +28,11 @@ Additional unpublished changes:
   Combobox, Field, Menu, Menubar, Popover, RadioGroup, Select and Tooltip are Base UI components in
   the project; before, they were recognized and left as plain markup. The browser's own `<dialog>`,
   `popover` and `<details>` stay what they are, and open without a script.
+- A search that a page loads when its button is first used opens as a dialog, a sidebar behind a
+  menu button on phones slides in and closes again, and a menu whose height a script sets has that
+  height. Before, the three did nothing in the rebuilt page.
+- A dotted or dashed line on one side of an element no longer draws lines on its other sides, and
+  custom properties that an element inherits are not written on it again.
 - While controls are operated, a page can only read from its site: requests that change something,
   messages, downloads, new windows and leaving the page are stopped, and consent banners are left
   alone. A problem while operating never costs the capture.

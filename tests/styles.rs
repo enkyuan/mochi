@@ -305,6 +305,76 @@ fn a_shadow_that_names_its_colour_first_is_a_shadow() {
     assert!(p.classes[&3].contains("shadow-[0_"), "{}", p.classes[&3]);
 }
 
+/// A style without a width draws a line of a medium one, unless the site resets its borders.
+#[test]
+fn a_dotted_line_on_one_side_draws_none_on_the_others() {
+    let p = run(
+        &[
+            (Some(1), "div", "a"),
+            (Some(1), "div", "b"),
+            (Some(1), "div", "c"),
+        ],
+        FONT,
+        &[
+            ".a { border-bottom: 1px dotted transparent }",
+            ".b { border-bottom: 1px dashed red; border-top: 2px dashed red }",
+            ".b:hover { border-bottom-width: 3px }",
+            ".c { border: 1px dotted red }",
+        ],
+    );
+    verified(&p);
+    for (n, extra) in [(2, true), (3, true), (4, false)] {
+        let own = p.classes[&n].split(' ').any(|c| c == "border-0");
+        assert_eq!(own, extra, "{}", p.classes[&n]);
+    }
+}
+
+/// A rule for every element of a widget gives each of them the same custom properties: they are
+/// written once, on the outermost.
+#[test]
+fn custom_properties_that_an_element_has_from_around_it_are_written_once() {
+    let p = run(
+        &[
+            (Some(1), "div", "w-box"),
+            (Some(2), "p", "plain"),
+            (Some(3), "span", "w-in"),
+            // Between the two the variable behind it is another one.
+            (Some(2), "p", "other"),
+            (Some(5), "span", "w-in"),
+            // It says something else itself, at some widths or while the pointer is on it.
+            (Some(2), "span", "w-in wide"),
+            (Some(2), "span", "w-in hot"),
+            (Some(7), "span", "w-in"),
+        ],
+        FONT,
+        &[
+            ":root { --ink: red; --gone: 1px }",
+            "[class*=w-] { --w-ink: var(--ink); --w-size: 4px; --w-own: 2px; --w-moves: 1; color: var(--w-ink); padding: var(--w-size); margin: var(--w-own); opacity: var(--w-moves) }",
+            ".other { --ink: blue }",
+            "@media (min-width: 700px) { .wide { --w-size: 9px } }",
+            ".hot:hover { --w-ink: green }",
+            "@property --w-own { syntax: '<length>'; inherits: false; initial-value: 0px }",
+            "@keyframes move { from { --w-moves: 0 } to { --w-moves: 1 } }",
+        ],
+    );
+    verified(&p);
+    let says = |node: usize, name: &str| {
+        let mut all = p.classes[&node].split(' ');
+        all.any(|c| c.contains(&format!("[{name}:")))
+    };
+    let both = |node: usize| (says(node, "--w-ink"), says(node, "--w-size"));
+    assert_eq!(both(2), (true, true));
+    assert_eq!(both(4), (false, false));
+    assert_eq!(both(6), (true, false));
+    assert_eq!(both(7), (false, true));
+    assert_eq!(both(8), (true, false));
+    assert_eq!(both(9), (false, true));
+    // What is not simply handed down stays everywhere.
+    for node in [2, 4, 6, 7, 8, 9] {
+        assert!(says(node, "--w-own") && says(node, "--w-moves"), "{node}");
+    }
+}
+
 /// What two pages show the same way has one name, or they could not share the component.
 #[test]
 fn a_page_uses_the_recipes_of_another_one_that_say_the_same() {

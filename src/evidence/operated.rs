@@ -293,7 +293,280 @@ fn common<T: PartialEq>(a: &[T], b: &[T]) -> Vec<(usize, usize)> {
     out
 }
 
+/// The custom properties an inline style sets.
+fn custom_properties(style: &str) -> impl Iterator<Item = (String, String)> {
+    let declarations = crate::semantic::tokens::css::parse_declarations(style).into_iter();
+    let own = declarations.filter(|d| d.name.starts_with("--"));
+    own.map(|d| (d.name.clone(), d.value_css().trim().to_owned()))
+}
+
+/// The words in a node and all it holds, without the space between them.
+fn words_in(nodes: &[&Node], children: &BTreeMap<usize, Vec<usize>>, node: usize) -> String {
+    let mut out = String::new();
+    let mut stack = vec![node];
+    while let Some(id) = stack.pop() {
+        if let Content::Text { value } = &nodes[id].content {
+            out.extend(value.chars().filter(|c| !c.is_whitespace()));
+        }
+        stack.extend(children.get(&id).into_iter().flatten().rev());
+    }
+    out
+}
+
 impl Operated {
+    /// A script that takes over a part of the page when it is first needed writes the control
+    /// once more, beside what that shows. A control that says the same in the same place is the
+    /// one there was: neither taken away nor added.
+    fn leave_out_stand_ins(&mut self, capture: &Capture) {
+        let base = capture.nodes.len();
+        let all: Vec<&Node> = capture.nodes.iter().chain(&self.nodes).collect();
+        let mut children: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (id, node) in all.iter().enumerate() {
+            if let Some(parent) = node.parent {
+                children.entry(parent).or_default().push(id);
+            }
+        }
+        let tag = |id: usize| match &all[id].content {
+            Content::Element { tag, .. } => Some(tag),
+            _ => None,
+        };
+        let holds = |outer: usize, inner: usize| {
+            std::iter::successors(Some(inner), |n| all[*n].parent).any(|n| n == outer)
+        };
+        let mut gone: BTreeSet<usize> = BTreeSet::new();
+        let mut kept: Vec<(usize, usize, usize)> = Vec::new();
+        for (index, state) in self.states.iter().enumerate() {
+            let Some(&old) = (state.removed.iter()).find(|r| holds(**r, state.control)) else {
+                continue;
+            };
+            let said = words_in(&all, &children, old);
+            let is_new = |id: usize| {
+                all[id].parent == all[old].parent
+                    && tag(id) == tag(old)
+                    && words_in(&all, &children, id) == said
+            };
+            let mut same = state.added.iter().map(|a| a.node).filter(|n| is_new(*n));
+            if let (Some(new), None) = (same.next(), same.next())
+                && !said.is_empty()
+                && state.added.len() > 1
+            {
+                gone.insert(new);
+                kept.push((index, old, new));
+            }
+        }
+        if gone.is_empty() {
+            return;
+        }
+        // Everything in the new one goes with it, and what that did.
+        for (own, node) in all.iter().enumerate().skip(base) {
+            if node.parent.is_some_and(|p| gone.contains(&p)) {
+                gone.insert(own);
+            }
+        }
+        let parents: Vec<Option<usize>> = all.iter().map(|n| n.parent).collect();
+        for (state, old, new) in kept {
+            let state = &mut self.states[state];
+            state.removed.retain(|r| *r != old);
+            // Those that came before the new one stand before the old one.
+            let place = state.added.iter().position(|a| a.node == new);
+            let (sooner, rest) = state.added.split_at_mut(place.unwrap_or(0));
+            let next = rest.first().and_then(|a| a.before);
+            for added in sooner {
+                if added.before == next && parents[added.node] == parents[old] {
+                    added.before = Some(old);
+                }
+            }
+        }
+        let mut numbers: Vec<Option<usize>> = (0..base).map(Some).collect();
+        let mut next = base..;
+        numbers.extend((base..all.len()).map(|id| match gone.contains(&id) {
+            true => None,
+            false => next.next(),
+        }));
+        let mut own = base..;
+        self.nodes
+            .retain(|_| own.next().is_some_and(|id| numbers[id].is_some()));
+        for node in &mut self.nodes {
+            node.parent = node.parent.and_then(|p| numbers[p]);
+        }
+        let mut places: Vec<Option<usize>> = Vec::new();
+        let states = std::mem::take(&mut self.states);
+        for mut state in states {
+            let there = numbers[state.control].is_some();
+            let within = state.within.map(|outer| places[outer]);
+            if !there || within == Some(None) {
+                places.push(None);
+                continue;
+            }
+            state.within = within.flatten();
+            let is_there = |id: &usize| numbers[*id].is_some();
+            state.added.retain(|a| is_there(&a.node));
+            state.removed.retain(is_there);
+            state.changed.retain(|c| is_there(&c.node));
+            state.texts.retain(|t| is_there(&t.node));
+            state.checked.retain(|c| is_there(&c.node));
+            for added in &mut state.added {
+                added.before = added.before.filter(is_there);
+            }
+            for id in state.nodes_mut() {
+                *id = numbers[*id].unwrap_or(*id);
+            }
+            places.push(Some(self.states.len()));
+            self.states.push(state);
+        }
+    }
+
+    /// A script can set a custom property around the place of what it is about to show, and leave
+    /// it there: it is in no change then. What is shown gets the value it had.
+    fn keep_inherited(&mut self, capture: &Capture) {
+        let roots: BTreeSet<usize> = (self.states.iter())
+            .flat_map(|s| s.added.iter().map(|a| a.node))
+            .collect();
+        let base = capture.nodes.len();
+        for root in roots {
+            let own = root - base;
+            // The nearest value of each, as the page at rest has it.
+            let mut set: BTreeMap<String, String> = BTreeMap::new();
+            let mut at = self.nodes[own].parent;
+            while let Some(node) = at.and_then(|id| capture.nodes.get(id)) {
+                if let Content::Element { attributes, .. } = &node.content {
+                    let style = attributes.iter().find(|a| a.name == "style");
+                    for (name, value) in style.iter().flat_map(|a| custom_properties(&a.value)) {
+                        set.entry(name).or_insert(value);
+                    }
+                }
+                at = node.parent;
+            }
+            let Content::Element {
+                attributes, style, ..
+            } = &mut self.nodes[own].content
+            else {
+                continue;
+            };
+            let Some(style) = self.styles.get(*style) else {
+                continue;
+            };
+            let given = attributes.iter().position(|a| a.name == "style");
+            let mut text = given.map_or(String::new(), |at| attributes[at].value.clone());
+            let its: BTreeSet<String> = custom_properties(&text).map(|(name, _)| name).collect();
+            for (name, value) in set.iter().filter(|(name, _)| !its.contains(*name)) {
+                let Some(then) = style.get(name).map(|v| v.trim()) else {
+                    continue;
+                };
+                if then != value && !then.is_empty() && !then.contains([';', '{', '}']) {
+                    let end = text.trim_end().trim_end_matches(';').len();
+                    text.truncate(end);
+                    let sign = if text.is_empty() { "" } else { "; " };
+                    text.push_str(&format!("{sign}{name}: {then}"));
+                }
+            }
+            match given {
+                Some(at) => attributes[at].value = text,
+                None if !text.is_empty() => attributes.push(Attribute {
+                    name: "style".into(),
+                    namespace: None,
+                    value: text,
+                }),
+                None => {}
+            }
+        }
+    }
+
+    /// A script tells the styles how high the window is, in a custom property such as `--vh`:
+    /// the height of it, less what lies over it, or a hundredth. Written in units of the window
+    /// it is right for every window.
+    fn follow_the_window(&mut self) {
+        let height = f64::from(self.viewport.height);
+        let of_window = |(name, value): (String, String)| -> Option<(String, String)> {
+            let pixels: f64 = value.strip_suffix("px")?.parse().ok()?;
+            let is_height = name.trim_start_matches('-').rsplit('-').next() == Some("vh");
+            let less = height - pixels;
+            let then = if (pixels * 100.0 - height).abs() < 0.01 {
+                "1dvh".to_owned()
+            } else if less.abs() < 0.01 {
+                "100dvh".to_owned()
+            } else if less > 0.0 && less * 2.0 < height {
+                format!("calc(100dvh - {less}px)")
+            } else {
+                return None;
+            };
+            is_height.then_some((name, then))
+        };
+        for node in &mut self.nodes {
+            let Content::Element { attributes, .. } = &mut node.content else {
+                continue;
+            };
+            let Some(style) = attributes.iter_mut().find(|a| a.name == "style") else {
+                continue;
+            };
+            let own: Vec<_> = custom_properties(&style.value)
+                .filter_map(of_window)
+                .collect();
+            for (name, then) in own {
+                let kept = crate::semantic::tokens::css::parse_declarations(&style.value);
+                let kept = kept.into_iter().filter(|d| d.name != name);
+                let kept = kept.map(|d| format!("{}: {}", d.name, d.value_css().trim()));
+                let all: Vec<String> = kept.chain([format!("{name}: {then}")]).collect();
+                style.value = all.join("; ");
+            }
+        }
+    }
+
+    /// A drawing can bring a stylesheet of its own (`<style>.a { fill: blue }</style>`), which is
+    /// not kept. Its shapes say their colours themselves then; any rule of the page still wins.
+    fn keep_drawn_colours(&mut self, capture: &Capture) {
+        let rules: Vec<&str> = (capture.stylesheets.iter())
+            .flat_map(|s| s.rules.iter().map(String::as_str))
+            .collect();
+        let base = capture.nodes.len();
+        let mut more: Vec<(usize, Attribute)> = Vec::new();
+        for (own, node) in self.nodes.iter().enumerate() {
+            let Content::Element {
+                namespace,
+                attributes,
+                style,
+                ..
+            } = &node.content
+            else {
+                continue;
+            };
+            let attribute = |name: &str| attributes.iter().find(|a| a.name == name);
+            let Some(class) = attribute("class").filter(|_| namespace.ends_with("/svg")) else {
+                continue;
+            };
+            let around = node.parent.and_then(|p| p.checked_sub(base));
+            let around = around.and_then(|p| match &self.nodes[p].content {
+                Content::Element { style, .. } => self.styles.get(*style),
+                Content::Text { .. } => None,
+            });
+            let (Some(own_style), Some(around)) = (self.styles.get(*style), around) else {
+                continue;
+            };
+            let mut classes = class.value.split_whitespace();
+            if classes.any(|c| rules.iter().any(|r| r.contains(c))) {
+                continue;
+            }
+            for name in ["fill", "stroke"] {
+                let (Some(is), given) = (own_style.get(name), attribute(name)) else {
+                    continue;
+                };
+                if given.is_none() && around.get(name) != Some(is) {
+                    let attribute = Attribute {
+                        name: name.into(),
+                        namespace: None,
+                        value: is.clone(),
+                    };
+                    more.push((own, attribute));
+                }
+            }
+        }
+        for (own, attribute) in more {
+            if let Content::Element { attributes, .. } = &mut self.nodes[own].content {
+                attributes.push(attribute);
+            }
+        }
+    }
+
     /// The states of one control and of the controls it shows, for another page. `base`: the
     /// number of nodes in the snapshot of this one; `there`: where one of them is on the other
     /// page. New nodes are numbered from `first`, `within` counts from the first state returned.
@@ -501,10 +774,46 @@ pub struct Recorded {
     pub states: Vec<State>,
     /// By state: the width of the page it was seen at.
     pub widths: Vec<u32>,
+    /// By state and node: something the control changes that was out of sight and out of the flow
+    /// of the page before, at the size the state was seen at. Only for those of another size: the
+    /// snapshot itself says it of the others.
+    pub aloft_and_away: BTreeSet<(usize, usize)>,
     /// Were the controls of the page operated, at any size? None of them may have done anything.
     pub operated: bool,
     /// The children of every node that a state adds to or takes from, before it does.
     around: BTreeMap<usize, Vec<usize>>,
+}
+
+/// Is a node of a snapshot out of the flow of the page, and nowhere a visitor sees it?
+fn is_aloft_and_away(capture: &Capture, node: usize) -> bool {
+    let parts = |id: usize| match &capture.nodes[id].content {
+        Content::Element { style, bounds, .. } => Some((capture.styles.get(*style)?, bounds)),
+        _ => None,
+    };
+    let Some((style, bounds)) = parts(node) else {
+        return false;
+    };
+    let is = |style: &BTreeMap<String, String>, name: &str, value: &str| {
+        style.get(name).is_some_and(|v| v == value)
+    };
+    let aloft = is(style, "position", "fixed") || is(style, "position", "absolute");
+    let (width, height) = (
+        f64::from(capture.viewport.width),
+        f64::from(capture.viewport.height),
+    );
+    let beside = bounds.x >= width
+        || bounds.x + bounds.width <= 0.0
+        || bounds.y + bounds.height <= 0.0
+        || is(style, "position", "fixed") && bounds.y >= height;
+    let unseen = |id: usize| {
+        parts(id).is_some_and(|(style, _)| {
+            is(style, "display", "none")
+                || is(style, "opacity", "0")
+                || is(style, "visibility", "hidden")
+        })
+    };
+    let mut around = std::iter::successors(Some(node), |n| capture.nodes[*n].parent);
+    aloft && (beside || bounds.width < 1.0 || bounds.height < 1.0 || around.any(unseen))
 }
 
 /// The snapshot recorded states are told in the numbers of.
@@ -574,14 +883,23 @@ impl Recorded {
         others.sort_by_key(|(operated, _)| std::cmp::Reverse(operated.viewport.width));
         for (operated, other) in others {
             let there = correspond(&other.nodes, &capture.nodes);
-            out.join(&rest, operated, &there);
+            out.join(&rest, operated, &there, |node| {
+                is_aloft_and_away(&other, node)
+            });
         }
         Ok(out)
     }
 
     /// Take over what the controls did at another size of the page. `there`: which node of this
     /// snapshot every node of that one is.
-    fn join(&mut self, rest: &Rest, operated: Operated, there: &[Option<usize>]) {
+    /// `away`: is one of the nodes of that snapshot out of sight there, and out of the flow?
+    fn join(
+        &mut self,
+        rest: &Rest,
+        operated: Operated,
+        there: &[Option<usize>],
+        away: impl Fn(usize) -> bool,
+    ) {
         let mut known: BTreeSet<usize> = self.states.iter().map(|s| s.control).collect();
         let (mut nodes, mut states) = (Vec::new(), Vec::new());
         let place = |id: usize| there.get(id).copied().flatten();
@@ -594,6 +912,11 @@ impl Recorded {
             if let Some((more, did)) = operated.of_control(there.len(), state.control, first, place)
             {
                 let index = states.len();
+                let own = state.changed.iter().map(|c| c.node);
+                let own = own.filter(|n| *n < there.len() && away(*n));
+                let at = self.states.len() + index;
+                self.aloft_and_away
+                    .extend(own.filter_map(place).map(|n| (at, n)));
                 nodes.extend(more);
                 states.extend(did.into_iter().map(|mut state| {
                     state.within = state.within.map(|outer| index + outer);
@@ -722,7 +1045,12 @@ pub fn load(root: &Path, snapshot: &Path) -> Result<Option<Operated>> {
         return Ok(None);
     }
     let (capture, digest) = load_with_digest(&root, snapshot)?;
-    read(&path, &capture, &digest).map(Some)
+    let mut operated = read(&path, &capture, &digest)?;
+    operated.leave_out_stand_ins(&capture);
+    operated.keep_inherited(&capture);
+    operated.follow_the_window();
+    operated.keep_drawn_colours(&capture);
+    Ok(Some(operated))
 }
 
 fn read(path: &Path, capture: &Capture, digest: &str) -> Result<Operated> {
@@ -927,6 +1255,144 @@ mod tests {
         );
     }
 
+    /// A script that takes over a search field writes its button once more, beside the window.
+    #[test]
+    fn a_control_that_is_written_once_more_is_the_one_there_was() {
+        let capture = capture(page());
+        let search = |text_of: &str| -> Operated {
+            let added = |node: usize, before: Value| json!({"node": node, "before": before});
+            serde_json::from_value(
+                json!({"schema_version": 1, "url": capture.url, "viewport": capture.viewport,
+                "snapshot_sha256": "digest", "source": "live", "styles": {"strings": [], "maps": [[]]},
+                "nodes": [
+                    element(Some(1), "p", json!({})),
+                    element(Some(1), "button", json!({"class": "opens now"})),
+                    text(6, text_of),
+                    element(Some(0), "div", json!({"class": "window"})),
+                    element(Some(8), "input", json!({})),
+                ],
+                "states": [{"control": 2, "action": "click", "bounds": bounds(), "ends": "escape",
+                    "added": [added(5, json!(null)), added(6, json!(null)), added(8, json!(null))],
+                    "removed": [2],
+                    "changed": [{"node": 0, "attribute": "class", "before": null, "after": "still"}]}],
+                "skipped": [], "issues": []}),
+            )
+            .unwrap()
+        };
+        let mut same = search(" More ");
+        same.check(&capture, "digest").unwrap();
+        same.leave_out_stand_ins(&capture);
+        same.check(&capture, "digest").unwrap();
+        let state = &same.states[0];
+        assert!(state.removed.is_empty());
+        let added: Vec<_> = state.added.iter().map(|a| (a.node, a.before)).collect();
+        assert_eq!(added, [(5, Some(2)), (6, None)]);
+        let parents: Vec<_> = same.nodes.iter().map(|n| n.parent).collect();
+        assert_eq!(parents, [Some(1), Some(0), Some(6)]);
+        // One that says something else took its place.
+        let mut other = search("Less");
+        other.leave_out_stand_ins(&capture);
+        assert_eq!((other.states[0].removed.len(), other.nodes.len()), (1, 5));
+    }
+
+    /// A script sets the height of the window on the element around a menu, once and for all.
+    #[test]
+    fn what_a_control_shows_keeps_the_custom_properties_it_had() {
+        let mut list = page();
+        list[1] = element(
+            Some(0),
+            "header",
+            json!({"style": "--high: 0px; --wide: 5px; color: red"}),
+        );
+        let capture = capture(list);
+        let mut states = operated(&capture);
+        let seen = [("--high", "900px"), ("--wide", "5px"), ("color", "blue")];
+        states.styles = vec![
+            seen.map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .into(),
+        ];
+        states.keep_inherited(&capture);
+        let style = |node: &Node| match &node.content {
+            Content::Element { attributes, .. } => {
+                let own = attributes.iter().find(|a| a.name == "style");
+                own.map(|a| a.value.clone())
+            }
+            Content::Text { .. } => None,
+        };
+        let styles: Vec<_> = states.nodes.iter().map(style).collect();
+        assert_eq!(styles[0].as_deref(), Some("--high: 900px"));
+        // The menu in it has it from there.
+        assert!(styles[1..].iter().all(Option::is_none), "{styles:?}");
+    }
+
+    #[test]
+    fn the_height_of_the_window_is_the_one_of_every_window() {
+        let capture = capture(page());
+        let mut states = operated(&capture);
+        states.viewport.height = 900;
+        let given =
+            "--app-vh: 9px; top: 9px; --vh: 836px; --bar-vh: 40px; --high: 900px; --full-vh: 900px";
+        states.nodes[0] = nodes(vec![element(Some(1), "div", json!({"style": given}))]).remove(0);
+        states.follow_the_window();
+        let Content::Element { attributes, .. } = &states.nodes[0].content else {
+            unreachable!()
+        };
+        let style = &attributes[0].value;
+        let all: BTreeMap<&str, &str> = (style.split("; "))
+            .filter_map(|d| d.split_once(": "))
+            .collect();
+        let want = [
+            ("--app-vh", "1dvh"),
+            ("--bar-vh", "40px"),
+            ("--full-vh", "100dvh"),
+            ("--high", "900px"),
+            ("--vh", "calc(100dvh - 64px)"),
+            ("top", "9px"),
+        ];
+        assert_eq!(all.into_iter().collect::<Vec<_>>(), want);
+    }
+
+    /// `<style>.cls-1 { fill: blue }</style>` in a drawing that a control shows.
+    #[test]
+    fn a_drawing_with_a_stylesheet_of_its_own_keeps_its_colours() {
+        let drawn = |rule: &str| -> Vec<Option<String>> {
+            let mut capture = capture(page());
+            let sheet = json!([{"href": null, "base_url": capture.url, "disabled": false, "media": "", "rules": [rule], "readable": true}]);
+            capture.stylesheets = serde_json::from_value(sheet).unwrap();
+            let mut states = operated(&capture);
+            let mut shape = |parent: usize, tag: &str, style: usize, attributes: Value| {
+                let mut node = element(Some(parent), tag, attributes);
+                node["namespace"] = json!("http://www.w3.org/2000/svg");
+                node["style"] = json!(style);
+                states.nodes.extend(nodes(vec![node]));
+            };
+            shape(5, "svg", 0, json!({}));
+            shape(9, "path", 1, json!({"class": "cls-1"}));
+            shape(9, "path", 1, json!({"class": "cls-1", "fill": "red"}));
+            shape(9, "path", 0, json!({"class": "cls-1"}));
+            let style = |fill: &str| BTreeMap::from([("fill".to_owned(), fill.to_owned())]);
+            states.styles = vec![style("black"), style("blue")];
+            states.keep_drawn_colours(&capture);
+            let fill = |n: &Node| match &n.content {
+                Content::Element { attributes, .. } => {
+                    let own = attributes.iter().find(|a| a.name == "fill");
+                    own.map(|a| a.value.clone())
+                }
+                Content::Text { .. } => None,
+            };
+            states.nodes[4..].iter().map(fill).collect()
+        };
+        let own = |fill: &str| Some(fill.to_owned());
+        assert_eq!(
+            drawn(".x { top: 0 }"),
+            [None, own("blue"), own("red"), None]
+        );
+        assert_eq!(
+            drawn(".cls-1 { fill: blue }"),
+            [None, None, own("red"), None]
+        );
+    }
+
     #[test]
     fn what_a_control_does_is_taken_over_to_another_page() {
         let capture = capture(page());
@@ -976,6 +1442,11 @@ mod tests {
             change(&mut list, &mut states);
             let mut capture = capture(list);
             (capture.viewport.width, capture.viewport.height) = (width, 800);
+            if width < 900 {
+                let hidden = [("position", "fixed"), ("visibility", "hidden")];
+                let hidden = hidden.map(|(name, value)| (name.to_owned(), value.to_owned()));
+                capture.styles = vec![hidden.into()];
+            }
             states.viewport = capture.viewport.clone();
             let snapshot = format!("reconstruction/pages/page-00000-{width}x800.json");
             let bytes = serde_json::to_vec(&capture).unwrap();
@@ -999,11 +1470,19 @@ mod tests {
             let mut only_here = states.nodes[0].clone();
             only_here.parent = Some(4);
             states.nodes.push(only_here);
+            // Its header is out of sight there until then.
+            let header = Changed {
+                node: 1,
+                ..states.states[2].changed[0].clone()
+            };
+            states.states[2].changed.push(header);
         });
         let recorded = Recorded::load(dir.path(), Path::new(&wide), &capture).unwrap();
         assert!(recorded.operated);
         assert_eq!((recorded.at_rest, recorded.nodes.len()), (6, 5));
         assert_eq!(recorded.widths, [900, 900, 400]);
+        let away: Vec<_> = recorded.aloft_and_away.iter().copied().collect();
+        assert_eq!(away, [(2, 1), (2, 5)]);
         let controls: Vec<_> = recorded.states.iter().map(|s| s.control).collect();
         assert_eq!(controls, [2, 7, 5]);
         assert_eq!(recorded.states[2].added[0].node, 10);

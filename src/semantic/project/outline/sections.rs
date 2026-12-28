@@ -88,7 +88,7 @@ impl World<'_> {
                 || c.tag.is_empty()
                 || !matches!(
                     c.tag.as_str(),
-                    "section" | "header" | "footer" | "nav" | "ul" | "ol" | "svg"
+                    "section" | "header" | "footer" | "nav" | "aside" | "ul" | "ol" | "svg"
                 ) && size > 20
                     && (holds.count() > 0 || size * 2 > whole && parts.len() > 1)
                 || size * 2 > whole && size > 40 && largest * 20 > size * 19 && parts.len() == 1;

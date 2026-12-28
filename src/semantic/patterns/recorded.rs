@@ -93,7 +93,7 @@ fn added(doc: &Doc, state: &State) -> Vec<NodeId> {
 }
 
 /// Anything a visitor could see or use in an element.
-fn holds_something(doc: &Doc, node: NodeId) -> bool {
+pub fn holds_something(doc: &Doc, node: NodeId) -> bool {
     std::iter::once(node).chain(doc.descendants(node)).any(|n| {
         let n = doc.node(n);
         n.text.as_deref().is_some_and(|t| !is_blank(t))
@@ -129,12 +129,15 @@ pub fn placed_by_script(doc: &Doc, node: NodeId) -> bool {
 }
 
 /// Does the element lie over the whole window?
-fn covers(doc: &Doc, node: NodeId) -> bool {
+pub fn covers(doc: &Doc, node: NodeId) -> bool {
     let n = doc.node(node);
+    // It says so where it has no box, or one of another size of the page.
+    let mut sides = ["top", "right", "bottom", "left"].iter();
+    if n.style("position") == Some("fixed") && sides.all(|s| n.style(s) == Some("0px")) {
+        return true;
+    }
     if n.style("display") == Some("none") {
-        // It has no box, and all the same its styles say where it would be.
-        let mut sides = ["top", "right", "bottom", "left"].iter();
-        return n.style("position") == Some("fixed") && sides.all(|s| n.style(s) == Some("0px"));
+        return false;
     }
     let (Some(b), Some((width, height))) = (n.bounds, doc.viewport) else {
         return false;
@@ -223,6 +226,14 @@ pub(super) fn leaves_alone(doc: &Doc, control: NodeId, element: NodeId) -> bool 
     let Some(state) = does(doc, control) else {
         return false;
     };
+    let index = doc.states().iter().position(|s| std::ptr::eq(s, state));
+    let mut touched = state.changed.iter().map(|c| c.node);
+    if touched.any(|n| {
+        let around = n == element || doc.is_ancestor(n, element);
+        around && index.is_some_and(|at| is_drawer_of_a_narrow_page(doc, at, n))
+    }) {
+        return true;
+    }
     let mut moved = added(doc, state);
     moved.extend(&state.removed);
     moved.retain(|n| holds_something(doc, *n) && !doc.is_ancestor(control, *n));
@@ -435,9 +446,18 @@ struct Popup {
     primitive: Primitive,
 }
 
+/// Does a state slide in, over a narrow page, what a wide one shows all the time? That is a part
+/// of the page and no window of its button.
+fn is_drawer_of_a_narrow_page(doc: &Doc, index: usize, node: NodeId) -> bool {
+    doc.recorded.aloft_and_away.contains(&(index, node)) && is_in_sight(doc, node)
+}
+
 /// An element that the page has all the time and that is a window only once a control is
 /// operated: a script gives it the role then, or lets it lie over the page.
-fn window_at_rest(doc: &Doc, state: &State) -> Option<NodeId> {
+fn window_at_rest(doc: &Doc, index: usize, is_covered: bool) -> Option<NodeId> {
+    let state = &doc.states()[index];
+    // A wide page can show all the time what a narrow one has a button for.
+    let elsewhere = |n: NodeId| doc.recorded.aloft_and_away.contains(&(index, n));
     let apart = |n: NodeId| {
         n != state.control
             && !doc.is_ancestor(n, state.control)
@@ -450,10 +470,14 @@ fn window_at_rest(doc: &Doc, state: &State) -> Option<NodeId> {
         };
         // What the control itself closes again leaves it in reach.
         let over_it = state.ends != Ends::Again && covers(doc, n) && holds_something(doc, n);
-        matches!(role, Some("dialog" | "alertdialog")) || state.changed.iter().any(modal) || over_it
+        let is_said = matches!(role, Some("dialog" | "alertdialog"));
+        // What comes with a cover over the rest of the page is what stays in reach.
+        let above = is_covered && (floats(doc, n) || elsewhere(n)) && holds_something(doc, n);
+        is_said || state.changed.iter().any(modal) || over_it || above
     };
     let mut changed = state.changed.iter().map(|c| c.node);
-    changed.find(|n| apart(*n) && !is_in_sight(doc, *n) && made_one(*n))
+    let away = |n: NodeId| !is_in_sight(doc, n) || elsewhere(n);
+    changed.find(|n| apart(*n) && away(*n) && made_one(*n))
 }
 
 fn popup(doc: &Doc, index: usize) -> Option<Popup> {
@@ -466,7 +490,10 @@ fn popup(doc: &Doc, index: usize) -> Option<Popup> {
     if !roots.iter().any(|r| holds_something(doc, *r)) {
         // What is added lies behind a window that the page has all the time, or is a trace.
         roots.retain(|r| covers(doc, *r));
-        if let Some(window) = window_at_rest(doc, state) {
+        if let Some(window) = window_at_rest(doc, index, !roots.is_empty()) {
+            if is_drawer_of_a_narrow_page(doc, index, window) {
+                return None;
+            }
             // The rules know the windows that say so all the time.
             if matches!(doc.node(window).role(), Some("dialog" | "alertdialog")) {
                 return None;

@@ -309,7 +309,15 @@ fn widened(doc: &Doc, plans: &BTreeMap<usize, Plan>, id: usize, point: Point) ->
         let called =
             |n: NodeId| others().any(|p| p.region.within(doc, region) && p.region.holds(doc, n));
         let all = region.elements(doc).into_iter();
-        let more = all.filter(|n| !own.region.holds(doc, *n) && !called(*n));
+        // What the control shows is its own, however much that is.
+        let shown = |n: NodeId| match point {
+            Point::Node(top) => {
+                let mut popups = own.popups.iter();
+                popups.any(|p| p.surface == top) && (n == top || doc.is_ancestor(top, n))
+            }
+            Point::Gap(..) => false,
+        };
+        let more = all.filter(|n| !own.region.holds(doc, *n) && !called(*n) && !shown(*n));
         more.take(MAX_AROUND + 1).count() <= MAX_AROUND
     };
     let mut points = vec![point];

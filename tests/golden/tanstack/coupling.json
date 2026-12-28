@@ -1,4 +1,5 @@
 {
+  "src/semantic/emit/choice.rs": 2,
   "src/semantic/emit/disclosure.rs": 11,
   "src/semantic/emit/draft.rs": 4,
   "src/semantic/emit/items.rs": 1,

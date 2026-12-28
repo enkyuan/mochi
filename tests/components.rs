@@ -625,3 +625,59 @@ fn a_tip_is_still_what_describes_its_button() {
     let tip = source(&e, names(&e)[0]);
     has(tip, &["aria-describedby=\"iban-tip\"", "id=\"iban-tip\""]);
 }
+
+#[test]
+fn a_sidebar_that_a_narrow_page_slides_in_stays_a_part_of_the_page() {
+    let page = r#"<html><body><div ref="app"><div class="bar"><button ref="menu" class="menu" aria-expanded="false" aria-controls="side-nav">Menu</button></div>
+        <aside ref="side" class="side" css="position: fixed" box="0 0 200 800"><nav id="side-nav"><a href="/a">Alpha</a><a href="/b">Beta</a></nav></aside><main><p>Words</p></main></div></body></html>"#;
+    let cover = r#"<div class="cover" css="position: fixed; top: 0px; right: 0px; bottom: 0px; left: 0px" box="0 0 400 700"></div>"#;
+    let opens = || {
+        let did = click("menu").sets("menu", "aria-expanded", "true");
+        let did = did.sets("side", "class", "side open");
+        did.adds_before("app", "side", cover).ends("escape")
+    };
+    let e = written(page, &[opens().slides_in("side")]);
+    assert_eq!(names(&e), ["Menu"]);
+    let menu = source(&e, "Menu");
+    has(
+        menu,
+        &[
+            "className=\"cover\"",
+            "onClick={() => setActive(false)}",
+            "onClick={() => setActive(!active)}",
+            "event.key === 'Escape'",
+            "removeEventListener",
+        ],
+    );
+    has_not(menu, &["Dialog", "Collapsible"]);
+    // It is there for a wide page whatever the button says.
+    let all = e.files.values().chain([&e.page.as_ref().unwrap().jsx]);
+    let all: String = all.cloned().collect();
+    has(&all, &["Alpha", "<aside"]);
+    has_not(&all, &["role=\"dialog\""]);
+}
+
+#[test]
+fn a_drawer_that_no_wide_page_shows_is_a_dialog_however_much_it_holds() {
+    let links: String = (0..200)
+        .map(|i| format!(r#"<li><a href="/{i}">Page {i}</a></li>"#))
+        .collect();
+    let page = format!(
+        r#"<html><body><div ref="app"><header><button ref="menu" class="menu">Menu</button></header>
+        <div ref="side" class="side" css="position: fixed; visibility: hidden" box="-300 0 300 800"><ul>{links}</ul></div><main><p>Words</p></main></div></body></html>"#
+    );
+    let cover = r#"<div class="cover" css="position: fixed; top: 0px; right: 0px; bottom: 0px; left: 0px" box="0 0 1000 800"></div>"#;
+    let opens = click("menu").sets("side", "class", "side open");
+    let opens = opens.adds("app", cover).ends("escape");
+    let e = written(&page, &[opens.slides_in("side")]);
+    let menu = source(&e, names(&e)[0]);
+    has(
+        menu,
+        &[
+            "<DialogTrigger",
+            "<DialogBackdrop",
+            "<DialogPopup",
+            "Page 199",
+        ],
+    );
+}

@@ -9,6 +9,7 @@ use super::super::css::Sheet;
 use super::super::verify::environment;
 use super::classes;
 use super::closing::Closed;
+use super::inherited::Inherited;
 use super::layers::{ForcedDom, Layer, Overlay, Settle, State, layer_for, layer_of};
 use super::normal::Normal;
 use super::par;
@@ -146,6 +147,8 @@ pub struct Expected<'a> {
     pub shown: &'a HashMap<usize, (Look, Vec<Settle>)>,
     /// What takes closed panels out of sight, per width interval that starts at `bounds`.
     pub closed: &'a Closed,
+    /// Custom properties that an element has from what is around it.
+    pub said_again: &'a Inherited,
     pub bounds: &'a [u32],
     pub overlays: &'a [Overlay],
     pub switches: &'a SwitchPlan,
@@ -316,6 +319,9 @@ pub fn check(
                         {
                             let at = expected.bounds.iter().rposition(|&b| b <= width);
                             lb.declare(&decls[at.unwrap_or(0)]);
+                        }
+                        if let Some(props) = expected.said_again.get(&node) {
+                            lb.leave_out(props);
                         }
                         let after = ForcedDom {
                             inner: &dom_after,

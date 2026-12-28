@@ -9,7 +9,7 @@ use super::popup::Popup;
 use super::ts::{ident, ts_string};
 use crate::evidence::operated::{Action, Changed, Ends};
 use crate::semantic::ir::{Doc, NodeId, is_blank};
-use crate::semantic::patterns::{Match, Primitive, spokesman};
+use crate::semantic::patterns::{Match, Primitive, covers, holds_something, spokesman};
 
 /// What a control is told so that it speaks for itself in a form.
 pub(super) fn in_a_form(doc: &Doc, control: NodeId) -> Vec<String> {
@@ -88,6 +88,11 @@ pub(super) fn checkbox(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, Strin
 /// How long a button stays shut that opens again by itself, when nobody measured that.
 const SHUT: u64 = 2000;
 
+/// Is it something empty that lies over the whole page?
+fn covers_all(doc: &Doc, node: NodeId) -> bool {
+    covers(doc, node) && !holds_something(doc, node)
+}
+
 /// A button that changes something without being any of the known controls: it copies a command
 /// and says so for a while, or shows more of a text for good.
 pub(super) fn button(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String> {
@@ -140,7 +145,22 @@ pub(super) fn button(cx: &Cx<'_>, m: &Match, name: &str) -> Result<Comp, String>
                     let attrs = draft.jsx.extra_attrs.entry(*other).or_default();
                     attrs.push(ends);
                 }
-                _ => does.push(format!("set{setter}(!{flag})")),
+                _ => {
+                    does.push(format!("set{setter}(!{flag})"));
+                    // An empty cover over the page takes the clicks that would go to the button.
+                    let doc = cx.doc;
+                    let come: Vec<NodeId> = draft.plan.effects.come().collect();
+                    for node in come.into_iter().filter(|n| covers_all(doc, *n)) {
+                        let attrs = draft.jsx.extra_attrs.entry(node).or_default();
+                        attrs.push(format!("onClick={{() => set{setter}(false)}}"));
+                    }
+                    if *ends == Ends::Escape {
+                        draft.hook("useEffect");
+                        draft.before.push(format!(
+                            "useEffect(() => {{\n    if (!{flag}) return\n    const onKeyDown = (event: KeyboardEvent) => {{\n      if (event.key === 'Escape') set{setter}(false)\n    }}\n    document.addEventListener('keydown', onKeyDown)\n    return () => document.removeEventListener('keydown', onKeyDown)\n  }}, [{flag}])"
+                        ));
+                    }
+                }
             }
             match &does[..] {
                 [one] => own.push(format!("onClick={{() => {one}}}")),
