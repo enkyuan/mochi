@@ -1,5 +1,7 @@
 use crate::{
-    analysis, edit, evidence, external, mirror, operate,
+    analysis,
+    documents::Documents,
+    edit, evidence, external, mirror, operate,
     pace::{self, Seen},
     references, trackers,
 };
@@ -28,8 +30,9 @@ const MAX_NAMED: usize = 50_000;
 pub(crate) fn navigate_dom(tab: &headless_chrome::Tab, url: &Url) -> Result<Option<Seen>> {
     use headless_chrome::protocol::cdp::{Network, Page, types::Event};
     tab.call_method(Network::Enable {
-        max_total_buffer_size: None,
-        max_resource_buffer_size: None,
+        // The document is read once the page has settled, after all of its pictures.
+        max_total_buffer_size: Some(256 * 1024 * 1024),
+        max_resource_buffer_size: Some(mirror::MAX_BODY as u32),
         max_post_data_size: None,
         report_direct_socket_traffic: None,
         enable_durable_messages: None,
@@ -420,6 +423,10 @@ fn clone_internal(
             source:"(()=>{const raf=window.requestAnimationFrame.bind(window);window.__mochiPaint=()=>new Promise(resolve=>raf(()=>raf(resolve)));window.requestAnimationFrame=callback=>raf(time=>{if(!window.__mochiFramesFrozen)callback(time)});const get=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(kind,options){return get.call(this,kind,/^webgl2?$|^experimental-webgl$/.test(kind)?{...options,preserveDrawingBuffer:true}:kind==='2d'?{...options,willReadFrequently:true}:options)};const roots=new WeakMap();Object.defineProperty(window,'__mochiShadowRoots',{value:roots});const attach=Element.prototype.attachShadow;Element.prototype.attachShadow=function(options){const root=attach.call(this,options);roots.set(this,root);return root}})()".into(),world_name:None,include_command_line_api:None,run_immediately:None,
         })?;
     }
+    let documents = Arc::new(Documents::default());
+    if source.is_some() {
+        documents.answer_in(&tab)?;
+    }
     let assets = Arc::new(Mutex::new(BTreeSet::new()));
     let external = Arc::new(Mutex::new(BTreeSet::new()));
     // What a page loads, to be mirrored; of other hosts only the names.
@@ -598,6 +605,10 @@ fn clone_internal(
                 structure = Some(raw.to_owned());
             }
             let source_paths = if let Some(source) = source {
+                // A page that cannot be kept is asked for again at every size.
+                if let Err(error) = documents.keep(&tab, &u) {
+                    println!("  Every size is a visit of its own: {error:#}");
+                }
                 evidence::capture_page(&tab, out, evidence_number, source, &base)
                     .context("capture source viewport")?
             } else {
@@ -642,6 +653,7 @@ fn clone_internal(
             root: out,
             options: controls,
             place: operate::Place::Live(operate::Pause::of(&base, delay)),
+            documents: &documents,
             saw: &*saw,
         };
         let captured: Vec<Vec<String>> = metadata.iter().map(snapshots_of).collect();
@@ -697,21 +709,12 @@ fn clone_internal(
         }
     }
     let site = out.join("site");
-    let mirror = if source.is_some() {
-        mirror::mirror_with_client_sources
-    } else {
-        mirror::mirror_with_options
+    let downloads = mirror::DownloadOptions {
+        jobs: pipeline.jobs,
+        cache_dir: pipeline.cache_dir.clone(),
     };
-    let mut report = mirror(
-        &client,
-        &pages,
-        assets,
-        &site,
-        &mirror::DownloadOptions {
-            jobs: pipeline.jobs,
-            cache_dir: pipeline.cache_dir.clone(),
-        },
-    )?;
+    let sources = source.map(|_| &*documents);
+    let mut report = mirror::mirror_captured(&client, &pages, assets, &site, &downloads, sources)?;
     for url in left_out {
         let error = "not asked for: the captured pages name too many files";
         report.failures.push(json!({"url": url, "error": error}));

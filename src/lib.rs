@@ -4,6 +4,7 @@ pub mod authored;
 pub mod cache;
 pub mod clean;
 pub mod crawl;
+mod documents;
 pub mod edit;
 pub mod evidence;
 pub mod export;

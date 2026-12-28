@@ -4,6 +4,7 @@
 //! forms not sent, and only requests that read something reach the site.
 use crate::{
     crawl,
+    documents::Documents,
     evidence::{
         self, Bounds, Capture, Content, Issue, Node, Viewport,
         operated::{
@@ -153,6 +154,8 @@ pub(crate) struct Operator<'a> {
     pub root: &'a Path,
     pub options: &'a Options,
     pub place: Place,
+    /// What the snapshots show, for a site that answers every visit with another page.
+    pub documents: &'a Documents,
     /// Is told the address of every file that a page loads, so that it is copied too.
     pub saw: &'a (dyn Fn(&str) + Sync),
 }
@@ -411,6 +414,7 @@ pub fn replay(capture: &Path, options: &Options) -> Result<Totals> {
             server: server.url.clone(),
             site,
         },
+        documents: &Documents::default(),
         saw: &|_| {},
     }
     .run(&pages.into_values().collect::<Vec<_>>())?;
@@ -810,7 +814,11 @@ impl<'a> Session<'a> {
             self.end += pause.wait();
         }
         let open = Open {
-            line: Line::open(&self.operator.browser, self.operator.saw)?,
+            line: Line::open(
+                &self.operator.browser,
+                self.operator.saw,
+                self.operator.documents,
+            )?,
             address: String::new(),
         };
         let scrolls = self.scrolls;

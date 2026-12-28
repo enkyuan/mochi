@@ -1,5 +1,6 @@
 use crate::{
     cache::{AssetCache, AssetResponse},
+    documents::Documents,
     pace,
     responses::{self, Responses, Stored},
     util,
@@ -313,7 +314,7 @@ pub fn mirror_with_options(
     root: &Path,
     options: &DownloadOptions,
 ) -> Result<MirrorReport> {
-    mirror_inner(client, pages, assets, root, options, false)
+    mirror_captured(client, pages, assets, root, options, None)
 }
 /// Preserve bounded exact client-module responses for source-project recovery.
 pub fn mirror_with_client_sources(
@@ -323,15 +324,18 @@ pub fn mirror_with_client_sources(
     root: &Path,
     options: &DownloadOptions,
 ) -> Result<MirrorReport> {
-    mirror_inner(client, pages, assets, root, options, true)
+    let none = Documents::default();
+    mirror_captured(client, pages, assets, root, options, Some(&none))
 }
-fn mirror_inner(
+/// `documents`: what the snapshots of the pages show, when there are any. Then the exact client
+/// modules are preserved as well.
+pub(crate) fn mirror_captured(
     client: &Client,
     pages: &[Url],
     assets: BTreeSet<Url>,
     root: &Path,
     options: &DownloadOptions,
-    preserve_sources: bool,
+    documents: Option<&Documents>,
 ) -> Result<MirrorReport> {
     ensure!(
         (1..=16).contains(&options.jobs),
@@ -366,7 +370,10 @@ fn mirror_inner(
     let base = pages.first().context("no pages to mirror")?;
     for u in pages {
         let result = (|| -> Result<()> {
-            let (bytes, _) = fetch(client, u, false)?;
+            let bytes = match documents.and_then(|d| d.text(u)) {
+                Some(text) => text.into_bytes(),
+                None => fetch(client, u, false)?.0,
+            };
             let path = output_path(root, u, true)?;
             util::write(root, &path, &bytes)?;
             report.saved_pages += 1;
@@ -426,7 +433,14 @@ fn mirror_inner(
         }
         let cache_ref = cache.as_ref();
         let responses = parallel(&batch, |u| {
-            if let Some(cache) = cache_ref {
+            // Where another address of a page led.
+            if let Some(text) = documents.and_then(|d| d.at(u.as_str())) {
+                Ok(AssetResponse {
+                    bytes: text.into_bytes(),
+                    content_type: "text/html; charset=utf-8".into(),
+                    reused: false,
+                })
+            } else if let Some(cache) = cache_ref {
                 cache.fetch(client, u)
             } else {
                 fetch(client, u, false).map(|(bytes, content_type)| AssetResponse {
@@ -452,7 +466,7 @@ fn mirror_inner(
                 // Preserve exact fetched module bytes by full URL identity, before
                 // path collisions or mirror URL edits. The non-text extension
                 // keeps localization/tracker editing away from these receipts.
-                if preserve_sources
+                if documents.is_some()
                     && (mime.contains("javascript")
                         || u.path().ends_with(".js")
                         || u.path().ends_with(".mjs"))

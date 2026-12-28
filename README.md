@@ -119,7 +119,10 @@ element/text nodes without shortening text, namespaced attributes, live control 
 metadata, interned computed styles/custom properties, readable CSSOM rules, font-face
 descriptors, active `::before`/`::after` styles, resource observations, and viewport PNGs.
 It captures the initial state at 375x812, 768x1024, and 1440x900; override with, for example,
-`--source-viewports 375x812,1440x900`. Sizes are CSS pixels with device scale 1; this changes
+`--source-viewports 375x812,1440x900`. The document of a page is asked for once: every size, the
+controls and the saved file show the same one, even where the server shuffles its cards on every
+request. Pages that ask the browser for its width, are not UTF-8 or stand on a private network are
+asked for again each time, and so is a page of this machine that loads from another address. Sizes are CSS pixels with device scale 1; this changes
 viewport dimensions, not the browser's user agent or touch mode. The observed color scheme
 is recorded; themes are not automatically toggled. Fonts get a bounded readiness
 wait. Screenshots are references, not proof that an application was reconstructed.

@@ -795,3 +795,89 @@ fn a_problem_with_one_control_is_that_control_s_alone() {
     operate::replay(&out, &operate::Options::default()).unwrap();
     check(&out);
 }
+
+/// A shop that shows its cards in another order on every visit.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires Chromium; explicit opt-in never downloads"]
+async fn a_page_that_is_shuffled_on_every_visit_is_the_same_everywhere() {
+    const CARDS: [&str; 5] = ["Fern", "Moss", "Ivy", "Sage", "Reed"];
+    let visits = Arc::new(Mutex::new(0));
+    let count = Arc::clone(&visits);
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async { axum::response::Redirect::temporary("/shop") }),
+        )
+        .route(
+            "/shop",
+            get(move || async move {
+                let visit = {
+                    let mut count = count.lock().unwrap();
+                    *count += 1;
+                    *count
+                };
+                let cards = (0..CARDS.len()).map(|i| CARDS[(i * visit + visit) % CARDS.len()]);
+                let cards: String = cards.map(|c| format!("<li>{c} ü</li>")).collect();
+                let cookies = [("set-cookie", "visitor=1; HttpOnly"), ("set-cookie", "b=2")];
+                let html = Html(format!(
+                    "<!doctype html><html lang=en><meta charset=utf-8><title>Shop</title>\
+                     <link rel=icon href=data:,><ul>{cards}</ul>\
+                     <button aria-expanded=false>More</button><p hidden>Open daily</p><script>\
+                     document.querySelector('button').onclick=async(e)=>{{\
+                     const p=document.querySelector('p');\
+                     if(await(await fetch('/hours')).text()!='yes')return;p.hidden=!p.hidden;\
+                     e.target.setAttribute('aria-expanded',!p.hidden)}}</script></html>"
+                ));
+                (axum::response::AppendHeaders(cookies), html)
+            }),
+        )
+        .route(
+            "/hours",
+            get(|headers: axum::http::HeaderMap| async move {
+                let cookie = headers.get("cookie").and_then(|c| c.to_str().ok());
+                match cookie.is_some_and(|c| c.contains("visitor=1") && c.contains("b=2")) {
+                    true => "yes",
+                    false => "no",
+                }
+            }),
+        );
+    let url = serve(app).await;
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("shop");
+    let to = out.clone();
+    let sizes = ["1440x900", "768x1024", "375x812"];
+    tokio::task::spawn_blocking(move || capture_pages(&url, &to, 1, &sizes))
+        .await
+        .unwrap();
+    let order = |text: &str| -> Vec<usize> {
+        CARDS
+            .iter()
+            .map(|card| text.find(&format!("{card} ü")).unwrap())
+            .collect()
+    };
+    let ranks = |places: Vec<usize>| -> Vec<usize> {
+        places
+            .iter()
+            .map(|p| places.iter().filter(|q| *q < p).count())
+            .collect()
+    };
+    let file = std::fs::read_to_string(out.join("site/index.html")).unwrap();
+    let shown = ranks(order(&file));
+    for size in sizes {
+        let name = format!("reconstruction/pages/page-00000-{size}.json");
+        let capture = evidence::load(&out, Path::new(&name)).unwrap();
+        let texts = capture.nodes.iter().filter_map(|node| match &node.content {
+            evidence::Content::Text { value, .. } => Some(value.as_str()),
+            _ => None,
+        });
+        assert_eq!(ranks(order(&texts.collect::<String>())), shown, "{size}");
+        let operated = evidence::operated::load(&out, Path::new(&name))
+            .unwrap()
+            .unwrap();
+        // The page is found again, and what the button does is stored once for all sizes.
+        assert!(operated.issues.is_empty(), "{size}: {:?}", operated.issues);
+        assert_eq!(operated.states.len() + operated.skipped.len(), 1, "{size}");
+    }
+    // Once to see which renderer the site needs, and once for everything else.
+    assert_eq!(*visits.lock().unwrap(), 2);
+}

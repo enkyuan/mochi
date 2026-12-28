@@ -11,7 +11,12 @@ use std::{
 };
 use url::Url;
 
-use crate::{evidence::Viewport, mirror, pace::Seen};
+use crate::{
+    documents::{self, Documents},
+    evidence::Viewport,
+    mirror,
+    pace::Seen,
+};
 
 /// How long a document may take until it is read.
 const READ: Duration = Duration::from_secs(45);
@@ -30,6 +35,8 @@ struct Tab<'a> {
     main: String,
     /// Is told the address of every file that the page loads.
     saw: &'a (dyn Fn(&str) + Sync),
+    /// The documents that the snapshots show.
+    documents: &'a Documents,
     /// Documents of the main frame that are read, and what the server answered for each.
     read: HashSet<String>,
     answers: HashMap<String, Seen>,
@@ -52,7 +59,11 @@ struct Traffic {
 
 impl<'a> Line<'a> {
     /// Open an empty tab. It goes when the line does.
-    pub fn open(browser: &str, saw: &'a (dyn Fn(&str) + Sync)) -> Result<Line<'a>> {
+    pub fn open(
+        browser: &str,
+        saw: &'a (dyn Fn(&str) + Sync),
+        documents: &'a Documents,
+    ) -> Result<Line<'a>> {
         struct Nobody;
         impl Told for Nobody {
             fn event(&mut self, _: &mut Wire, _: &Value) -> Result<()> {
@@ -86,6 +97,7 @@ impl<'a> Line<'a> {
                 session,
                 main: String::new(),
                 saw,
+                documents,
                 read: HashSet::new(),
                 answers: HashMap::new(),
                 guard: None,
@@ -148,6 +160,10 @@ impl<'a> Line<'a> {
     /// Go to an address and wait until its document is read. Returns what the server answered, if
     /// it was asked.
     pub fn go(&mut self, url: &Url) -> Result<Option<Seen>> {
+        if self.tab.documents.has(url.as_str()) {
+            let patterns = documents::patterns();
+            self.call("Fetch.enable", json!({"patterns": patterns}))?;
+        }
         let going = self.call("Page.navigate", json!({"url": url.as_str()}))?;
         let loader = going["loaderId"].as_str().map(str::to_owned);
         if let Some(error) = going["errorText"].as_str() {
@@ -292,6 +308,16 @@ impl<'a> Line<'a> {
 }
 
 impl Tab<'_> {
+    /// The kept document that a request before the guard gets.
+    fn kept(&self, params: &Value) -> Option<Value> {
+        let request = &params["request"];
+        if self.guard.is_some() || request["method"] != "GET" {
+            return None;
+        }
+        self.documents
+            .answer(params["requestId"].as_str()?, request["url"].as_str()?)
+    }
+
     /// Why a request is not sent, or `None`.
     fn refuse(&mut self, params: &Value) -> Option<&'static str> {
         self.guard.as_ref()?;
@@ -322,6 +348,10 @@ impl Told for Tab<'_> {
             guard::note(&self.traffic.refused, url);
         }
         match event["method"].as_str().unwrap_or_default() {
+            "Fetch.requestPaused" if let Some(answer) = self.kept(params) => {
+                let session = event["sessionId"].as_str();
+                wire.send(session, "Fetch.fulfillRequest", answer)?;
+            }
             "Fetch.requestPaused" => {
                 let refused = self.refuse(params);
                 guard::answer(wire, event, refused)?;

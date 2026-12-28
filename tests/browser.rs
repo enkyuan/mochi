@@ -236,7 +236,9 @@ async fn a_refusal_is_waited_out_or_reported_and_never_captured_as_the_page() {
                     return (StatusCode::TOO_MANY_REQUESTS, headers, "<h1>Slow down</h1>")
                         .into_response();
                 }
-                html("<h1>The shop</h1>").into_response()
+                // Its page depends on the window, so that every size is a visit of its own.
+                let headers = [("accept-ch", "Sec-CH-Viewport-Width")];
+                (headers, html("<h1>The shop</h1>")).into_response()
             }),
         )
         .route(
@@ -244,7 +246,8 @@ async fn a_refusal_is_waited_out_or_reported_and_never_captured_as_the_page() {
             get(move || async move {
                 // The check starts when the first captured size is already saved.
                 if CHECKED.fetch_add(1, Ordering::SeqCst) < 2 {
-                    return html("<h1>Checked</h1>").into_response();
+                    let headers = [("accept-ch", "Sec-CH-Viewport-Width")];
+                    return (headers, html("<h1>Checked</h1>")).into_response();
                 }
                 let headers = [("cf-mitigated", "challenge"), ("content-type", "text/html")];
                 (StatusCode::FORBIDDEN, headers, "<h1>Just a moment...</h1>").into_response()

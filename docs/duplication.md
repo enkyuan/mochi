@@ -88,9 +88,10 @@ copy reaches of what the second visit does: 45% where the original gets 50% is 9
 less than 25%, a good copy cannot be told from a bad one, and the place is not judged.
 
 **As captured** compares the texts of the original, and where they stand, with those of the visit
-that the copy was made from. A site that shuffles its cards on every request, or tries two
-headlines, gave the capture's files another page than that visit. A place where less than 90% of
-the characters match is not judged. A place without text goes by those of the whole page. Nor is a
+that the copy was made from. `mochi clone --source-evidence` keeps the document of the first visit
+for all sizes and for the saved file, so that a site that shuffles its cards on every request, or
+tries two headlines, is one page. Captures from before did not, and a script can still choose anew.
+A place where less than 90% of the characters match is not judged. A place without text goes by those of the whole page. Nor is a
 link judged that the original did not have in that visit. The report counts what was not judged.
 
 **Alike after it** is the look after a hover or a click, of the pixels that it changed. Where words

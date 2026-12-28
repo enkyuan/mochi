@@ -22,7 +22,8 @@ the capture has its answer. A second run replaces the files of the first.
 ## What happens to a control
 
 Every page is loaded once more for it, at every captured size, in a browser profile of its own. The
-snapshots stay as they were. mochi waits for the page to come to rest, scrolls through it once and
+snapshots stay as they were. While a site is cloned, it is the document of the first visit that is
+loaded again, with the cookies that came with it. mochi waits for the page to come to rest, scrolls through it once and
 gives its elements the numbers they have in the snapshot. When less than 70% of them are there, the
 page is not the captured one and nothing is recorded. Then it watches the page for a moment: what
 moves by itself is nobody's doing.

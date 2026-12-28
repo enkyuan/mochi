@@ -28,6 +28,9 @@ Additional unpublished changes:
   writes it as named motions (`data-motion`, `src/motion/`) and draws the canvases of a page. Before,
   everything stayed as it was at the top of the page. See
   [What scrolling a page moves and draws](../semantic-conversion.md#what-scrolling-a-page-moves-and-draws).
+- `mochi clone --source-evidence` asks for the document of a page once and uses it for every size,
+  for the controls and for the saved file. A site that shuffles its cards on every request was
+  captured in another order each time. Capture such a site again to get one page.
 - Lines of an `<svg>` that a script draws for the size of the window have the right shape at every
   captured size, and an element that a page only has at one size is hidden at the others. Elements
   that are alike are matched between sizes by their classes, `data-*` attributes and text.
