@@ -40,6 +40,8 @@ Additional unpublished changes:
 - Elements that are alike and stand in another order at another size are matched by what they say.
 - Where several elements appear at the same height of the window, that height is worked out from all
   of them. The place of one alone is known to 50 pixels; three or four motions become one.
+- The comparison takes the address of the project from what its server says. Another program that had
+  taken the port could be compared instead.
 - The comparison tells both sites that it is the time of the capture, and scrolls to a place without
   going past it. What appears a little further down was there in some runs and not in others.
 - Links, pictures and texts that two components say in different looks, such as a footer of the home
@@ -80,6 +82,12 @@ Additional unpublished changes:
 - `::placeholder`, `::marker` and `::backdrop` rules of a site reach the rebuilt page.
 - `mochi clone` slows down when a site answers HTTP 429 and stops asking one that keeps refusing.
   An error or bot-check page can no longer be saved as one size of a page that was real before.
+- A wait that a site asks for holds until it is over: a second refusal that asks for a longer one
+  counts, and a site that asked for more than two minutes is not asked for files before that. A
+  `Sitemap` or other line between the `User-agent` lines of a `robots.txt` no longer ends the group
+  (RFC 9309), so `Disallow` and `Crawl-delay` below it apply. mochi may leave out pages it took before.
+- What appears on scrolling is shown on a page that fits its window, where nothing can be scrolled.
+  Before, it stayed invisible in a tall window.
 - Pictures from an image service (`/_image?href=…&w=900`, `/_next/image?url=…`) keep one file per
   picture and size; before, every address with the same path showed the first picture. A relative
   `url(..)` in a stylesheet is resolved from that stylesheet.
