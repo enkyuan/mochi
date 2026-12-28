@@ -158,12 +158,17 @@ impl Pace {
     }
 
     /// Ask the hosts that were left alone once more, for something else than they refused. What
-    /// they last asked to wait still holds: one that asked for long is left alone until then.
+    /// they last asked to wait still holds: up to [`MAX_WAITED`] it is waited for, as the files of
+    /// a whole clone are worth more than one address, and one that asked for longer is left alone.
     pub fn reopen(&self) {
         let now = Instant::now();
         let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
-        for host in hosts.values_mut() {
-            let long = host.next.filter(|next| *next > now + MAX_WAIT);
+        for (name, host) in hosts.iter_mut() {
+            let long = host.next.filter(|next| *next > now + MAX_WAITED);
+            let left = host.next.map_or(Duration::ZERO, |next| next - now);
+            if left > MAX_WAIT && long.is_none() {
+                println!("  {name} is asked for the rest after the {left:.0?} that it asked for");
+            }
             *host = Host {
                 next: host.next,
                 gap: host.gap,
@@ -610,7 +615,7 @@ mod tests {
     fn a_long_wait_that_a_host_asked_for_holds_when_it_is_reopened() {
         let pace = pace();
         let (long, over, other) = (url("a.test"), url("b.test"), url("c.test"));
-        for (host, wait) in [(&long, "300"), (&over, "1"), (&other, "")] {
+        for (host, wait) in [(&long, "3600"), (&over, "1"), (&other, "300")] {
             for i in 0..ADDRESSES {
                 pace.with(host, |_, h| h.waits = TRIES);
                 let page = host.join(&format!("/{i}")).unwrap();
@@ -622,13 +627,16 @@ mod tests {
         for _ in 0..2 {
             pace.reopen();
             let why = pace.turn(&long).unwrap_err().to_string();
-            assert_eq!(why, "a.test answers HTTP 429 and asks to wait 300s");
+            assert_eq!(why, "a.test answers HTTP 429 and asks to wait 3600s");
             assert_eq!(pace.closed(&over), None);
+            // Worth a wait, as it is the last.
             assert_eq!(pace.closed(&other), None);
+            let left = pace.with(&other, |_, h| h.next.unwrap() - Instant::now());
+            assert!(left > Duration::from_secs(295));
         }
         // A bot check that comes late does not end it sooner.
         let hour = answer(429, &[("retry-after", "3600")]);
-        let late = pace.turn(&other).unwrap();
+        let late = Instant::now();
         for i in 0..ADDRESSES {
             let page = other.join(&format!("/{i}")).unwrap();
             pace.refused(&page, Instant::now(), &hour).unwrap_err();

@@ -83,7 +83,8 @@ Additional unpublished changes:
 - `mochi clone` slows down when a site answers HTTP 429 and stops asking one that keeps refusing.
   An error or bot-check page can no longer be saved as one size of a page that was real before.
 - A wait that a site asks for holds until it is over: a second refusal that asks for a longer one
-  counts, and a site that asked for more than two minutes is not asked for files before that. A
+  counts, and the files of a site that refused eight pages in a row are asked for after the wait it
+  named. If that is more than ten minutes, the clone lacks them and lists them under `failures`. A
   `Sitemap` or other line between the `User-agent` lines of a `robots.txt` no longer ends the group
   (RFC 9309), so `Disallow` and `Crawl-delay` below it apply. mochi may leave out pages it took before.
 - What appears on scrolling is shown on a page that fits its window, where nothing can be scrolled.

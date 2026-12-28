@@ -290,7 +290,14 @@ async fn a_refusal_is_waited_out_or_reported_and_never_captured_as_the_page() {
             },
         )
         .unwrap();
-        assert_eq!(report.saved_pages, 3, "{:?}", report.failures);
+        // The pages are captured, but the site asked to wait a day: it is not asked for the file of
+        // the one page that is loaded once more for it, nor for pictures.
+        assert_eq!(report.saved_pages, 2, "{:?}", report.failures);
+        assert_eq!(SHOP.load(Ordering::SeqCst), 4);
+        for failure in &report.failures {
+            let why = failure["error"].as_str().unwrap();
+            assert!(why.contains("asks to wait 86400s"), "{failure}");
+        }
         for snapshot in ["00001-375x812", "00001-1440x900"] {
             let file = path.join(format!("reconstruction/pages/page-{snapshot}.json"));
             let text = std::fs::read_to_string(file).unwrap();
