@@ -18,6 +18,7 @@
 
 use super::super::capture::Snapshot;
 use super::super::cascade::Cascade;
+use super::super::container::Query;
 use super::super::css::{self, Component, Declaration, Tok};
 use super::super::eval::{self, Expansion};
 use super::super::inventory::{looks_like_utility, semantic_class};
@@ -432,6 +433,9 @@ impl<D: Dom + ?Sized> Dom for EditedDom<'_, D> {
             _ => matches!(self.tag(node), "input" | "select" | "textarea" | "button"),
         };
         (of_it && there == (attribute == name)).into()
+    }
+    fn container(&self, node: usize, of_pseudo: bool, query: &Query) -> Tri {
+        self.inner.container(node, of_pseudo, query)
     }
 }
 

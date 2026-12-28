@@ -7,6 +7,7 @@ pub mod bridge;
 pub mod capture;
 pub mod cascade;
 pub mod cli;
+pub mod container;
 pub mod css;
 pub mod emit;
 pub mod eval;

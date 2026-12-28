@@ -6,10 +6,10 @@
 
 use super::base::Floor;
 use super::classes::{FAMILIES, Family, NAMED_TRANSITIONS, Speller, arbitrary};
-use super::emit::{GateLayers, variant_prefix};
+use super::contained::{When, is_name};
+use super::emit::{LookLayers, variant_prefix};
 use super::layers::{Layer, Placed, REVERT, State, Widths, implied};
 use super::normal::{idle, start};
-use super::switches::Gate;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Every look of an element (or of a pseudo-element of one, by its `::name`), in normal form.
@@ -18,14 +18,14 @@ pub struct Looks<'a> {
     pub bounds: &'a [u32],
     pub rest: &'a [Layer],
     pub states: &'a BTreeMap<State, Vec<Layer>>,
-    pub gates: &'a [GateLayers],
+    pub others: &'a [LookLayers],
 }
 
 type Decls = BTreeMap<String, String>;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Variant<'a> {
-    gate: Option<&'a Gate>,
+    when: &'a When,
     widths: Widths,
     state: Option<State>,
 }
@@ -41,17 +41,13 @@ impl<'a> Looks<'a> {
             let at = self.bounds.iter().zip(layers);
             out.extend(at.filter(|(b, _)| v.widths.hold(**b)).map(|(_, l)| l));
         };
-        if v.gate.is_none() {
+        if v.when.applies(When::ALWAYS) {
             add(None, self.rest);
             for (s, layers) in self.states {
                 add(Some(*s), layers);
             }
         }
-        for g in self
-            .gates
-            .iter()
-            .filter(|g| v.gate.is_none_or(|own| *own == g.gate))
-        {
+        for g in self.others.iter().filter(|g| v.when.applies(&g.when)) {
             add(None, &g.rest);
             for (s, layers) in &g.states {
                 add(Some(*s), layers);
@@ -62,7 +58,7 @@ impl<'a> Looks<'a> {
 
     fn all(&self) -> Vec<&'a Layer> {
         self.under(&Variant {
-            gate: None,
+            when: When::ALWAYS,
             widths: Widths::default(),
             state: None,
         })
@@ -80,6 +76,7 @@ const ORDER: &[&str] = &[
     "right",
     "bottom",
     "left",
+    "container",
     "isolation",
     "z-index",
     "order",
@@ -404,6 +401,20 @@ impl Composer<'_> {
     /// Properties whose utilities say several longhands with values of their own.
     fn composed(&self, g: &mut Group<'_>) {
         self.animation(g);
+        let container = ["container-type", "container-name"].map(str::to_owned);
+        if let [Some(kind), Some(name)] = [&container[0], &container[1]].map(|a| g.left.get(a))
+            && name != "none"
+            && is_name(name)
+        {
+            let class = match kind.as_str() {
+                "inline-size" => Some(format!("@container/{name}")),
+                "size" => Some(format!("@container-size/{name}")),
+                _ => None,
+            };
+            if let Some(class) = class {
+                g.take(&container, class);
+            }
+        }
         if let Some(value) = g.left.get("transition-property") {
             let named = NAMED_TRANSITIONS.iter();
             let mut named = named.filter(|(_, v)| self.same("transition-property", v, value));
@@ -605,7 +616,7 @@ pub fn classes_of(placed: &[Placed], looks: &Looks<'_>, speller: &Speller) -> Op
     let mut groups: BTreeMap<Variant<'_>, BTreeMap<&str, &Option<String>>> = BTreeMap::new();
     for p in placed {
         let variant = Variant {
-            gate: p.gate.as_ref(),
+            when: &p.when,
             widths: p.widths,
             state: p.state,
         };
@@ -643,7 +654,7 @@ pub fn classes_of(placed: &[Placed], looks: &Looks<'_>, speller: &Speller) -> Op
             let Some(classes) = composer.group(left, under)? else {
                 return Ok(None);
             };
-            let prefix = variant_prefix(v.widths, v.state, v.gate);
+            let prefix = variant_prefix(v.widths, v.state, v.when);
             let pseudo = looks.tag.strip_prefix("::");
             let pseudo = pseudo.map(|p| format!("{p}:")).unwrap_or_default();
             out.extend(classes.iter().map(|c| format!("{prefix}{pseudo}{c}")));

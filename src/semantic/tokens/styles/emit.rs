@@ -2,16 +2,19 @@
 //! unambiguously (overlapping shorthands, pseudo-elements, unsafe values).
 
 use super::base::Floor;
+use super::contained::When;
 use super::layers::{Layer, REVERT, State, Widths, implied, overlaps};
 use super::switches::Gate;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// `min-[600px]:data-open:hover:`; reduced motion is a condition of the page and comes before the
+/// `@min-[448px]:min-[600px]:data-open:hover:`; reduced motion is a condition of the page and comes before the
 /// element's own.
-pub fn variant_prefix(widths: Widths, state: Option<State>, gate: Option<&Gate>) -> String {
-    let mut out = widths.variants();
+pub fn variant_prefix(widths: Widths, state: Option<State>, when: &When) -> String {
+    let within = when.within.iter().map(|w| format!("{}:", w.variant()));
+    let mut out: String = within.collect();
+    out.push_str(&widths.variants());
     let mut variants = vec![
-        gate.map(Gate::variant),
+        when.gate.as_ref().map(Gate::variant),
         state.map(|s| s.variant().to_string()),
     ];
     if state == Some(State::ReducedMotion) {
@@ -88,26 +91,32 @@ fn delta(
 
 fn wrap(condition: &str, inner: &str) -> String {
     let indented: String = inner.lines().map(|l| format!("  {l}\n")).collect();
-    format!("@media {condition} {{\n{indented}}}\n")
+    format!("@{condition} {{\n{indented}}}\n")
 }
 
-/// Rules that follow each other and are for the same widths share an `@media`.
+/// Rules that follow each other and are for the same widths share an `@media`, and an
+/// `@container` around it.
 fn written(blocks: &[Block], class: &str, pseudo: &str) -> String {
-    let together = blocks.chunk_by(|a, b| a.widths == b.widths);
+    let together = blocks.chunk_by(|a, b| a.widths == b.widths && a.when.within == b.when.within);
     let css = together.map(|blocks| {
         let rules: String = blocks.iter().map(|b| b.css(class, pseudo)).collect();
-        match blocks[0].widths.media() {
-            Some(condition) => wrap(&condition, &rules),
+        let rules = match blocks[0].widths.media() {
+            Some(condition) => wrap(&format!("media {condition}"), &rules),
+            None => rules,
+        };
+        match &blocks[0].when.within {
+            Some(within) => wrap(&format!("container {}", within.condition()), &rules),
             None => rules,
         }
     });
     css.collect()
 }
 
-/// The layers of an element behind one gate, per width interval and per forced state.
+/// The layers of an element in one of its other looks (behind a gate, in a wider container), per
+/// width interval and per forced state.
 #[derive(Debug, Clone)]
-pub struct GateLayers {
-    pub gate: Gate,
+pub struct LookLayers {
+    pub when: When,
     pub rest: Vec<Layer>,
     pub states: BTreeMap<State, Vec<Layer>>,
 }
@@ -116,7 +125,7 @@ pub struct GateLayers {
 struct Block {
     widths: Widths,
     state: Option<State>,
-    gate: Option<Gate>,
+    when: When,
     decls: Vec<(String, String)>,
 }
 
@@ -124,7 +133,7 @@ impl Block {
     /// Without its widths. `pseudo` is written after every condition on the element:
     /// `.icon[data-open]::after`.
     fn css(&self, class: &str, pseudo: &str) -> String {
-        let mut own = match &self.gate {
+        let mut own = match &self.when.gate {
             Some(g) => g.selector(class),
             None => class.to_string(),
         };
@@ -134,8 +143,8 @@ impl Block {
         own.push_str(pseudo);
         let mut css = block(&own, &self.decls, "");
         let condition = match self.state {
-            Some(State::ReducedMotion) => Some("(prefers-reduced-motion: reduce)"),
-            Some(State::Hover) => Some("(hover: hover)"),
+            Some(State::ReducedMotion) => Some("media (prefers-reduced-motion: reduce)"),
+            Some(State::Hover) => Some("media (hover: hover)"),
             _ => None,
         };
         if let Some(condition) = condition {
@@ -145,26 +154,23 @@ impl Block {
     }
 
     fn strength(&self) -> u32 {
-        u32::from(self.state.is_some_and(|s| s != State::ReducedMotion))
-            + self.gate.as_ref().map_or(0, Gate::conditions)
+        u32::from(self.state.is_some_and(|s| s != State::ReducedMotion)) + self.when.conditions()
     }
 }
 
-/// The declarations that the blocks give an element at one width, in one state, while `gate`
-/// holds, and their order: the winners by specificity, then by source order. One that something
+/// The declarations that the blocks give an element at one width, in one state of one look, and
+/// their order: the winners by specificity, then by source order. One that something
 /// written later took a part of is empty here: it has to be written again. The base layer comes
 /// before all of them.
 fn in_force(
     written: &[Block],
     width: u32,
     states: &[State],
-    gate: Option<&Gate>,
+    look: &When,
     floor: Option<&Layer>,
 ) -> (BTreeMap<String, String>, Vec<String>) {
     let applies = |b: &&Block| {
-        b.widths.hold(width)
-            && b.state.is_none_or(|s| states.contains(&s))
-            && b.gate.as_ref().is_none_or(|g| Some(g) == gate)
+        b.widths.hold(width) && b.state.is_none_or(|s| states.contains(&s)) && b.when.applies(look)
     };
     let mut applied: Vec<&Block> = written.iter().filter(applies).collect();
     applied.sort_by_key(|b| b.strength());
@@ -185,14 +191,14 @@ fn in_force(
     (now, order)
 }
 
-/// The blocks that an element needs in one state and behind one gate after the ones already
+/// The blocks that an element needs in one state of one look after the ones already
 /// written, for the widths at which it does ([`super::layers::place`] says why).
 fn state_blocks(
     bounds: &[u32],
     floor: &Floor,
     written: &mut Vec<Block>,
     state: Option<State>,
-    gate: Option<&Gate>,
+    look: &When,
     layers: &[Layer],
 ) {
     let holding = implied(state);
@@ -201,7 +207,7 @@ fn state_blocks(
     let needed: Vec<Vec<Declared>> = (bounds.iter().zip(layers).enumerate())
         .map(|(i, (&width, layer))| {
             let floor = floor.at(i, state);
-            let (now, order) = in_force(written, width, &holding, gate, floor);
+            let (now, order) = in_force(written, width, &holding, look, floor);
             free(delta(&layer.order, &layer.decls, &now, &order), floor)
         })
         .collect();
@@ -271,7 +277,7 @@ fn state_blocks(
         written.extend(blocks.into_iter().map(|(end, decls)| Block {
             widths: Widths::of(bounds, i, end),
             state,
-            gate: gate.cloned(),
+            when: look.clone(),
             decls,
         }));
     }
@@ -291,26 +297,26 @@ pub fn recipe_css(
     floor: &Floor,
     rest: &[Layer],
     states: &BTreeMap<State, Vec<Layer>>,
-    gates: &[GateLayers],
+    others: &[LookLayers],
 ) -> String {
     written(
-        &blocks(bounds, floor, rest, states, gates),
+        &blocks(bounds, floor, rest, states, others),
         &format!(".{name}"),
         "",
     )
 }
 
-/// Plain CSS for a pseudo-element of an element (`::before`, `::after`), at rest and behind each
-/// gate.
+/// Plain CSS for a pseudo-element of an element (`::before`, `::after`), at rest and in every other
+/// look.
 pub fn pseudo_css(
     name: &str,
     pseudo: &str,
     bounds: &[u32],
     floor: &Floor,
     layers: &[Layer],
-    gates: &[GateLayers],
+    others: &[LookLayers],
 ) -> String {
-    let blocks = blocks(bounds, floor, layers, &BTreeMap::new(), gates);
+    let blocks = blocks(bounds, floor, layers, &BTreeMap::new(), others);
     written(&blocks, &format!(".{name}"), &format!("::{pseudo}"))
 }
 
@@ -321,18 +327,18 @@ fn in_order(states: &BTreeMap<State, Vec<Layer>>) -> impl Iterator<Item = (State
 }
 
 /// Every width interval as the declarations that differ from the one before, then each forced
-/// state as those that differ from the look at rest, then the same for the look behind each gate.
+/// state as those that differ from the look at rest, then the same for every other look.
 fn blocks(
     bounds: &[u32],
     floor: &Floor,
     rest: &[Layer],
     states: &BTreeMap<State, Vec<Layer>>,
-    gates: &[GateLayers],
+    others: &[LookLayers],
 ) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
     for (i, layer) in rest.iter().enumerate() {
         let floor = floor.at(i, None);
-        let (now, order) = in_force(&blocks, bounds[i], &[], None, floor);
+        let (now, order) = in_force(&blocks, bounds[i], &[], When::ALWAYS, floor);
         let decls = free(delta(&layer.order, &layer.decls, &now, &order), floor);
         if !decls.is_empty() {
             blocks.push(Block {
@@ -341,19 +347,19 @@ fn blocks(
                     max: None,
                 },
                 state: None,
-                gate: None,
+                when: When::default(),
                 decls,
             });
         }
     }
-    let ungated = in_order(states).map(|(state, layers)| (None, Some(state), layers));
-    let gated = gates.iter().flat_map(|g| {
+    let ungated = in_order(states).map(|(state, layers)| (When::ALWAYS, Some(state), layers));
+    let others = others.iter().flat_map(|g| {
         let states = in_order(&g.states).map(|(state, layers)| (Some(state), layers));
         let looks = std::iter::once((None, &g.rest)).chain(states);
-        looks.map(|(state, layers)| (Some(&g.gate), state, layers))
+        looks.map(|(state, layers)| (&g.when, state, layers))
     });
-    for (gate, state, layers) in ungated.chain(gated) {
-        state_blocks(bounds, floor, &mut blocks, state, gate, layers);
+    for (look, state, layers) in ungated.chain(others) {
+        state_blocks(bounds, floor, &mut blocks, state, look, layers);
     }
     blocks
 }
@@ -364,6 +370,10 @@ mod tests {
     use super::super::compose::{Looks, classes_of};
     use super::super::layers::{Placed, place};
     use super::*;
+
+    fn when(gate: &str) -> When {
+        Gate::parse(gate).unwrap().into()
+    }
 
     fn render(
         tag: &str,
@@ -376,7 +386,7 @@ mod tests {
             bounds: &[0, 600],
             rest,
             states: &BTreeMap::from([(State::Hover, hover.to_vec())]),
-            gates: &[],
+            others: &[],
         };
         classes_of(
             placed,
@@ -477,7 +487,7 @@ mod tests {
         let placed = vec![Placed {
             widths: Widths::default(),
             state: None,
-            gate: None,
+            when: When::default(),
             prop: "background".into(),
             value: Some("url(a]b.png)".into()),
         }];
@@ -503,10 +513,9 @@ mod tests {
 
     #[test]
     fn a_gate_is_written_on_the_part_or_through_its_group() {
-        let gate = |variant: &str| Gate::parse(variant);
         let prefix = |min, state, g: &str| {
             let widths = Widths { min, max: None };
-            variant_prefix(widths, state, gate(g).as_ref())
+            variant_prefix(widths, state, &when(g))
         };
         assert_eq!(prefix(None, None, "data-open"), "data-open:");
         assert_eq!(
@@ -534,8 +543,8 @@ mod tests {
                 layer(&[("background", "green")]),
             ],
         )]);
-        let open = GateLayers {
-            gate: Gate::parse("group-data-open/item").unwrap(),
+        let open = LookLayers {
+            when: when("group-data-open/item"),
             rest: vec![
                 layer(&[("background", "red"), ("background-color", "white")]),
                 layer(&[("background", "green"), ("opacity", "1")]),
@@ -591,8 +600,8 @@ mod tests {
 }
 ";
         assert_eq!(css, expected.trim_start());
-        let own = GateLayers {
-            gate: Gate::parse("data-open").unwrap(),
+        let own = LookLayers {
+            when: when("data-open"),
             rest: vec![layer(&[("content", "'-'")])],
             states: BTreeMap::new(),
         };
@@ -614,8 +623,8 @@ mod tests {
     #[test]
     fn a_shorthand_is_written_again_where_a_part_of_it_was_taken_back() {
         let one = |pairs: &[(&str, &str)]| vec![layer(pairs)];
-        let open = |rest: Vec<Layer>, hover: Vec<Layer>| GateLayers {
-            gate: Gate::parse("data-open").unwrap(),
+        let open = |rest: Vec<Layer>, hover: Vec<Layer>| LookLayers {
+            when: when("data-open"),
             rest,
             states: BTreeMap::from([(State::Hover, hover)]),
         };

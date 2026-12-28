@@ -586,7 +586,8 @@ fn dropped_undecidable_properties_and_has_states_are_not_reported_as_verified() 
         &[(Some(1), "div", "x"), (Some(1), "div", "card")],
         FONT,
         &[
-            ".x { display: grid; color: red } @container (min-width: 400px) { .x { display: none } }",
+            "body { container-type: size }",
+            ".x { display: grid; color: red } @container (min-height: 400px) { .x { display: none } }",
             ".card:has(a:hover) { color: blue }",
         ],
     );
@@ -607,14 +608,15 @@ fn dropped_undecidable_properties_and_has_states_are_not_reported_as_verified() 
     );
 }
 
-/// A capture cannot tell when a container query holds. The value without it stays, and where the
+/// Nothing tells how high a container is, so when a query on that holds is not known. The value without it stays, and where the
 /// element has the value of the query in the capture, that one is written (`hidden @md:flex`). So
 /// is a size the query gave to a box that has none without it, captured as a length.
 #[test]
 fn an_undecidable_rule_does_not_take_the_decided_value_away() {
     let rules = &[
+        "body { container-type: size }",
         ".x { display: none; padding: 4px; height: 80px; width: 0; grid-template-rows: 0fr }",
-        "@container (min-width: 400px) { .x { display: grid; height: auto; width: 25%; grid-template-rows: 1fr } }",
+        "@container (min-height: 400px) { .x { display: grid; height: auto; width: 25%; grid-template-rows: 1fr } }",
     ];
     let with = |display, width, rows| {
         let computed = &[

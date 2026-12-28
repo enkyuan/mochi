@@ -16,16 +16,17 @@ use super::base::{Base, Floor, PageSheets};
 use super::classes::{Speller, Theme};
 use super::closing::Closing;
 use super::compose::{Looks, classes_of, floor_of};
-use super::emit::{GateLayers, pseudo_css, recipe_css};
+use super::contained::{self, Containers, InContainer, Queried, When};
+use super::emit::{LookLayers, pseudo_css, recipe_css};
 use super::inherited::{self, inherited};
 use super::layers::{
     AtWidth, ElementLayers, ForcedDom, Layer, Overlay, Settle, State, Widths, layer_for, layer_of,
-    place, place_gate, reveal_plan, scrolled_plan, settle_plan, undecided_plan, width_breakpoints,
+    place, place_look, reveal_plan, scrolled_plan, settle_plan, undecided_plan, width_breakpoints,
 };
 use super::normal::{Normal, Vars};
 use super::par;
 use super::switches::{
-    Controls, EditedDom, Look, Overrides, Slot, SwitchPlan, hides, native_details, shown_value,
+    Controls, EditedDom, NodeGate, Overrides, Slot, SwitchPlan, hides, native_details, shown_value,
 };
 use super::tailwind;
 use super::verify::{Expected, RevealRanges, StyleCheck, check, unreachable_state_rules};
@@ -584,7 +585,13 @@ struct Resolver<'a> {
 }
 
 impl Resolver<'_> {
-    fn layers(&self, overrides: &Overrides, node: usize) -> Layers {
+    /// `container`: what the queries over the element ask, and the size to look at.
+    fn layers(
+        &self,
+        overrides: &Overrides,
+        node: usize,
+        container: Option<(&Queried, usize)>,
+    ) -> Layers {
         let recover = self.snap.computed(node);
         let edited = EditedDom {
             inner: self.snap,
@@ -596,9 +603,23 @@ impl Resolver<'_> {
             classes: self.classes,
             styles: None,
         };
+        fn sized<'a, D: Dom + ?Sized>(
+            inner: &'a D,
+            node: usize,
+            container: Option<(&'a Queried, usize)>,
+            width: usize,
+        ) -> InContainer<'a, D> {
+            InContainer {
+                inner,
+                node,
+                queried: container.map(|(q, _)| q),
+                width,
+                size: container.map_or(0, |(_, size)| size),
+            }
+        }
         let t_rest = std::time::Instant::now();
-        let rest: Vec<Layer> = per_width(self.rep_of, self.cascades, |_, c| {
-            layer_of(c, &plain, node, recover)
+        let rest: Vec<Layer> = per_width(self.rep_of, self.cascades, |i, c| {
+            layer_of(c, &sized(&plain, node, container, i), node, recover)
         });
         tick(&T_REST, t_rest);
         let t_states = std::time::Instant::now();
@@ -611,7 +632,12 @@ impl Resolver<'_> {
                     if self.reduced[i].fingerprint() == c.fingerprint() {
                         rest[i].clone()
                     } else {
-                        layer_of(&self.reduced[i], &plain, node, recover)
+                        layer_of(
+                            &self.reduced[i],
+                            &sized(&plain, node, container, i),
+                            node,
+                            recover,
+                        )
                     }
                 });
                 states.insert(state, layers);
@@ -626,7 +652,7 @@ impl Resolver<'_> {
             // A state no rule can react to on this element leaves its layer as it rests.
             let layers: Vec<Layer> = per_width(self.rep_of, self.cascades, |i, c| {
                 if c.state_matters(&dom, node) {
-                    layer_of(c, &dom, node, recover)
+                    layer_of(c, &sized(&dom, node, container, i), node, recover)
                 } else {
                     rest[i].clone()
                 }
@@ -710,16 +736,47 @@ fn some_of(list: &[String]) -> String {
 }
 
 /// Do two sets of layers declare the same thing at every width and in every state?
-fn same_look(a: (&[Layer], &BTreeMap<State, Vec<Layer>>), b: &GateLayers) -> bool {
+fn same_look(a: &Layers, b: &Layers) -> bool {
     let same = |x: &[Layer], y: &[Layer]| {
         x.iter()
             .zip(y)
             .all(|(p, q)| p.decls == q.decls && (p.conflicts.is_empty() || p.order == q.order))
     };
-    same(a.0, &b.rest)
-        && a.1
-            .iter()
-            .all(|(s, l)| b.states.get(s).is_some_and(|m| same(l, m)))
+    same(&a.0, &b.0) && (a.1.iter()).all(|(s, l)| b.1.get(s).is_some_and(|m| same(l, m)))
+}
+
+/// The looks of an element beside the one at rest in the narrowest container, as far as they
+/// differ, and the gates it needs. `looks` has for every size of the container the one at rest
+/// and the one behind each gate.
+fn other_looks(
+    looks: &[Layers],
+    gates: &[NodeGate],
+    queried: Option<&Queried>,
+) -> (Vec<LookLayers>, BTreeSet<usize>) {
+    let sizes: Vec<&[Layers]> = looks.chunks(gates.len() + 1).collect();
+    let mut out = Vec::new();
+    let mut add = |size: usize, look: usize| {
+        let (rest, states) = &sizes[size][look];
+        out.push(LookLayers {
+            when: When {
+                within: queried.and_then(|q| q.within(size)),
+                gate: look.checked_sub(1).map(|at| gates[at].gate.clone()),
+            },
+            rest: rest.clone(),
+            states: states.clone(),
+        });
+    };
+    if sizes.iter().any(|s| !same_look(&s[0], &sizes[0][0])) {
+        (1..sizes.len()).for_each(|size| add(size, 0));
+    }
+    let mut used = BTreeSet::new();
+    for at in 0..gates.len() {
+        if sizes.iter().any(|s| !same_look(&s[0], &s[at + 1])) {
+            (0..sizes.len()).for_each(|size| add(size, at + 1));
+            used.insert(at);
+        }
+    }
+    (out, used)
 }
 
 /// What still hides a part while its control is on, when that is so at every width: the original
@@ -783,8 +840,8 @@ struct NodeOut {
     /// `(from, to, plan)`: the reveal of the width intervals `from..to` (0 = unbounded).
     reveal_ranges: RevealRanges,
     visual: Visual,
-    settle: (Vec<Look>, Vec<Settle>),
-    shown: (Look, Vec<Settle>),
+    settle: (Vec<usize>, Vec<Settle>),
+    shown: (usize, Vec<Settle>),
     /// The element's gates that change it.
     used_gates: BTreeSet<usize>,
     changed_by_another_member: bool,
@@ -1079,8 +1136,26 @@ pub fn translate_page(
     switch_stats.closed_by_assumption = closing.assumed;
     switch_stats.closed_in_place = closing.in_place;
     let closed_map = closing.closed;
-    let mut settle_map: HashMap<usize, (Vec<Look>, Vec<Settle>)> = HashMap::new();
-    let mut shown_map: HashMap<usize, (Look, Vec<Settle>)> = HashMap::new();
+    // What the elements look like depends on the size of their containers.
+    let queried: HashMap<usize, Queried> = {
+        let page = contained::Page {
+            snap,
+            cascades: &cascades,
+            rep_of: &rep_of,
+        };
+        let mut containers = Containers::default();
+        let mut of = |node: usize| {
+            let on = switch_plan.looks(node);
+            let on = on.iter().map(|(_, on)| pages.at(&switch_plan, node, on));
+            containers.queried(page, node, &on.collect::<Vec<_>>(), captured_ix)
+        };
+        match cascades.iter().any(|c| c.has_queries) {
+            true => (nodes.iter()).filter_map(|&n| Some((n, of(n)?))).collect(),
+            false => HashMap::new(),
+        }
+    };
+    let mut settle_map: HashMap<usize, (Vec<usize>, Vec<Settle>)> = HashMap::new();
+    let mut shown_map: HashMap<usize, (usize, Vec<Settle>)> = HashMap::new();
     let mut reveal_map: HashMap<usize, RevealRanges> = HashMap::new();
     lap("controls");
 
@@ -1167,6 +1242,28 @@ pub fn translate_page(
                     .collect()
             })
         };
+        let captured_other = [Cascade::build(&inputs_other, &{
+            let mut env = environment(other);
+            env.width = f64::from(other.width);
+            env
+        })];
+        let queried_other: HashMap<usize, Queried> = {
+            let page = contained::Page {
+                snap: other,
+                cascades: &captured_other,
+                rep_of: &[0],
+            };
+            let mut containers = Containers::default();
+            let mut of = |w: usize, o: usize| {
+                let here = queried.get(&w)?;
+                let on = switch_plan.looks(w);
+                let on = on.iter().map(|(_, on)| pages_other.at(&switch_plan, w, on));
+                let there = containers.queried(page, o, &on.collect::<Vec<_>>(), 0)?;
+                there.in_sizes_of(here)
+            };
+            let all = items.iter().filter_map(|&(w, o)| Some((w, of(w, o)?)));
+            all.collect()
+        };
         let layers = par::map_with(
             &items,
             || {
@@ -1183,10 +1280,17 @@ pub fn translate_page(
                 let recover = other.computed(o);
                 // The paired element resolved on its own DOM and cascade: at rest, in every forced
                 // state and under reduced motion (never guessed from the primary's layers).
-                let mut resolve = |overrides: &Overrides| -> AtWidth {
-                    let dom = EditedDom {
+                let mut resolve = |overrides: &Overrides, size: usize| -> AtWidth {
+                    let edited = EditedDom {
                         inner: other,
                         overrides,
+                    };
+                    let dom = InContainer {
+                        inner: &edited,
+                        node: o,
+                        queried: queried_other.get(&w),
+                        width: 0,
+                        size,
                     };
                     let layer = layer_of(cascade, &dom, o, recover);
                     let mut states: BTreeMap<State, Layer> = BTreeMap::new();
@@ -1213,20 +1317,26 @@ pub fn translate_page(
                     }
                     (layer, states)
                 };
-                let mut looks: Vec<AtWidth> = switch_plan
-                    .looks(w)
-                    .iter()
-                    .map(|(_, on)| resolve(pages_other.at(&switch_plan, w, on)))
+                let on = switch_plan.looks(w);
+                let sizes = queried.get(&w).map_or(1, Queried::sizes);
+                let mut looks: Vec<AtWidth> = (0..sizes)
+                    .flat_map(|size| on.iter().map(move |(_, on)| (on, size)))
+                    .map(|(on, size)| resolve(pages_other.at(&switch_plan, w, on), size))
                     .collect();
                 // What a control adds to the page is not in this capture, nor what it does to
                 // the rest: the primary shows what looks different then.
-                for (at, (_, on)) in switch_plan.looks(w).iter().enumerate().skip(1) {
+                for at in 0..looks.len() {
+                    let (size, gated) = (at / on.len(), at % on.len());
+                    if gated == 0 {
+                        continue;
+                    }
+                    let resting = size * on.len();
                     let decls = |(layer, states): &AtWidth| -> Vec<BTreeMap<String, String>> {
                         let all = std::iter::once(layer).chain(states.values());
                         all.map(|l| l.decls.clone()).collect()
                     };
-                    if !partly[switch_plan.gates(w)[at - 1].switch]
-                        || decls(&looks[at]) != decls(&looks[0])
+                    if !partly[switch_plan.gates(w)[gated - 1].switch]
+                        || decls(&looks[at]) != decls(&looks[resting])
                     {
                         continue;
                     }
@@ -1239,16 +1349,23 @@ pub fn translate_page(
                         states: &states_in_play,
                         classes: None,
                     };
-                    let layers = |on: &[usize]| resolver.layers(pages.at(&switch_plan, w, on), w);
-                    let (from, to) = (layers(&switch_plan.looks(w)[0].1), layers(on));
-                    let (rest, states) = &looks[0];
+                    // One width of the page has all of these.
+                    let container = queried.get(&w).map(|q| q.at_width(ix));
+                    let layers = |on: &[usize]| {
+                        let overrides = pages.at(&switch_plan, w, on);
+                        resolver.layers(overrides, w, container.as_ref().map(|q| (q, size)))
+                    };
+                    let (from, to) = (layers(&on[0].1), layers(&on[gated].1));
+                    let (rest, states) = &looks[resting];
                     let states = states.iter().map(|(state, layer)| {
                         let changed = layer.changed_as(&from.1[state][0], &to.1[state][0]);
                         (*state, changed)
                     });
                     looks[at] = (rest.changed_as(&from.0[0], &to.0[0]), states.collect());
                 }
-                let captured = switch_plan.captured_look(w, &shown_other).map(Look::index);
+                let size = queried_other.get(&w).map_or(0, Queried::captured);
+                let captured = switch_plan.captured_look(w, &shown_other);
+                let captured = captured.map(|look| size * on.len() + look.index());
                 let shows = switch_plan.shown_by.contains_key(&w);
                 let animated = other.animated.contains(&o);
                 let mut at_capture = match captured {
@@ -1327,7 +1444,7 @@ pub fn translate_page(
                 .iter()
                 .map(|(w, looks, _)| (*w, looks[0].1.clone()))
                 .collect(),
-            gated: layers
+            others: layers
                 .into_iter()
                 .filter(|(_, looks, _)| looks.len() > 1)
                 .map(|(w, mut looks, _)| {
@@ -1359,12 +1476,12 @@ pub fn translate_page(
             let looks = switch_plan.looks(node);
             let all = looks.iter().map(|(look, on)| {
                 let overrides = pages.at(&switch_plan, node, on);
-                let (mut rest, mut states) = resolver.layers(overrides, node);
+                let (mut rest, mut states) = resolver.layers(overrides, node, None);
                 // Other sizes of the page say it with their own DOM.
                 for o in &overlays {
-                    rest.extend(o.layer(node, *look, None).cloned());
+                    rest.extend(o.layer(node, look.index(), None).cloned());
                     for (state, layers) in &mut states {
-                        layers.extend(o.layer(node, *look, Some(*state)).cloned());
+                        layers.extend(o.layer(node, look.index(), Some(*state)).cloned());
                     }
                 }
                 (rest, states)
@@ -1448,16 +1565,23 @@ pub fn translate_page(
                 classes: None,
             };
             // The element at rest, then as it looks behind each of its gates.
+            // The same follows for every wider size of its container.
             let gates = switch_plan.gates(node);
-            let mut looks: Vec<(Look, &Overrides, Layers)> = switch_plan
-                .looks(node)
-                .into_iter()
-                .map(|(look, on)| {
-                    let overrides = pages.at(&switch_plan, node, &on);
-                    (look, overrides, resolver.layers(overrides, node))
+            let queried = queried.get(&node);
+            let sizes = queried.map_or(1, Queried::sizes);
+            let on = switch_plan.looks(node);
+            let mut looks: Vec<(usize, &Overrides, Layers)> = (0..sizes)
+                .flat_map(|size| on.iter().map(move |(_, on)| (on, size)))
+                .enumerate()
+                .map(|(at, (on, size))| {
+                    let overrides = pages.at(&switch_plan, node, on);
+                    let layers = resolver.layers(overrides, node, queried.map(|q| (q, size)));
+                    (at, overrides, layers)
                 })
                 .collect();
-            let captured = switch_plan.captured_look(node, &shown_on).map(Look::index);
+            let captured = switch_plan
+                .captured_look(node, &shown_on)
+                .map(|look| queried.map_or(0, Queried::captured) * on.len() + look.index());
             let shows = switch_plan.shown_by.get(&node).copied();
             let animated = snap.animated.contains(&node);
             // End states reached by the original's script (reveals): see `settle_plan`.
@@ -1631,7 +1755,7 @@ pub fn translate_page(
             }
             // A part that is there to be shown and that every rule still hides while its control
             // is on.
-            let mut shown = (Look::Resting, Vec::new());
+            let mut shown = (0, Vec::new());
             if let Some(at) = shows {
                 let (on, off) = match gates[at].inverted {
                     true => (0, at + 1),
@@ -1639,17 +1763,19 @@ pub fn translate_page(
                 };
                 let plan = show_plan(&looks[on].2.0, &looks[off].2.0);
                 if !plan.is_empty() {
-                    let (rest, states) = &mut looks[on].2;
-                    for l in rest.iter_mut().chain(states.values_mut().flatten()) {
-                        l.apply_settle(&plan);
+                    for size in 0..sizes {
+                        let (rest, states) = &mut looks[size * (gates.len() + 1) + on].2;
+                        for l in rest.iter_mut().chain(states.values_mut().flatten()) {
+                            l.apply_settle(&plan);
+                        }
                     }
-                    shown = (looks[on].0, plan);
+                    shown = (on, plan);
                 }
             }
             // A panel its closed look leaves in sight.
             if let Some((switch, decls)) = closed_map.get(&node) {
-                for (at, (_, on)) in switch_plan.looks(node).iter().enumerate() {
-                    if on.contains(switch) {
+                for at in 0..looks.len() {
+                    if on[at % on.len()].1.contains(switch) {
                         continue;
                     }
                     let (rest, states) = &mut looks[at].2;
@@ -1694,7 +1820,7 @@ pub fn translate_page(
                     states: &states_in_play,
                     classes: Some(&bare),
                 };
-                let (rest, states) = resolver.layers(looks[0].1, node);
+                let (rest, states) = resolver.layers(looks[0].1, node, None);
                 Floor { rest, states }
             };
             // From here on in normal form, which is what classes are chosen from.
@@ -1714,20 +1840,9 @@ pub fn translate_page(
                 .collect();
             let (rest, states) = &normal_looks[0];
             let mut placed: ElementLayers = place(&bounds, &floor, rest, states);
-            let mut gated: Vec<GateLayers> = Vec::new();
-            let mut used_gates: BTreeSet<usize> = BTreeSet::new();
-            for (at, g) in gates.iter().enumerate() {
-                let (rest_on, states_on) = &normal_looks[at + 1];
-                let layers = GateLayers {
-                    gate: g.gate.clone(),
-                    rest: rest_on.clone(),
-                    states: states_on.clone(),
-                };
-                if !same_look((rest, states), &layers) {
-                    place_gate(&bounds, &mut placed, &g.gate, &floor, rest_on, states_on);
-                    used_gates.insert(at);
-                    gated.push(layers);
-                }
+            let (others, mut used_gates) = other_looks(&normal_looks, gates, queried);
+            for l in &others {
+                place_look(&bounds, &mut placed, &l.when, &floor, &l.rest, &l.states);
             }
             tick(&T_PLACE, t_place);
             for p in looks
@@ -1786,7 +1901,7 @@ pub fn translate_page(
                     bounds: &bounds,
                     rest,
                     states,
-                    gates: &gated,
+                    others: &others,
                 };
                 classes_of(&placed.placed, &looks, &speller)
             } else {
@@ -1818,7 +1933,7 @@ pub fn translate_page(
                     );
                     overlap_example = Some(format!("node {node} ({}): {why}", element.tag));
                     {
-                        let css = recipe_css(HOOK, &bounds, &floor, rest, states, &gated);
+                        let css = recipe_css(HOOK, &bounds, &floor, rest, states, &others);
                         (Vec::new(), Some(css))
                     }
                 }
@@ -1856,34 +1971,30 @@ pub fn translate_page(
             keys.extend(made.filter(|p| named_pseudo.contains(*p) && has_pseudo(snap, node, p)));
             for key in keys {
                 let pseudo_style = element.pseudo.get(key).map(|s| &snap.styles[*s]);
-                let mut layers = looks.iter().map(|(_, overrides, _)| {
-                    let dom = EditedDom {
+                let layers = looks.iter().map(|(at, overrides, _)| {
+                    let edited = EditedDom {
                         inner: snap,
                         overrides,
                     };
-                    per_width(&rep_of, cascades, |_, c| {
+                    let layers = per_width(&rep_of, cascades, |width, c| {
+                        let dom = InContainer {
+                            inner: &edited,
+                            node,
+                            queried,
+                            width,
+                            size: at / (gates.len() + 1),
+                        };
                         layer_for(c, &dom, node, Some(key), pseudo_style)
-                    })
+                    });
+                    (layers, BTreeMap::new())
                 });
-                let rest: Vec<Layer> = layers.next().unwrap_or_default();
+                let looks: Vec<Layers> = layers.collect();
                 let floor = Floor {
                     rest: per_width(&rep_of, base_cascades, |_, c| {
                         layer_for(c, snap, node, Some(key), None)
                     }),
                     states: BTreeMap::new(),
                 };
-                let mut gated: Vec<(usize, GateLayers)> = layers
-                    .enumerate()
-                    .map(|(at, rest)| {
-                        let layers = GateLayers {
-                            gate: gates[at].gate.clone(),
-                            rest,
-                            states: BTreeMap::new(),
-                        };
-                        (at, layers)
-                    })
-                    .collect();
-                gated.retain(|(_, g)| !same_look((&rest, &BTreeMap::new()), g));
                 let generated = |l: &Layer| {
                     l.decls
                         .get("content")
@@ -1891,33 +2002,28 @@ pub fn translate_page(
                 };
                 if pseudo_style.is_none()
                     && matches!(key, "before" | "after")
-                    && !rest
-                        .iter()
-                        .chain(gated.iter().flat_map(|(_, g)| &g.rest))
-                        .any(generated)
+                    && !looks.iter().flat_map(|(rest, _)| rest).any(generated)
                 {
                     continue;
                 }
                 let tag = format!("::{key}");
                 let normal = |layers: &[Layer]| speller.normal.layers(layers, &tag);
-                let (rest, floor) = (normal(&rest), floor_of(&floor, &speller, &tag));
-                for (_, g) in &mut gated {
-                    g.rest = normal(&g.rest);
-                }
-                gated.retain(|(_, g)| !same_look((&rest, &BTreeMap::new()), g));
-                let used = gated.iter().map(|(at, _)| *at).collect::<Vec<_>>();
-                let gated: Vec<GateLayers> = gated.into_iter().map(|(_, g)| g).collect();
-                let none = BTreeMap::new();
-                let mut placed = place(&bounds, &floor, &rest, &none);
-                for g in &gated {
-                    place_gate(&bounds, &mut placed, &g.gate, &floor, &g.rest, &none);
+                let floor = floor_of(&floor, &speller, &tag);
+                let looks: Vec<Layers> = (looks.iter())
+                    .map(|(rest, _)| (normal(rest), BTreeMap::new()))
+                    .collect();
+                let (others, used) = other_looks(&looks, gates, queried);
+                let (rest, none) = &looks[0];
+                let mut placed = place(&bounds, &floor, rest, none);
+                for l in &others {
+                    place_look(&bounds, &mut placed, &l.when, &floor, &l.rest, none);
                 }
                 let looks = Looks {
                     tag: &tag,
                     bounds: &bounds,
-                    rest: &rest,
-                    states: &none,
-                    gates: &gated,
+                    rest,
+                    states: none,
+                    others: &others,
                 };
                 // Tailwind's `marker:` is for the markers of the elements inside as well.
                 let sayable = placed.overlapping.is_empty() && key != "marker";
@@ -1926,7 +2032,7 @@ pub fn translate_page(
                     Some(classes) if classes.is_empty() => continue,
                     Some(classes) => utilities.extend(classes),
                     None => {
-                        let css = pseudo_css(HOOK, key, &bounds, &floor, &rest, &gated);
+                        let css = pseudo_css(HOOK, key, &bounds, &floor, rest, &others);
                         if css.is_empty() {
                             continue;
                         }
@@ -2292,6 +2398,7 @@ pub fn translate_page(
             overlays: &overlays,
             switches: &switch_plan,
             pages: &pages,
+            queried: &queried,
             normal: &speller.normal,
         },
     );
@@ -2448,9 +2555,9 @@ pub fn translate_page(
     };
     for c in &all_classes {
         let body = tailwind::parse_class(c).map_or(c.as_str(), |p| p.body);
-        if tailwind::parse_class(c)
-            .is_some_and(|p| p.widths != Widths::default() || p.state.is_some() || p.gate.is_some())
-        {
+        if tailwind::parse_class(c).is_some_and(|p| {
+            p.widths != Widths::default() || p.state.is_some() || p.when != When::default()
+        }) {
             stats.variant_classes += 1;
         }
         if body.starts_with('[') {
@@ -2875,6 +2982,7 @@ mod tests {
                 overlays: &[],
                 switches: &SwitchPlan::default(),
                 pages: &Pages::default(),
+                queried: &HashMap::new(),
                 normal: &super::super::classes::tests::speller("", None).normal,
             },
         );

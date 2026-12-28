@@ -9,6 +9,7 @@ use super::super::css::Sheet;
 use super::super::verify::environment;
 use super::classes;
 use super::closing::Closed;
+use super::contained::{InContainer, Queried};
 use super::inherited::Inherited;
 use super::layers::{ForcedDom, Layer, Overlay, Settle, State, layer_for, layer_of};
 use super::normal::Normal;
@@ -141,10 +142,10 @@ fn compare(before: &Layer, after: &Layer, tag: &str, normal: &Normal) -> Compari
 /// the looks each element is compared in.
 pub struct Expected<'a> {
     /// The looks that ended up the way the capture shows them, with what a script did there.
-    pub settle: &'a HashMap<usize, (Vec<Look>, Vec<Settle>)>,
+    pub settle: &'a HashMap<usize, (Vec<usize>, Vec<Settle>)>,
     pub reveals: &'a HashMap<usize, RevealRanges>,
     /// Parts shown by assumption: the look, and the declarations dropped in it.
-    pub shown: &'a HashMap<usize, (Look, Vec<Settle>)>,
+    pub shown: &'a HashMap<usize, (usize, Vec<Settle>)>,
     /// What takes closed panels out of sight, per width interval that starts at `bounds`.
     pub closed: &'a Closed,
     /// Custom properties that an element has from what is around it.
@@ -154,11 +155,14 @@ pub struct Expected<'a> {
     pub switches: &'a SwitchPlan,
     /// The original's page for every look.
     pub pages: &'a Pages,
+    /// The sizes of its container an element is looked at in.
+    pub queried: &'a HashMap<usize, Queried>,
     pub normal: &'a Normal,
 }
 
-/// One look of an element: the switches that are on, the original's page and the rebuilt one.
-type OnBoth<'a> = (Look, &'a [usize], &'a Overrides, &'a Overrides);
+/// One look of an element: its place among them (first every state in the narrowest container), the
+/// switches that are on, the original's page and the rebuilt one.
+type OnBoth<'a> = (usize, &'a [usize], &'a Overrides, &'a Overrides);
 
 #[allow(clippy::too_many_arguments)]
 pub fn check(
@@ -186,22 +190,28 @@ pub fn check(
     let rebuilt = expected.switches.rebuilt(snapshot, sets);
     let looks: HashMap<usize, Vec<OnBoth<'_>>> = (looks_of.iter())
         .map(|(&n, looks)| {
-            let on_both = looks.iter().map(|(look, on)| {
+            let sizes = expected.queried.get(&n).map_or(1, Queried::sizes);
+            let all = (0..sizes).flat_map(|_| looks).enumerate();
+            let on_both = all.map(|(at, (_, on))| {
                 let original = expected.pages.at(expected.switches, n, on);
-                (*look, on.as_slice(), original, &rebuilt[on.as_slice()])
+                (at, on.as_slice(), original, &rebuilt[on.as_slice()])
             });
             (n, on_both.collect())
         })
         .collect();
-    let label = |node: usize, look: Look, state: Option<&str>| -> Option<String> {
-        let gate = match look {
-            Look::Resting => None,
-            Look::Gated(at) => Some(expected.switches.gates(node)[at].gate.variant()),
-        };
-        match (gate, state) {
-            (Some(g), Some(s)) => Some(format!("{g}:{s}")),
-            (g, s) => g.or(s.map(str::to_string)),
-        }
+    // The size of the container and the state of the controls that a look stands for.
+    let parts = |node: usize, look: usize| {
+        let states = expected.switches.gates(node).len() + 1;
+        (look / states, look % states)
+    };
+    let label = |node: usize, look: usize, state: Option<&str>| -> Option<String> {
+        let (size, at) = parts(node, look);
+        let within = expected.queried.get(&node).and_then(|q| q.within(size));
+        let gate = at.checked_sub(1);
+        let gate = gate.map(|at| expected.switches.gates(node)[at].gate.variant());
+        let all = within.map(|w| w.variant()).into_iter().chain(gate);
+        let all: Vec<String> = all.chain(state.map(str::to_string)).collect();
+        (!all.is_empty()).then(|| all.join(":"))
     };
     let mut result = StyleCheck {
         widths: widths.to_vec(),
@@ -247,6 +257,8 @@ pub fn check(
         || (),
         |(), &width| {
             let mut result = StyleCheck::default();
+            let interval = expected.bounds.iter().rposition(|&b| b <= width);
+            let interval = interval.unwrap_or(0);
             let mut env = environment(snapshot);
             env.width = f64::from(width);
             let cascade_before = Cascade::build(before_inputs, &env);
@@ -284,6 +296,15 @@ pub fn check(
                             classes: None,
                             styles: None,
                         };
+                        let queried = expected.queried.get(&node);
+                        let size = parts(node, look).0;
+                        let before = InContainer {
+                            inner: &before,
+                            node,
+                            queried,
+                            width: interval,
+                            size,
+                        };
                         let mut lb = layer_of(cb, &before, node, recover);
                         if let Some((looks, plan)) = expected.settle.get(&node)
                             && looks.contains(&look)
@@ -315,15 +336,14 @@ pub fn check(
                             result.overlay_compared += 1;
                         }
                         if let Some((shown, plan)) = expected.shown.get(&node)
-                            && *shown == look
+                            && *shown == parts(node, look).1
                         {
                             lb.apply_settle(plan);
                         }
                         if let Some((switch, decls)) = expected.closed.get(&node)
                             && !on.contains(switch)
                         {
-                            let at = expected.bounds.iter().rposition(|&b| b <= width);
-                            lb.declare(&decls[at.unwrap_or(0)]);
+                            lb.declare(&decls[interval]);
                         }
                         if let Some(props) = expected.said_again.get(&node) {
                             lb.leave_out(props);
@@ -333,6 +353,13 @@ pub fn check(
                             forced,
                             classes: Some(classes),
                             styles: Some(styles),
+                        };
+                        let after = InContainer {
+                            inner: &after,
+                            node,
+                            queried,
+                            width: interval,
+                            size,
                         };
                         let la = layer_of(ca, &after, node, None);
                         result.element_states += 1;
@@ -358,6 +385,22 @@ pub fn check(
                         forced: None,
                         classes: Some(classes),
                         styles: Some(styles),
+                    };
+                    let queried = expected.queried.get(node);
+                    let size = parts(*node, look).0;
+                    let dom_before = InContainer {
+                        inner: &dom_before,
+                        node: *node,
+                        queried,
+                        width: interval,
+                        size,
+                    };
+                    let after = InContainer {
+                        inner: &after,
+                        node: *node,
+                        queried,
+                        width: interval,
+                        size,
                     };
                     for key in keys {
                         let recover = snapshot

@@ -1,6 +1,6 @@
 //! Controls of a captured page: the open, selected and pressed looks its stylesheets describe
 //! become variants on the attributes the rebuilt controls carry, proven equal to the original's
-//! cascade in both states. Runs against a real Tailwind when one is found (see `styles.rs`).
+//! cascade in both states. And container queries, alone and together with controls. Runs against a real Tailwind when one is found (see `styles.rs`).
 
 use mochi::evidence::operated::{Recorded, Rest};
 use mochi::semantic::tokens::styles::run::{StyleOptions, StylePlan, translate};
@@ -1275,7 +1275,7 @@ fn what_a_script_showed_inside_two_open_controls_stays_visible() {
     assert_eq!(text.hidden_by_opacity, 0, "{text:?}");
 }
 
-/// What a container query says about the open panel is not known. The closed panel stays closed
+/// What a query on the height of a container says about the open panel is not known. The closed panel stays closed
 /// all the same, and the open one gets what holds without the query.
 #[test]
 fn an_undecidable_open_rule_leaves_the_closed_look_alone() {
@@ -1285,10 +1285,11 @@ fn an_undecidable_open_rule_leaves_the_closed_look_alone() {
         (Some(2), "div", &[("class", "panel")]),
     ];
     for undecidable in [
-        "@container (min-width: 400px) { .item.is-open .panel { max-height: 320px } }",
+        "@container (min-height: 400px) { .item.is-open .panel { max-height: 320px } }",
         ".item.is-open .panel:lang(de) { max-height: 320px }",
     ] {
         let rules = &[
+            "body { container-type: size }",
             ".panel { max-height: 0; overflow: hidden; color: gray }",
             ".item.is-open .panel { max-height: 200px; color: black }",
             undecidable,
@@ -1726,5 +1727,195 @@ fn a_pseudo_element_of_another_width_is_written_for_that_width() {
             "before:text-[red]",
             "min-[701px]:before:content-none",
         ]
+    );
+}
+
+// ----- container queries -------------------------------------------------------------------
+
+/// The class string of a node without a recipe, sorted.
+fn classes(plan: &StylePlan, node: usize) -> String {
+    let mut all: Vec<&str> = plan.classes[&node].split(' ').collect();
+    all.sort_unstable();
+    all.join(" ")
+}
+
+fn decided(plan: &StylePlan) {
+    proven(plan);
+    let undecidable = &plan.report.untranslated.undecidable_properties;
+    assert!(undecidable.is_empty(), "{undecidable:?}");
+    assert_eq!(plan.report.check.skipped_uncertain, 0);
+}
+
+const CARD: &[El<'_>] = &[
+    (Some(1), "div", &[("class", "card")]),
+    (Some(2), "div", &[("class", "row")]),
+];
+
+/// The narrowest container gives the plain classes, a wider one those behind `@min-[…]`, whatever
+/// way the condition is written, and together with the width of the page and the pointer.
+#[test]
+fn a_container_query_becomes_a_container_variant() {
+    let rules = &[
+        ".card { container-type: inline-size }",
+        ".row { display: flex; flex-direction: column; gap: 4px; color: gray }",
+        ".row:hover { color: black }",
+        "@container (width >= 28rem) { .row { flex-direction: row; color: red } }",
+        "@container (max-width: 599px) { .row { gap: 8px } }",
+        "@media (min-width: 900px) { @container (min-width: 448px) { .row { opacity: 0.5 } } }",
+        "@container (min-width: 700px) { .row:hover { color: blue } }",
+    ];
+    let p = plan(&[page(CARD, rules)], vec![]);
+    decided(&p);
+    assert_eq!(classes(&p, 2), "@container");
+    assert_eq!(
+        classes(&p, 3),
+        "@min-[448px]:flex-row @min-[448px]:min-[900px]:opacity-50 @min-[448px]:text-[red] \
+         @min-[600px]:gap-1 @min-[700px]:hover:text-[blue] flex flex-col gap-2 \
+         hover:text-black text-[gray]"
+    );
+}
+
+/// `not (min-width)` in a named container; a nearer one without that name does not count.
+#[test]
+fn a_query_asks_the_container_with_its_name() {
+    let nodes: &[El<'_>] = &[
+        (Some(1), "div", &[("class", "flow")]),
+        (Some(2), "div", &[("class", "card")]),
+        (Some(3), "div", &[("class", "row")]),
+        (Some(3), "div", &[("class", "other")]),
+    ];
+    let rules = &[
+        ".flow { container: article-flow / inline-size }",
+        ".card { container-type: inline-size }",
+        ".row { display: flex }",
+        "@container article-flow not (min-width: 633px) { .row { display: block } }",
+        "@container (min-width: 100px) { .other { padding: 4px } }",
+        "@container sidebar (min-width: 100px) { .other { padding: 8px } }",
+    ];
+    let p = plan(&[page(nodes, rules)], vec![]);
+    decided(&p);
+    assert_eq!(classes(&p, 2), "@container/article-flow");
+    assert_eq!(classes(&p, 4), "@min-[633px]/article-flow:flex block");
+    assert_eq!(classes(&p, 5), "@min-[100px]:p-1");
+}
+
+/// Without a container no condition on it holds, not even `not (…)`.
+#[test]
+fn nothing_holds_where_there_is_no_container() {
+    let rules = &[
+        "@media (min-width: 700px) { .card { container-type: inline-size } }",
+        ".row { padding: 4px }",
+        "@container not (min-width: 300px) { .row { padding: 8px } }",
+        "@container (min-width: 300px) { .row { padding: 12px } }",
+    ];
+    let p = plan(&[page(CARD, rules)], vec![]);
+    decided(&p);
+    assert_eq!(classes(&p, 2), "min-[700px]:@container");
+    assert_eq!(
+        classes(&p, 3),
+        "@min-[300px]:min-[700px]:p-3 min-[700px]:p-2 p-1"
+    );
+    let alone: &[El<'_>] = &[(Some(1), "div", &[("class", "row")])];
+    let p = plan(&[page(alone, rules)], vec![]);
+    decided(&p);
+    assert_eq!(classes(&p, 2), "p-1");
+}
+
+/// The open look of a panel in a container of either size, and its pseudo-element.
+#[test]
+fn a_container_and_a_control_go_together() {
+    let nodes: &[El<'_>] = &[
+        (Some(1), "div", &[("class", "item")]),
+        (Some(2), "button", &[("aria-expanded", "false")]),
+        (Some(2), "div", &[("class", "panel")]),
+    ];
+    let rules = &[
+        "body { container-type: inline-size }",
+        ".panel { max-height: 0; overflow: hidden; padding-top: 4px }",
+        ".item.is-open .panel { max-height: 200px; padding-top: 8px }",
+        "@container (min-width: 400px) { .panel { padding-top: 16px } }",
+        "@container (min-width: 400px) { .item.is-open .panel { max-height: 320px } }",
+        ".panel::before { content: ''; display: block; height: 4px }",
+        "@container (min-width: 400px) { .panel::before { height: 8px } }",
+    ];
+    let p = plan(&[page(nodes, rules)], vec![item(0, false, 2, 3, 4)]);
+    decided(&p);
+    assert_eq!(
+        classes(&p, 4),
+        "@min-[400px]:before:h-2 @min-[400px]:data-open:max-h-80 @min-[400px]:pt-4 \
+         before:block before:h-1 data-open:max-h-50 data-open:pt-2 max-h-0 overflow-hidden pt-1"
+    );
+}
+
+/// What no class can say goes to a rule of its own, behind the same condition.
+#[test]
+fn a_recipe_asks_for_the_size_of_the_container() {
+    let rules = &[
+        ".card { container: card / inline-size }",
+        ".row { mask: url(a]b.png); color: red }",
+        "@container card (min-width: 400px) { .row { mask: url(c]d.png) } }",
+        "@media (min-width: 800px) { @container card (min-width: 400px) { .row { color: blue } } }",
+    ];
+    let p = plan(&[page(CARD, rules)], vec![]);
+    decided(&p);
+    let css = &p.files["src/styles/recipes.css"];
+    assert!(css.contains("@container card (width >= 400px) {"), "{css}");
+    let nested = "@container card (width >= 400px) {\n  @media (width >= 800px) {";
+    assert!(css.contains(nested), "{css}");
+}
+
+/// A capture at another width has its own classes: they too are written for every size of the
+/// container, and what a script did to the element is read in the size the container has there.
+#[test]
+fn another_captured_width_has_every_size_of_the_container() {
+    let rules = &[
+        ".card { container-type: inline-size; padding: 0 10px }",
+        ".row { padding: 4px; opacity: 0 }",
+        ".row--narrow { padding: 8px }",
+        "@container (min-width: 400px) { .row { gap: 4px } .row--narrow { padding: 12px } .row--narrow:hover { gap: 8px } }",
+        "@media (min-width: 700px) { .row { color: red } }",
+    ];
+    let computed = &[
+        ("opacity", "1"),
+        ("padding-left", "10px"),
+        ("padding-right", "10px"),
+    ];
+    let on_desk: &[El<'_>] = &[
+        (Some(1), "div", &[("class", "card")]),
+        (Some(2), "div", &[("id", "row"), ("class", "row")]),
+    ];
+    let wide = Page {
+        computed,
+        own: &[
+            (2, "bounds", "[0,0,1000,100]"),
+            (3, "bounds", "[0,0,900,10]"),
+        ],
+        ..page(on_desk, rules)
+    };
+    let of_phone: &[El<'_>] = &[
+        (Some(1), "div", &[("class", "card")]),
+        (
+            Some(2),
+            "div",
+            &[("id", "row"), ("class", "row row--narrow")],
+        ),
+    ];
+    let phone = Page {
+        viewport: (375, 800),
+        nodes: of_phone,
+        computed,
+        own: &[
+            (2, "bounds", "[0,0,375,100]"),
+            (3, "bounds", "[0,0,300,10]"),
+        ],
+        rules,
+    };
+    let p = plan(&[wide, phone], vec![]);
+    decided(&p);
+    // Shown by a script at both widths.
+    assert_eq!(
+        classes(&p, 3),
+        "@min-[400px]:gap-1 @min-[400px]:max-[700px]:hover:gap-2 @min-[400px]:max-[700px]:p-3 min-[700px]:p-1 min-[700px]:text-[red] \
+         p-2"
     );
 }

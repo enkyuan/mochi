@@ -4,6 +4,7 @@
 //! something a captured snapshot cannot decide (shadow hosts, language, form
 //! validity, ...). Callers must treat it as a gap and never as a match or a miss.
 
+use super::container::Query;
 use cssparser::{Parser, ToCss, Token, parse_nth};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -552,6 +553,11 @@ pub trait Dom {
     fn is_empty(&self, node: usize) -> bool;
     /// State-dependent pseudo-classes (`hover`, `checked`, ...). `Unknown` if undecidable.
     fn state(&self, node: usize, name: &str) -> Tri;
+    /// Does a condition on the container around the element hold? For a pseudo-element the
+    /// element itself can be that container.
+    fn container(&self, _node: usize, _of_pseudo: bool, _query: &Query) -> Tri {
+        Tri::Unknown
+    }
 }
 
 fn siblings<D: Dom + ?Sized>(dom: &D, node: usize) -> Option<(&[usize], usize)> {

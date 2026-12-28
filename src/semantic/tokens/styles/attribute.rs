@@ -3,6 +3,7 @@
 //! has no name among the utilities it says more where it was.
 use super::super::css;
 use super::classes::{Speller, expand};
+use super::contained::When;
 use super::layers::{Layer, Widths};
 use super::tailwind;
 use std::collections::BTreeSet;
@@ -52,7 +53,7 @@ pub fn keep(
         let parsed = tailwind::parse_class(class)?;
         let plain = parsed.widths == Widths::default()
             && parsed.state.is_none()
-            && parsed.gate.is_none()
+            && parsed.when == When::default()
             && parsed.pseudo.is_none();
         let atoms = expand(parsed.body, &speller.theme)
             .filter(|_| plain)?

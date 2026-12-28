@@ -7,13 +7,14 @@
 //! thresholds found in the stylesheets); nothing is read back from computed style.
 
 use super::super::cascade::{Cascade, Toggles, Winner, winner_cmp};
+use super::super::container::Query;
 use super::super::css::{self, Component, Item, Node, Sheet, Tok};
 use super::super::eval;
 use super::super::eval::Metrics;
 use super::super::selector::{Dom, Tri};
 use super::super::verify::signature;
 use super::base::Floor;
-use super::switches::{Gate, Look};
+use super::contained::When;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -115,6 +116,9 @@ impl<D: Dom + ?Sized> Dom for ForcedDom<'_, D> {
             return (node == subject && state.forces(name)).into();
         }
         self.inner.state(node, name)
+    }
+    fn container(&self, node: usize, of_pseudo: bool, query: &Query) -> Tri {
+        self.inner.container(node, of_pseudo, query)
     }
 }
 
@@ -444,17 +448,18 @@ pub struct Overlay {
     /// The same elements in each forced state and under reduced motion, resolved on the other
     /// capture's own DOM.
     pub states: HashMap<usize, BTreeMap<State, Layer>>,
-    /// The same two for the look behind each of the element's gates, in gate order.
-    pub gated: HashMap<usize, Vec<AtWidth>>,
+    /// The same two for the element's other looks.
+    pub others: HashMap<usize, Vec<AtWidth>>,
 }
 
 impl Overlay {
-    /// The element's layer in one look and one forced state (`None` = at rest).
-    pub fn layer(&self, node: usize, look: Look, state: Option<State>) -> Option<&Layer> {
-        let (rest, states) = match look {
-            Look::Resting => (self.layers.get(&node)?, self.states.get(&node)),
-            Look::Gated(at) => {
-                let (rest, states) = self.gated.get(&node)?.get(at)?;
+    /// The element's layer in one of its looks (0 = at rest, in the narrowest container) and one
+    /// forced state (`None` = at rest).
+    pub fn layer(&self, node: usize, look: usize, state: Option<State>) -> Option<&Layer> {
+        let (rest, states) = match look.checked_sub(1) {
+            None => (self.layers.get(&node)?, self.states.get(&node)),
+            Some(at) => {
+                let (rest, states) = self.others.get(&node)?.get(at)?;
                 (rest, Some(states))
             }
         };
@@ -1291,8 +1296,8 @@ impl Widths {
 pub struct Placed {
     pub widths: Widths,
     pub state: Option<State>,
-    /// The run-time condition of the control the element belongs to (`data-open:`).
-    pub gate: Option<Gate>,
+    /// The size of its container and the state of the control it belongs to (`data-open:`).
+    pub when: When,
     pub prop: String,
     /// `None` = the author declaration is absent here (rendered as `revert`).
     pub value: Option<String>,
@@ -1330,23 +1335,37 @@ pub fn place(
             min: (i > 0).then(|| bounds[i]),
             max: None,
         };
-        let needed = missing(layer, &out.placed, bounds[i], &[], None, floor.at(i, None));
+        let needed = missing(
+            layer,
+            &out.placed,
+            bounds[i],
+            &[],
+            When::ALWAYS,
+            floor.at(i, None),
+        );
         let added = needed.into_iter().map(|(prop, value)| Placed {
             widths: min,
             state: None,
-            gate: None,
+            when: When::default(),
             prop,
             value,
         });
         let added: Vec<Placed> = added.collect();
         out.overlapping.extend(taken_from(layer, &added));
         out.placed.extend(added);
-        let found = clashes(layer, &out.placed, bounds[i], &[], None, floor.at(i, None));
+        let found = clashes(
+            layer,
+            &out.placed,
+            bounds[i],
+            &[],
+            When::ALWAYS,
+            floor.at(i, None),
+        );
         out.overlapping.extend(found);
     }
     for state in State::ALL {
         if let Some(layers) = states.get(&state) {
-            place_state(bounds, &mut out, Some(state), None, layers, floor);
+            place_state(bounds, &mut out, Some(state), When::ALWAYS, layers, floor);
         }
     }
     // Declarations in one variant may not overlap: utilities in the same media/state have no
@@ -1364,10 +1383,13 @@ pub fn place(
 /// Place of one variant in Tailwind's output (a later one wins at equal specificity), as
 /// observed on 4.3.5: `not-*`, `group-not-*`, `group-open`, `group-has-*`, `group-data-*`, `open`,
 /// the pointer and focus states, `has-*`, `data-*`, `motion-reduce`, then the widths: `max-*`
-/// descending, `min-*` ascending.
-pub fn variant_ranks(widths: Widths, state: Option<State>, gate: Option<&Gate>) -> Vec<u32> {
+/// descending, `min-*` ascending, and last those of the container.
+pub fn variant_ranks(widths: Widths, state: Option<State>, when: &When) -> Vec<u32> {
     const MAX: u32 = 1 << 30;
     let mut out = Vec::new();
+    if let Some(within) = &when.within {
+        out.push(2 * MAX + within.min);
+    }
     if let Some(w) = widths.min {
         out.push(MAX + w);
     }
@@ -1384,7 +1406,7 @@ pub fn variant_ranks(widths: Widths, state: Option<State>, gate: Option<&Gate>) 
             State::ReducedMotion => 30,
         });
     }
-    if let Some(g) = gate {
+    if let Some(g) = &when.gate {
         // Both `has-open` and `group-has-open` stand before those that ask for a `data-*`, and
         // `has-[…]` after them.
         out.push(match (&g.group, g.has, g.attr.as_str()) {
@@ -1408,9 +1430,9 @@ pub fn variant_ranks(widths: Widths, state: Option<State>, gate: Option<&Gate>) 
 
 /// How many conditions raise the specificity of a rule above the class alone: a pointer or focus
 /// state adds one and so does what a gate asks for; widths and reduced motion add nothing.
-fn conditions(state: Option<State>, gate: Option<&Gate>) -> u32 {
+fn conditions(state: Option<State>, when: &When) -> u32 {
     let state = u32::from(state.is_some_and(|s| s != State::ReducedMotion));
-    state + gate.map_or(0, Gate::conditions)
+    state + when.conditions()
 }
 
 /// The states that hold while `state` is forced: `:focus-visible` implies `:focus`.
@@ -1418,27 +1440,27 @@ pub fn implied(state: Option<State>) -> Vec<State> {
     std::iter::successors(state, |s| s.parent()).collect()
 }
 
-/// What the placements give an element at one width, in one state, while `gate` holds: the
-/// winner of each property by specificity, then by Tailwind's order. `None` = reverted.
-/// Placements of other gates are left out.
+/// What the placements give an element at one width, in one state and one look: the winner of each
+/// property by specificity, then by Tailwind's order. `None` = reverted. Placements of other
+/// gates are left out.
 fn in_force<'p>(
     placed: impl IntoIterator<Item = &'p Placed>,
     width: u32,
     states: &[State],
-    gate: Option<&Gate>,
+    look: &When,
 ) -> BTreeMap<&'p str, &'p Option<String>> {
     type Precedence = (u32, Vec<u32>);
     let mut best: BTreeMap<&str, (Precedence, &Option<String>)> = BTreeMap::new();
     for p in placed {
         if !p.widths.hold(width)
             || p.state.is_some_and(|s| !states.contains(&s))
-            || p.gate.as_ref().is_some_and(|g| Some(g) != gate)
+            || !p.when.applies(look)
         {
             continue;
         }
         let key = (
-            conditions(p.state, p.gate.as_ref()),
-            variant_ranks(p.widths, p.state, p.gate.as_ref()),
+            conditions(p.state, &p.when),
+            variant_ranks(p.widths, p.state, &p.when),
         );
         match best.get(p.prop.as_str()) {
             Some((current, _)) if *current > key => {}
@@ -1450,33 +1472,34 @@ fn in_force<'p>(
     best.into_iter().map(|(p, (_, v))| (p, v)).collect()
 }
 
-/// Add what an element needs while `gate` holds to its placements: wherever the utilities already
-/// there do not give the gated layer, one that does under the gate. A combination of two gates is
-/// not resolved: their looks add up.
-pub fn place_gate(
+/// Add what an element needs in another look to its placements: wherever the utilities already
+/// there do not give that layer, one that does under its conditions. The looks come from the
+/// narrowest container to the widest, first without a gate and then behind each. A combination of
+/// two gates is not resolved: their looks add up.
+pub fn place_look(
     bounds: &[u32],
     out: &mut ElementLayers,
-    gate: &Gate,
+    look: &When,
     floor: &Floor,
     rest: &[Layer],
     states: &BTreeMap<State, Vec<Layer>>,
 ) {
-    place_state(bounds, out, None, Some(gate), rest, floor);
+    place_state(bounds, out, None, look, rest, floor);
     for state in State::ALL {
         if let Some(layers) = states.get(&state) {
-            place_state(bounds, out, Some(state), Some(gate), layers, floor);
+            place_state(bounds, out, Some(state), look, layers, floor);
         }
     }
 }
 
-/// Add what an element needs in one state and behind one gate to its placements, for the widths
+/// Add what an element needs in one state of one look to its placements, for the widths
 /// at which it does: one that says again what the element looks like without the gate would win
 /// over the look behind another gate. From narrow to wide, a value holds until the next one.
 fn place_state(
     bounds: &[u32],
     out: &mut ElementLayers,
     state: Option<State>,
-    gate: Option<&Gate>,
+    look: &When,
     layers: &[Layer],
     floor: &Floor,
 ) {
@@ -1485,7 +1508,7 @@ fn place_state(
     let needed: Vec<BTreeMap<String, Option<String>>> = (bounds.iter().zip(layers).enumerate())
         .map(|(i, (&width, layer))| {
             let floor = floor.at(i, state);
-            missing(layer, &out.placed, width, &holding, gate, floor)
+            missing(layer, &out.placed, width, &holding, look, floor)
         })
         .collect();
     // A value that an interval has anyway may as well go on through it.
@@ -1517,7 +1540,7 @@ fn place_state(
             let wins = |with: Option<&Placed>| {
                 let all = out.placed.iter().chain(&added).chain(with);
                 let all = all.filter(|p| p.prop == *prop);
-                in_force(all, bounds[i], &holding, gate).get(prop.as_str()) == Some(&value)
+                in_force(all, bounds[i], &holding, look).get(prop.as_str()) == Some(&value)
             };
             if there && wins(None) {
                 continue;
@@ -1525,7 +1548,7 @@ fn place_state(
             let until = |end: usize| Placed {
                 widths: Widths::of(bounds, i, end),
                 state,
-                gate: gate.cloned(),
+                when: look.clone(),
                 prop: prop.clone(),
                 value: value.clone(),
             };
@@ -1543,7 +1566,7 @@ fn place_state(
         added.extend(now);
         let floor = floor.at(i, state);
         let all = || out.placed.iter().chain(&added);
-        let found = clashes(layer, all(), bounds[i], &holding, gate, floor);
+        let found = clashes(layer, all(), bounds[i], &holding, look, floor);
         out.overlapping.extend(found);
     }
     out.placed.extend(added);
@@ -1557,10 +1580,10 @@ fn missing<'p>(
     placed: impl IntoIterator<Item = &'p Placed>,
     width: u32,
     states: &[State],
-    gate: Option<&Gate>,
+    look: &When,
     floor: Option<&Layer>,
 ) -> BTreeMap<String, Option<String>> {
-    let applied = in_force(placed, width, states, gate);
+    let applied = in_force(placed, width, states, look);
     let given = |prop: &str| floor.and_then(|f| f.decls.get(prop));
     let free = |prop: &str| floor.is_none_or(|f| !f.forced.contains(prop));
     let now = |prop: &str| match applied.get(prop) {
@@ -1601,13 +1624,13 @@ fn clashes<'p>(
     placed: impl IntoIterator<Item = &'p Placed>,
     width: u32,
     states: &[State],
-    gate: Option<&Gate>,
+    look: &When,
     floor: Option<&Layer>,
 ) -> Vec<(String, String)> {
     if layer.conflicts.is_empty() {
         return Vec::new();
     }
-    let applied = in_force(placed, width, states, gate);
+    let applied = in_force(placed, width, states, look);
     let in_class = |prop: &String| applied.get(prop.as_str()).is_some_and(|v| v.is_some());
     let place = |prop: &String| floor?.order.iter().position(|p| p == prop);
     let forced = |prop: &String| floor.is_some_and(|f| f.forced.contains(prop));
@@ -1622,6 +1645,7 @@ fn clashes<'p>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::switches::Gate;
     use super::*;
 
     fn layer(pairs: &[(&str, &str)]) -> Layer {
@@ -1670,7 +1694,7 @@ mod tests {
     /// `max-[900px]:hover: color: green`.
     fn written<'p>(placed: impl IntoIterator<Item = &'p Placed>) -> Vec<String> {
         let one = |p: &Placed| {
-            let gate = p.gate.as_ref().map(Gate::variant);
+            let gate = p.when.gate.as_ref().map(Gate::variant);
             let state = p.state.map(|s| s.variant().to_string());
             let mut out = p.widths.variants();
             for variant in gate.into_iter().chain(state) {
@@ -1741,7 +1765,7 @@ mod tests {
             ("group-data-open/a", [gold(), gold()]),
             ("group-data-pressed/b", [blue(), none()]),
         ] {
-            place_gate(
+            place_look(
                 &bounds,
                 &mut out,
                 &gate(variant),
@@ -1751,7 +1775,7 @@ mod tests {
             );
         }
         assert_eq!(
-            written(out.placed.iter().filter(|p| p.gate.is_some())),
+            written(out.placed.iter().filter(|p| p.when.gate.is_some())),
             [
                 "group-data-open/a: background: gold",
                 "max-[801px]:group-data-pressed/b: background: blue"
@@ -1778,7 +1802,7 @@ mod tests {
             State::ReducedMotion,
             moves([Some("none"), Some("none"), Some("none")]),
         )]);
-        place_gate(
+        place_look(
             &bounds,
             &mut out,
             &gate("data-open"),
@@ -1858,8 +1882,8 @@ mod tests {
         );
     }
 
-    fn gate(variant: &str) -> Gate {
-        Gate::parse(variant).expect("a gate")
+    fn gate(variant: &str) -> When {
+        Gate::parse(variant).expect("a gate").into()
     }
 
     #[test]
@@ -1873,7 +1897,7 @@ mod tests {
             layer(&[("opacity", "1"), ("color", "red"), ("display", "grid")]),
             layer(&[("opacity", "1"), ("color", "blue")]),
         ];
-        place_gate(
+        place_look(
             &[0, 600],
             &mut out,
             &gate("data-open"),
@@ -1882,7 +1906,7 @@ mod tests {
             &BTreeMap::new(),
         );
         assert_eq!(
-            written(out.placed.iter().filter(|p| p.gate.is_some())),
+            written(out.placed.iter().filter(|p| p.when.gate.is_some())),
             [
                 "data-open: opacity: 1",
                 "min-[600px]:data-open: display: revert"
@@ -1901,7 +1925,7 @@ mod tests {
         let on_states = BTreeMap::from([(State::Hover, vec![layer(&[("color", "green")])])]);
         let gated = |variant: &str, on_states: &BTreeMap<State, Vec<Layer>>| {
             let mut out = place(&[0], &Floor::default(), &rest, &states);
-            place_gate(
+            place_look(
                 &[0],
                 &mut out,
                 &gate(variant),
@@ -1911,7 +1935,7 @@ mod tests {
             );
             out.placed
                 .into_iter()
-                .filter(|p| p.gate.is_some())
+                .filter(|p| p.when.gate.is_some())
                 .map(|p| (p.state, p.value.unwrap_or_default()))
                 .collect::<Vec<_>>()
         };
@@ -1950,7 +1974,7 @@ mod tests {
             conflicts: vec![pair],
             ..on
         }];
-        place_gate(
+        place_look(
             &[0],
             &mut out,
             &gate("data-open"),

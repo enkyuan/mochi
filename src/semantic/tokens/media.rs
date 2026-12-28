@@ -26,7 +26,7 @@ impl Environment {
             "media: resolution and device-pixel-ratio are Unknown (not recorded in the capture)",
             "media: em/rem in queries use the 16px initial font size",
             "supports: unprefixed property declarations are assumed supported unless listed as unsupported; vendor-prefixed and selector()/font-tech() tests are Unknown",
-            "container, scope and starting-style conditions are Unknown",
+            "container: conditions on the width are looked up per element by the style translation; other container, scope and starting-style conditions are Unknown",
             "pseudo-classes such as :hover/:focus/:active are false (resting snapshot)",
         ]
     }
@@ -179,6 +179,44 @@ fn eval_in_parens(inner: &[Component], env: &Environment) -> Tri {
         return feature(&name.to_ascii_lowercase(), value, env);
     }
     range(&parts, env)
+}
+
+/// A condition on the `width` of something else than the page ([`super::container`]), whose
+/// lengths are in pixels or relative to a root font size of `root`.
+pub(super) fn eval_width(condition: &[Component], width: f64, root: f64) -> Tri {
+    fn in_pixels(components: &[Component], root: f64) -> Vec<Component> {
+        let one = |c: &Component| match c {
+            Component::Paren(inner) => Component::Paren(in_pixels(inner, root)),
+            c => match length(c, root) {
+                Some(px) => Component::Tok(Tok::Dimension {
+                    value: px as f32,
+                    int_value: None,
+                    has_sign: false,
+                    unit: "px".to_owned(),
+                }),
+                None => c.clone(),
+            },
+        };
+        components.iter().map(one).collect()
+    }
+    let env = Environment {
+        width,
+        height: 0.0,
+        color_scheme: String::new(),
+        reduced_motion: false,
+    };
+    eval_condition(&items(&in_pixels(condition, root)), &env)
+}
+
+fn is_rem(unit: &str) -> bool {
+    unit.eq_ignore_ascii_case("rem")
+}
+
+/// A length in pixels, for a root font size of `root`.
+pub(super) fn length(c: &Component, root: f64) -> Option<f64> {
+    let px = media_len(c)?;
+    let relative = matches!(c, Component::Tok(Tok::Dimension { unit, .. }) if is_rem(unit));
+    Some(if relative { px * root / 16.0 } else { px })
 }
 
 fn media_len(c: &Component) -> Option<f64> {

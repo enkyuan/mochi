@@ -4,6 +4,7 @@
 
 use super::classes::{self, Theme};
 use super::classes::{TAILWIND_THEME, TRANSITION_DEFAULTS};
+use super::contained::{When, Within};
 use super::layers::{State, Widths, variant_ranks};
 use super::switches::{Gate, Own};
 use anyhow::{Context, Result, bail};
@@ -164,7 +165,7 @@ const PSEUDO: [&str; 4] = ["before", "after", "placeholder", "backdrop"];
 pub struct Parsed<'a> {
     pub widths: Widths,
     pub state: Option<State>,
-    pub gate: Option<Gate>,
+    pub when: When,
     /// `before:`: the class is for a pseudo-element.
     pub pseudo: Option<&'a str>,
     pub body: &'a str,
@@ -174,7 +175,7 @@ pub fn parse_class(class: &str) -> Option<Parsed<'_>> {
     let mut rest = class;
     let mut widths = Widths::default();
     let mut state = None;
-    let mut gate = None;
+    let mut when = When::default();
     let mut pseudo = None;
     loop {
         // Variant separators are the colons outside `[...]`.
@@ -207,25 +208,28 @@ pub fn parse_class(class: &str) -> Option<Parsed<'_>> {
                 return None;
             }
             state = Some(s);
+        } else if let Some(within) = Within::parse(variant) {
+            if when.within.replace(within).is_some() {
+                return None;
+            }
         } else if PSEUDO.contains(&variant) {
             pseudo = Some(variant);
         } else if let Some(own) = Own::parse(variant) {
             // The second half of the gate before it.
-            let gate = gate.as_mut().filter(|g: &&mut Gate| g.unless.is_none())?;
+            let gate = when.gate.as_mut().filter(|g| g.unless.is_none())?;
             gate.unless = Some(own);
         } else {
             let g = Gate::parse(variant)?;
-            if gate.is_some() {
+            if when.gate.replace(g).is_some() {
                 return None;
             }
-            gate = Some(g);
         }
         rest = &rest[i + 1..];
     }
     Some(Parsed {
         widths,
         state,
-        gate,
+        when,
         pseudo,
         body: rest,
     })
@@ -252,7 +256,7 @@ fn utility_rule(selector: &str, p: &Parsed<'_>, decls: &[(String, String)]) -> S
         ("open", true) => format!(":has({open})"),
         _ => gate.condition(),
     };
-    let gated = match &p.gate {
+    let gated = match &p.when.gate {
         None => selector.to_string(),
         Some(gate) => match &gate.group {
             None => format!("{selector}{}", condition(gate)),
@@ -263,7 +267,7 @@ fn utility_rule(selector: &str, p: &Parsed<'_>, decls: &[(String, String)]) -> S
             ),
         },
     };
-    let gated = match p.gate.as_ref().and_then(|gate| gate.unless.as_ref()) {
+    let gated = match p.when.gate.as_ref().and_then(|gate| gate.unless.as_ref()) {
         None => gated,
         Some(own) => {
             let rule = own
@@ -303,6 +307,9 @@ fn utility_rule(selector: &str, p: &Parsed<'_>, decls: &[(String, String)]) -> S
     if let Some(condition) = p.widths.media() {
         css = format!("@media {condition} {{\n{}}}\n", indent(&css));
     }
+    if let Some(within) = &p.when.within {
+        css = format!("@container {} {{\n{}}}\n", within.condition(), indent(&css));
+    }
     css
 }
 
@@ -319,7 +326,7 @@ pub fn modelled(uses: &[(String, String)], theme: &Theme, theme_css: &str) -> Op
         let parsed = parse_class(class)?;
         let decls = classes::expand(parsed.body, theme)?;
         items.push((
-            variant_ranks(parsed.widths, parsed.state, parsed.gate.as_ref()),
+            variant_ranks(parsed.widths, parsed.state, &parsed.when),
             utility_rule(selector, &parsed, &decls),
         ));
     }
@@ -580,7 +587,7 @@ mod tests {
             Some(Parsed {
                 widths: from(900),
                 state: Some(State::Hover),
-                gate: None,
+                when: When::default(),
                 pseudo: None,
                 body: "bg-ink"
             })
@@ -590,7 +597,7 @@ mod tests {
             Some(Parsed {
                 widths: Widths::default(),
                 state: None,
-                gate: None,
+                when: When::default(),
                 pseudo: None,
                 body: "[background:url(a:b)]"
             })
@@ -600,14 +607,14 @@ mod tests {
             Some(Parsed {
                 widths: from(900),
                 state: Some(State::Hover),
-                gate: Gate::parse("group-data-open/item"),
+                when: Gate::parse("group-data-open/item").unwrap().into(),
                 pseudo: None,
                 body: "opacity-100"
             })
         );
         let two = "group-has-data-open/list:group-not-data-open/item:hover:p-4";
         let parsed = parse_class(two).unwrap();
-        let gate = parsed.gate.unwrap();
+        let gate = parsed.when.gate.unwrap();
         assert_eq!((parsed.state, parsed.body), (Some(State::Hover), "p-4"));
         assert_eq!(format!("{}:hover:p-4", gate.variant()), two);
         assert_eq!(gate.unless, Own::parse("group-not-data-open/item"));
@@ -673,7 +680,7 @@ mod tests {
             classes.sort_by_key(|class| css.find(&class_selector(class)).expect("in the output"));
             let rank = |class: &str| {
                 let p = parse_class(class).unwrap();
-                variant_ranks(p.widths, p.state, p.gate.as_ref())
+                variant_ranks(p.widths, p.state, &p.when)
             };
             for pair in classes.windows(2) {
                 assert!(rank(&pair[0]) < rank(&pair[1]), "{pair:?}");

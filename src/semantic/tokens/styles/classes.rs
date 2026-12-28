@@ -483,6 +483,9 @@ pub const KEYWORDS: &[(&str, &str, &str)] = &[
     ("snap-align-none", "scroll-snap-align", "none"),
     ("snap-always", "scroll-snap-stop", "always"),
     ("snap-normal", "scroll-snap-stop", "normal"),
+    ("@container", "container-type", "inline-size"),
+    ("@container-size", "container-type", "size"),
+    ("@container-normal", "container-type", "normal"),
     ("touch-auto", "touch-action", "auto"),
     ("touch-none", "touch-action", "none"),
     ("touch-manipulation", "touch-action", "manipulation"),
@@ -1506,6 +1509,11 @@ pub fn expand(class: &str, theme: &Theme) -> Option<Vec<(String, String)>> {
     if let Some((_, decls)) = words().find(|(c, _)| *c == class) {
         let owned = decls.into_iter().map(|(p, v)| (p.to_owned(), v.to_owned()));
         return Some(owned.collect());
+    }
+    if let Some((container, name)) = class.split_once('/').filter(|(c, _)| c.starts_with('@')) {
+        let mut out = expand(container, theme)?;
+        out.push(("container-name".to_owned(), name.to_owned()));
+        return Some(out);
     }
     if let Some(inner) = class.strip_prefix('[').and_then(|c| c.strip_suffix(']')) {
         let (prop, value) = inner.split_once(':')?;

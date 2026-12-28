@@ -6,6 +6,7 @@ pub mod base;
 pub mod classes;
 pub mod closing;
 pub mod compose;
+pub mod contained;
 pub mod emit;
 pub mod inherited;
 pub mod layers;

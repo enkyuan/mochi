@@ -850,6 +850,22 @@ impl Normal {
             "grid-column-gap" => same(&["column-gap"], &whole),
             "overflow" => pair("overflow-x", "overflow-y"),
             "overscroll-behavior" => pair("overscroll-behavior-x", "overscroll-behavior-y"),
+            "container" => {
+                let mut parts = value.split(is_slash);
+                let names = text(&css::trim(parts.next()?));
+                let kind = parts.next().map(|k| text(&css::trim(k)));
+                let kind = match wide(&names) {
+                    true => names.clone(),
+                    false => kind.unwrap_or_else(|| "normal".to_owned()),
+                };
+                let known = !items.iter().any(|c| matches!(c, Component::Func(..)));
+                known.then(|| {
+                    vec![
+                        ("container-name".to_owned(), names),
+                        ("container-type".to_owned(), kind),
+                    ]
+                })
+            }
             "place-content" => pair("align-content", "justify-content"),
             "place-items" => pair("align-items", "justify-items"),
             "place-self" => pair("align-self", "justify-self"),
@@ -1964,6 +1980,8 @@ pub fn start(atom: &str, tag: &str) -> Option<&'static str> {
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => Some("auto"),
         "grid-template-columns" | "grid-template-rows" | "grid-template-areas" => Some("none"),
         "align-self" | "justify-self" => Some("auto"),
+        "container-type" => Some("normal"),
+        "container-name" => Some("none"),
         _ => None,
     };
     if common.is_some() {
