@@ -259,6 +259,7 @@ all('.card').forEach((e) => seen.observe(e));
 new IntersectionObserver(([e], all) => {
   if (!e.isIntersecting) return;
   e.target.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 400, fill: 'forwards' });
+  e.target.style.transform = 'translateY(0px)';
   all.disconnect();
 }).observe(document.querySelector('.note'));
 let last = 0;
@@ -309,6 +310,8 @@ fn check_odd(url: &str) {
     assert!(motions.contains("back: 'up'"));
     assert!(motions.contains("scene: 'whole-page'"));
     assert_eq!(motions.matches("holds: true").count(), 1);
+    // A transform that does nothing is one: it moves a text by less than a pixel.
+    assert!(motions.contains("{ opacity: 1, transform: 'translateY(0px)' }"));
     assert!(motions.contains("scrub: [[0, 0], [1, 1]]"));
     let markup: String = (written.files.iter())
         .filter(|(path, _)| path.ends_with(".tsx"))

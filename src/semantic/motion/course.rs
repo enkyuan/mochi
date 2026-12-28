@@ -46,14 +46,45 @@ pub struct Change {
     pub duration: u32,
     /// An animation keeps the look when it is over.
     pub holds: bool,
+    /// Nobody sees it alone, see [`Change::settled`].
+    pub is_quiet: bool,
     /// The places where something changed: what changes at the same ones belongs together.
     pub places: Vec<u32>,
 }
 
+/// What `none` is as a matrix.
+const STILL: &str = "matrix(1, 0, 0, 1, 0, 0)";
+
 impl Change {
+    /// A `transform` that comes to do nothing. It is not `none`: the browser sets the text of such
+    /// an element at other fractions of a pixel. It belongs to what else changes there.
+    fn settled(track: &Track) -> Option<Change> {
+        let is_nothing = |(_, v): &(f64, String)| v == "none" || v == STILL;
+        let (_, first) = track.down.first()?;
+        let (y, _) = track.down.iter().find(|(_, v)| v == STILL)?;
+        if track.property != "transform" || first != "none" || !track.down.iter().all(is_nothing) {
+            return None;
+        }
+        let place = (before(*y) + y) / 2.0;
+        Some(Change {
+            rest: Value::parse("none"),
+            course: Course::Steps(vec![(place, Value::parse("translateY(0px)"))]),
+            back: None,
+            once: true,
+            delay: 0,
+            duration: 0,
+            holds: false,
+            is_quiet: true,
+            places: vec![*y as u32],
+        })
+    }
+
     /// `None` for what nobody would see. `back`: the page was scrolled back to its top as well,
     /// from `bottom`.
     pub fn of(track: &Track, back: bool, bottom: f64) -> Option<Change> {
+        if let Some(change) = Change::settled(track) {
+            return Some(change);
+        }
         let texts: Vec<&str> = (track.down.iter().chain(&track.up))
             .map(|(_, v)| v.as_str())
             .collect();
@@ -105,6 +136,7 @@ impl Change {
                 track.duration
             },
             holds: track.kept,
+            is_quiet: false,
             places,
             course: Course::Steps(Vec::new()),
         };
@@ -284,6 +316,22 @@ mod tests {
 
     fn said(stops: &[(f64, Value)]) -> Vec<(f64, String)> {
         stops.iter().map(|(y, v)| (*y, v.text())).collect()
+    }
+
+    #[test]
+    fn a_transform_that_does_nothing_belongs_to_what_else_changes() {
+        let of = |v| {
+            Change::of(
+                &track("transform", &[(0.0, "none"), (250.0, v)], &[], 0),
+                true,
+                9e3,
+            )
+        };
+        let change = of(STILL).unwrap();
+        assert!(change.is_quiet && change.once);
+        assert_eq!(change.places, [250]);
+        assert_eq!(change.last().text(), "translateY(0px)");
+        assert!(!of("matrix(1, 0, 0, 1, 0, 8)").unwrap().is_quiet);
     }
 
     #[test]

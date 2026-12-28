@@ -236,8 +236,9 @@
     'font-size', 'column-gap', 'row-gap',
   ];
   const INHERITED = new Set(['visibility', 'color', 'stroke-dashoffset', 'stroke-dasharray', 'stroke', 'fill', 'stroke-opacity', 'fill-opacity', 'font-size']);
-  const NONE = /^(matrix\(1, 0, 0, 1, 0, 0\)|translate(Y|X)?\((0(px|%)?(, )?)+\)|scale\(1\)|1|0px)$/;
-  const plain = (name, value) => (/^(transform|translate|scale)$/.test(name) && NONE.test(value) ? 'none' : value);
+  // A `transform` that does nothing still sets a text at other fractions of a pixel.
+  const NONE = /^(1|0px)$/;
+  const plain = (name, value) => (/^(translate|scale)$/.test(name) && NONE.test(value) ? 'none' : value);
 
   let elements = [];
   let places = new Map();

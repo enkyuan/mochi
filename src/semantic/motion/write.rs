@@ -529,7 +529,11 @@ fn verb(play: &Play) -> String {
         (from != to).then(|| to.iter().sum::<f64>() > from.iter().sum::<f64>())
     };
     let has = |name: &str| play.to.contains_key(name);
-    let transform = play.to.get("transform").map_or("", String::as_str);
+    // One that comes from nowhere does nothing.
+    let transform = match play.from.contains_key("transform") {
+        true => play.to.get("transform").map_or("", String::as_str),
+        false => "",
+    };
     let scales = has("scale") || transform.starts_with("scale");
     let moves = has("translate") || transform.starts_with("translate");
     let word = match grows("opacity") {

@@ -314,6 +314,11 @@ fn moves(
         let nodes = at_once.entry(when).or_default();
         nodes.entry(node).or_default().push((property, sizes));
     }
+    let is_seen = |all: &Properties| !all.iter().all(|(_, s)| s.values().all(|c| c.is_quiet));
+    at_once.retain(|_, nodes| {
+        nodes.retain(|_, all| is_seen(all));
+        !nodes.is_empty()
+    });
     let mut out: Vec<Moves> = Vec::new();
     for nodes in at_once.values() {
         let one = nodes.values().next().map(|all| &all[0].1);
@@ -359,8 +364,9 @@ fn moves(
             }
             // No longer than where it is quickest.
             let time = |all: &[(&str, &Change)]| {
-                let delay = all.iter().map(|(_, c)| c.delay).min().unwrap_or(0);
-                let end = all.iter().map(|(_, c)| c.delay + c.duration).max();
+                let all = || all.iter().filter(|(_, c)| !c.is_quiet);
+                let delay = all().map(|(_, c)| c.delay).min().unwrap_or(0);
+                let end = all().map(|(_, c)| c.delay + c.duration).max();
                 (delay, end.unwrap_or(0) - delay)
             };
             let quickest = by_size.values().map(|all| time(all)).min();
@@ -471,7 +477,7 @@ fn play(changes: &[(&str, &Change)], place: &Place, kept: &BTreeSet<String>) -> 
     let mut from = Look::new();
     let mut to = Look::new();
     for (property, change) in changes {
-        if !kept.contains(*property) {
+        if !kept.contains(*property) && !change.is_quiet {
             from.insert((*property).to_owned(), change.rest.text());
         }
         to.insert((*property).to_owned(), change.last().text());

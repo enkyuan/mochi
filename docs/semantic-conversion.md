@@ -258,10 +258,10 @@ export const motions: Motions = {
 - Motions that agree have one definition, on whichever page: `src/motion/shared.ts` holds the ones
   of several pages. Their names say what they do (`rise`, `fade-in`, `draw`, `grow`).
 - `src/lib/motion.ts` plays them with the Web Animations API. The look of a step is a rule by the
-  strength of the classes, so what hovering or a control changes still shows. With `holds` it stays an
-  animation, above all rules, because it does on the original. At the end of the page
-  every step is taken: in a higher window than the captured ones some places cannot be reached. For visitors who ask for less motion
-  every step is taken at once.
+  strength of the classes, so what hovering or a control changes still shows. With `holds` it stays
+  an animation, above all rules, because it does on the original. At the end of the page every step
+  is taken: in a higher window than the captured ones some places cannot be reached. For visitors
+  who ask for less motion every step is taken at once.
 
 A canvas has `data-drawing`, and `src/lib/drawing.ts` draws it from `public/drawings/`: a JSON file
 of shapes for each captured size, with frames at places of the page and the shapes on their way
