@@ -27,6 +27,8 @@ export interface Motion {
   back?: At | 'up'
   /** A step that is taken stays. */
   once?: boolean
+  /** The animation goes on when it is over: hovering changes nothing of the look any more. */
+  holds?: boolean
 }
 
 /** One motion for every window, or one from each of these widths on. `null`: none. */
@@ -127,12 +129,13 @@ function stepper(element: HTMLElement, motion: Motion, steps: Stops<Look>, taken
           show(next ? steps[next - 1][1] : motion.from)
           to = valuesNow()
         })
-        if (isFirst || !motion.duration || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+        const isAtOnce = isFirst || !motion.duration || matchMedia('(prefers-reduced-motion: reduce)').matches
+        if (isAtOnce && !(motion.holds && next)) return
         running = element.animate([from, to], {
-          duration: motion.duration,
-          delay: next < step ? 0 : delay,
+          duration: isAtOnce ? 0 : motion.duration,
+          delay: isAtOnce || next < step ? 0 : delay,
           easing: 'ease-out',
-          fill: 'backwards',
+          fill: motion.holds ? 'both' : 'backwards',
         })
         running.onfinish = changed
       }

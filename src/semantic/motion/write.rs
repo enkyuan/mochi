@@ -70,9 +70,10 @@ fn placed(groups: Vec<Group>) -> Vec<Group> {
                 from,
                 back: None,
                 once,
+                holds,
                 ..
             },
-        )) => Some((width, from.clone(), *once, steps.clone())),
+        )) => Some((width, from.clone(), (*once, *holds), steps.clone())),
         _ => None,
     };
     let is_same = |a: &Group, b: &Group| {
@@ -735,6 +736,9 @@ fn fields(
     }
     if play.once {
         lines.push("once: true".into());
+    }
+    if play.holds && duration > 0 && matches!(play.course, Way::Steps(_)) {
+        lines.push("holds: true".into());
     }
     let pad = " ".repeat(indent);
     lines.iter().map(|l| format!("{pad}{l},\n")).collect()

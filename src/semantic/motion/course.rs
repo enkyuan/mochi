@@ -44,6 +44,8 @@ pub struct Change {
     pub once: bool,
     pub delay: u32,
     pub duration: u32,
+    /// An animation keeps the look when it is over.
+    pub holds: bool,
     /// The places where something changed: what changes at the same ones belongs together.
     pub places: Vec<u32>,
 }
@@ -102,6 +104,7 @@ impl Change {
             } else {
                 track.duration
             },
+            holds: track.kept,
             places,
             course: Course::Steps(Vec::new()),
         };
@@ -275,6 +278,7 @@ mod tests {
             up: own(up),
             delay: 80,
             duration,
+            kept: false,
         }
     }
 

@@ -49,6 +49,9 @@ pub struct Track {
     /// Milliseconds from the scrolling until it begins to change, and until it has changed.
     pub delay: u32,
     pub duration: u32,
+    /// An animation keeps the value when it is over, above what any rule says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -305,6 +308,7 @@ mod tests {
             up: Vec::new(),
             delay: 0,
             duration: 0,
+            kept: false,
         };
         let canvas = |node: usize| Canvas {
             node,

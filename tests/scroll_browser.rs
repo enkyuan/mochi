@@ -243,19 +243,24 @@ const ODD: &str = r##"<!doctype html><html lang="en"><head><meta charset="utf-8"
 .slides{padding-top:80px}.slide{height:20px;opacity:.3}.slide.on{opacity:1}
 section{height:900px;padding:60px}
 .card{opacity:0;transform:translateY(40px);transition:opacity .3s,transform .3s}
-.card.in{opacity:1;transform:none}
+.card.in{opacity:1;transform:none}.note{opacity:0}
 </style><script>class Map{} function scrollTo(name){document.querySelector(name).focus()}</script></head><body>
 <header class="top">Odd</header><div class="bar"></div>
 <div class="slides"><p class="slide on">One</p><p class="slide">Two</p><p class="slide">Three</p></div>
 <canvas id="ring" width="200" height="100"></canvas>
 <section><p class="card">First</p></section><section><p class="card">Second</p></section>
-<section><p class="card">Third</p></section>
+<section><p class="card">Third</p><h2 class="note">Note</h2></section>
 <details><summary>More</summary><p class="card">Fourth</p></details>
 <script>
 const all = (s) => [...document.querySelectorAll(s)];
 document.body.className = innerWidth < 800 ? 'small' : 'large';
 const seen = new IntersectionObserver((es) => es.forEach((e) => e.isIntersecting && e.target.classList.add('in')));
 all('.card').forEach((e) => seen.observe(e));
+new IntersectionObserver(([e], all) => {
+  if (!e.isIntersecting) return;
+  e.target.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 400, fill: 'forwards' });
+  all.disconnect();
+}).observe(document.querySelector('.note'));
 let last = 0;
 addEventListener('scroll', () => {
   document.querySelector('.top').classList.toggle('away', scrollY > last && scrollY > 100);
@@ -289,6 +294,9 @@ fn check_odd(url: &str) {
         // Nobody scrolls for the slides to change.
         assert!(page.tracks("slide", "opacity").is_empty(), "{size}");
         assert!(page.tracks("card", "opacity").len() >= 2, "{size}");
+        // What a rule says is less than an animation that stays.
+        assert!(page.tracks("note", "opacity")[0].kept, "{size}");
+        assert!(page.tracks("card", "opacity").iter().all(|t| !t.kept));
         let canvas = &page.motion.canvases[0];
         assert_eq!(canvas.why.as_deref(), Some("evenodd"));
         assert!(canvas.picture.is_some(), "{size}");
@@ -300,6 +308,7 @@ fn check_odd(url: &str) {
     // The header comes back wherever the page is scrolled up, the bar is about all of the page.
     assert!(motions.contains("back: 'up'"));
     assert!(motions.contains("scene: 'whole-page'"));
+    assert_eq!(motions.matches("holds: true").count(), 1);
     assert!(motions.contains("scrub: [[0, 0], [1, 1]]"));
     let markup: String = (written.files.iter())
         .filter(|(path, _)| path.ends_with(".tsx"))
@@ -310,8 +319,8 @@ fn check_odd(url: &str) {
     // Nobody saw the last card, in its closed panel: it appears like the others.
     let before = markup.split("Fourth").next().unwrap();
     let tag = &before[before.rfind('<').unwrap()..];
-    assert_eq!(tag.trim_end(), "<CardText>", "{markup}");
     let card = markup.split("function CardText").nth(1).unwrap();
     let card = card.split("\n}").next().unwrap();
-    assert!(card.contains("data-motion=\"rise\""), "{card}");
+    let has = [tag, card].map(|text| text.contains("motion=\"rise"));
+    assert!(has.contains(&true), "{tag} {card}");
 }

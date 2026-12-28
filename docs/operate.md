@@ -130,7 +130,7 @@ the rest is left out (`too_much`).
 
 | Field | What it holds |
 | --- | --- |
-| `tracks` | A property of an element, or a custom property that a script writes on it: the value at each place where it changed, on the way `down` and `up`, with the milliseconds of `delay` and `duration` |
+| `tracks` | A property of an element, or a custom property that a script writes on it: the value at each place where it changed, on the way `down` and `up`, with the milliseconds of `delay` and `duration`; `kept` where an animation keeps the value when it is over |
 | `boxes` | Where these elements and the ones around them stand while the page is at its top |
 | `canvases` | What each canvas showed: `frames` of shapes at places of the page, or a `picture` and `why` there are no shapes. `alive` ones move by themselves: this is one moment of them |
 | `bottom`, `whole`, `back` | How far the page was scrolled, whether that is its end, and whether it was scrolled back to its top |

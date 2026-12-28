@@ -36,6 +36,8 @@ pub struct Play {
     pub course: Way,
     pub back: Option<Back>,
     pub once: bool,
+    /// The look stays an animation, as on the original.
+    pub holds: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -543,6 +545,7 @@ fn play(changes: &[(&str, &Change)], place: &Place, kept: &BTreeSet<String>) -> 
                 Back::Up => Back::Up,
             }),
         once: changes.iter().all(|(_, c)| c.once),
+        holds: changes.iter().any(|(_, c)| c.holds),
     }
 }
 
@@ -668,6 +671,7 @@ impl Play {
         };
         if !back
             || self.once != other.once
+            || self.holds != other.holds
             || !same_look(&self.from, &other.from)
             || !same_look(&self.to, &other.to)
         {

@@ -247,6 +247,9 @@
   const restless = new Set();
   const derived = new Set();
   const nameOf = (i, name) => `${i} ${name}`;
+  /** The properties that an animation changes. */
+  const namesOf = (effect) =>
+    [...new Set(effect.getKeyframes().flatMap(Object.keys))].map((name) => name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`));
 
   const lookOf = (element) => {
     const style = getComputedStyle(element);
@@ -270,11 +273,19 @@
   let looks = 0;
   /** What was animated at the last look: it may have come to its end since. */
   let animated = new Set();
+  /** What an animation keeps as it is when it is over. */
+  const kept = new Set();
+  const over = new WeakSet();
   const watched = () => {
     const out = new Set();
-    for (const { effect, playState } of document.getAnimations()) {
+    for (const animation of document.getAnimations()) {
+      const { effect, playState } = animation;
       const at = places.get(effect?.target);
-      if (at !== undefined && !effect.pseudoElement && playState !== 'idle') out.add(at);
+      if (at === undefined || effect.pseudoElement || playState === 'idle') continue;
+      out.add(at);
+      if (playState !== 'finished' || over.has(animation)) continue;
+      over.add(animation);
+      for (const name of namesOf(effect)) kept.add(nameOf(at, name));
     }
     const all = new Set([...touched, ...animated, ...out]);
     animated = out;
@@ -334,8 +345,7 @@
       const at = playState === 'running' && places.get(effect?.target);
       const left = effect ? effect.getComputedTiming().endTime - currentTime : 0;
       if (at === undefined || at === false || !(left > 0 && left < 3000)) continue;
-      const names = effect.getKeyframes().flatMap(Object.keys);
-      const keys = names.map((name) => nameOf(at, name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)));
+      const keys = namesOf(effect).map((name) => nameOf(at, name));
       if (!keys.some((key) => restless.has(key) || here.has(key))) return true;
     }
     return false;
@@ -646,7 +656,8 @@
     for (const [key, track] of tracks) {
       if (restless.has(key) || derived.has(key) || isInherited(track) || isOfColour(track)) continue;
       out.push({ node: now[track.i].id, property: track.name, down: track.down, up: track.up,
-        delay: middle(track.times.map(([from]) => from)), duration: middle(track.times.map(([, long]) => long)) });
+        delay: middle(track.times.map(([from]) => from)), duration: middle(track.times.map(([, long]) => long)),
+        kept: kept.has(key) });
     }
     // Where the elements around them stand while the page is at its top.
     const around = new Map();
