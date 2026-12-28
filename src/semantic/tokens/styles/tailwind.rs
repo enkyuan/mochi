@@ -673,6 +673,19 @@ mod tests {
                 "min-[900px]",
             ];
             classes.extend(others.map(str::to_string));
+            // Those of a container come last, whatever stands behind them. One element asks one.
+            let mut inner = vec![attr.to_string(), format!("{attr}:hover"), "hover".into()];
+            let widths = ["min-[600px]", "min-[600px]:max-[900px]", "max-[900px]"];
+            inner.extend(widths.map(str::to_string));
+            for size in [
+                "@min-[448px]",
+                "@min-[500px]/card",
+                "@min-[576px]",
+                "@min-[1000px]",
+            ] {
+                classes.push(size.to_string());
+                classes.extend(inner.iter().map(|variants| format!("{size}:{variants}")));
+            }
             classes.extend(State::ALL.map(|s| s.variant().to_string()));
             let mut classes: Vec<String> = classes.iter().map(|v| format!("{v}:p-1")).collect();
             let input = "@theme static { --spacing: 4px; }\n@tailwind utilities;\n";

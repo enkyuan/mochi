@@ -34,6 +34,10 @@ Additional unpublished changes:
 - Pages are captured and recorded with a mouse on every machine. On a server Chromium has none, and a
   site that asks for one (`(hover: hover)`) showed what it has for touch screens.
 - A `<picture>` that shows another file at another size has a `<source>` for it.
+- Container queries of a site work in the rebuilt project: `@container (min-width: 28rem)` becomes
+  `@min-[448px]:flex-row` on the element and `@container` on what it asks. Before, an element kept
+  the look it had in the capture, whatever room it had. See *Container queries* in
+  [tokens.md](../tokens.md).
 - Classes that three or more elements of a file share go by a name at its top, and the four lines of
   a named grid area are one class.
 - `mochi semantic --assemble` writes what was recorded: content that only appears on use, such as a

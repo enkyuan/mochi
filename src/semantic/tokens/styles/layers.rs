@@ -620,7 +620,7 @@ pub fn reveal_plan(
     out
 }
 
-/// Which rules behind an undecidable condition (a container query, `:lang()`) applied in the
+/// Which rules behind an undecidable condition (a container's height, `:lang()`) applied in the
 /// capture: those whose value the element has while the decided declaration says another. A size
 /// is captured as the length it came to, which `25%`, `auto` or `1fr` cannot be compared with; of
 /// these a rule applied when the box has a size although it is 0 without the rule.

@@ -341,9 +341,9 @@ impl Untranslated {
 
 #[derive(Debug, Default, Serialize)]
 pub struct Untranslated {
-    /// Property -> elements for which a rule behind an undecidable condition (container query,
-    /// unknown pseudo-class) sets it. The output has what holds without that rule, or, where the
-    /// capture shows that it applied, its value.
+    /// Property -> elements for which a rule behind an undecidable condition (the height of a
+    /// container, an unknown pseudo-class) sets it. The output has what holds without that rule,
+    /// or, where the capture shows that it applied, its value.
     pub undecidable_properties: BTreeMap<String, usize>,
     pub important_flattened_elements: usize,
     /// Property -> elements where the capture holds an empty value (a `var()` shorthand artifact).

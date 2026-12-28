@@ -48,7 +48,7 @@ here, not more.
 2. **Cascade** (`cascade.rs`, `media.rs`): importance, `style=""`, `@layer` order (normal and
    reversed for `!important`), specificity, source order, CSS nesting, `@media`/`@supports`
    evaluated against each snapshot's viewport and color scheme. Anything undecidable
-   (`@container`, `@scope`, vendor `@supports`, unknown pseudo-classes) is `Unknown`: the
+   (`@container` here, `@scope`, vendor `@supports`, unknown pseudo-classes) is `Unknown`: the
    rule never selects, and the properties it declares are marked *uncertain* and excluded
    from equality counts.
    `<link media>` conditions become an explicit `@media` wrapper in the rewritten file and make
@@ -208,7 +208,8 @@ Reported by every run (`gaps` in `tokens.report.json`): only the captured color 
 verified; resting states only (no hover/focus/open); lengths inside functions, percentages and
 viewport units are untouched; sRGB colors compare by 8-bit channels and alpha, lengths/line-height/opacity to four decimals, oklab/oklch to three, other numbers to six (merging and the equality check share this precision); inline `style` attributes, script-set styles, `@font-face`
 descriptors and `@property` registrations are not rewritten; shadow DOM and iframe surfaces are
-not covered; `@container`, `@scope` and vendor `@supports` conditions are undecided; hover/
+not covered; `@container` (which the style translation below does evaluate), `@scope` and vendor
+`@supports` conditions are undecided; hover/
 pointer media features assume a desktop capture (listed in the report).
 
 # Style translation: computed author styles to Tailwind utilities
@@ -392,7 +393,16 @@ The check found real problems while it was built (Tailwind's `-z-1` is `calc(1 *
 - `hover:` utilities and hover recipe states are wrapped in `@media (hover: hover)`; the
   original's sticky `:hover` on touch devices is not reproduced.
 - Viewport height, orientation, resolution and color scheme are those of the capture and are not
-  varied. Container queries are not evaluated (see *Undecidable conditions* below).
+  varied.
+- **Container queries.** Every element is resolved once for each size of its container that its
+  `@container` rules tell apart, at every width and in every state. The narrowest size gives the
+  classes without a variant, each wider one those behind `@min-[448px]:` (`@min-[448px]/name:` for a
+  named container), before any `min-[W]:` or `data-open:`; a plain-CSS recipe gets an `@container`
+  block. The container itself is `@container` or `@container/name`. The check compares every size.
+  A query without a container around it never holds, `not (…)` included. Not evaluated: conditions
+  on anything but the width (`min-height`, `style()`) or in units other than `px` and `rem`,
+  the second container of an element that asks two, the `::before` of an element that is its own container, and
+  elements that only another captured size has. Those are *undecidable conditions* (below).
 - **Motion.** `@media (prefers-reduced-motion: reduce)` is translated as a state: every element is
   resolved under reduced motion at each width interval and the difference becomes `motion-reduce:`
   utilities (or an `@media` block in a plain-CSS recipe), checked like the hover states. Tailwind
@@ -461,12 +471,12 @@ The check found real problems while it was built (Tailwind's `-z-1` is `calc(1 *
   (`recovered_from_computed`, `recovered_in_states`) and **not counted as verified** (the output
   carries the same text, so equality would be a self-comparison; `recovered_unverified`).
   Without a computed value the declaration is listed and omitted.
-- **Undecidable conditions.** Rules behind a condition a capture cannot decide (container queries,
-  `:lang()`, unknown pseudo-classes) are not translated. Their properties keep the value they have
+- **Undecidable conditions.** Rules behind a condition a capture cannot decide (the container queries
+  named above, `:lang()`, unknown pseudo-classes) are not translated. Their properties keep the value they have
   without the rule. Where the capture shows that the rule applied, they get its value instead: the
   element has that value, or it has a size although it has none without the rule. Either way the
-  look no longer changes with the container. Two cases are not recognized: a property that only
-  such a rule sets is not written, and the tracks of a grid (`grid-cols-1 @md:grid-cols-2`), which
+  look no longer changes with the condition. Two cases are not recognized: a property that only
+  such a rule sets is not written, and the tracks of a grid, which
   are captured as lengths, stay those without the rule. The properties are listed
   (`undecidable_properties`), the check skips them, and the report status is then
   `static_check_incomplete`.
