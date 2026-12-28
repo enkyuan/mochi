@@ -16,17 +16,20 @@ export interface StoredResult {
 }
 
 export interface IdempotencyStore {
+    /** `new` starts an attempt. It runs until `complete`, `release` or `markUnknown` says it ended. */
     begin(key: string, fingerprint: string, now: number, ttlMs: number): Promise<Begin>;
-    complete(key: string, fingerprint: string, result: StoredResult): Promise<void>;
+    /** The result is kept for the TTL from `now` on, however long the attempt took. */
+    complete(key: string, fingerprint: string, result: StoredResult, now: number): Promise<void>;
     /** The request provably never left the process: the key may be used again. */
     release(key: string, fingerprint: string): Promise<void>;
     /** The request may have been sent and the outcome is unknown. */
     markUnknown(key: string, fingerprint: string): Promise<void>;
     /**
      * Human reconciliation of an unknown outcome: `not-executed` frees the key, a stored
-     * result records what happened. Applies only to an `unknown` entry, or an `in-flight`
-     * one whose TTL has passed; a live in-flight request can never be reconciled.
-     * Nothing else can clear an unknown entry. This must never be reachable from the
+     * result records what happened and is kept for the TTL from `now` on. Applies only to an
+     * `unknown` entry, or an `in-flight` one whose TTL has passed. `not-executed` is refused
+     * while the attempt still runs, however late it is: it could yet execute, next to the new
+     * one. An attempt therefore needs a timeout of its own. Nothing else can clear an unknown entry. This must never be reachable from the
      * agent or tool surface: it is an operator action.
      */
     reconcile(key: string, fingerprint: string, outcome: "not-executed" | StoredResult, now: number): Promise<boolean>;
@@ -38,8 +41,11 @@ export async function requestFingerprint(actionId: string, args: unknown): Promi
 
 interface Entry {
     fingerprint: string;
+    ttlMs: number;
     expiresAt: number;
     state: "in-flight" | "unknown" | "completed";
+    /** The attempt has not ended, whatever the state says by now. */
+    isRunning: boolean;
     result?: StoredResult;
 }
 
@@ -51,27 +57,36 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
         // An entry that may have reached the server never silently expires into "new":
         // an expired in-flight or unknown entry stays blocked as unknown-outcome.
         if (e && e.expiresAt <= now && e.state !== "completed") e.state = "unknown";
-        if (e && (e.expiresAt > now || e.state === "unknown")) {
+        if (e && (e.expiresAt > now || e.state === "unknown" || e.isRunning)) {
             if (e.fingerprint !== fingerprint) return Promise.resolve({ state: "conflict" });
             if (e.state === "completed" && e.result) return Promise.resolve({ state: "completed", result: e.result });
             return Promise.resolve({ state: e.state === "unknown" ? "unknown-outcome" : "in-flight" });
         }
-        this.#m.set(key, { fingerprint, expiresAt: now + ttlMs, state: "in-flight" });
+        this.#m.set(key, { fingerprint, ttlMs, expiresAt: now + ttlMs, state: "in-flight", isRunning: true });
         return Promise.resolve({ state: "new" });
     }
 
-    complete(key: string, fingerprint: string, result: StoredResult): Promise<void> {
+    #record(e: Entry, result: StoredResult, now: number): void {
+        e.state = "completed";
+        e.result = result;
+        e.expiresAt = Math.max(e.expiresAt, now + e.ttlMs);
+    }
+
+    complete(key: string, fingerprint: string, result: StoredResult, now: number): Promise<void> {
         const e = this.#m.get(key);
         if (e && e.fingerprint === fingerprint) {
-            e.state = "completed";
-            e.result = result;
+            e.isRunning = false;
+            this.#record(e, result, now);
         }
         return Promise.resolve();
     }
 
     release(key: string, fingerprint: string): Promise<void> {
         const e = this.#m.get(key);
-        if (e && e.fingerprint === fingerprint && e.state === "in-flight") this.#m.delete(key);
+        if (e && e.fingerprint === fingerprint) {
+            e.isRunning = false;
+            if (e.state === "in-flight") this.#m.delete(key);
+        }
         return Promise.resolve();
     }
 
@@ -80,17 +95,18 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
         if (!e || e.fingerprint !== fingerprint) return Promise.resolve(false);
         const reconcilable = e.state === "unknown" || (e.state === "in-flight" && e.expiresAt <= now);
         if (!reconcilable) return Promise.resolve(false);
-        if (outcome === "not-executed") this.#m.delete(key);
-        else {
-            e.state = "completed";
-            e.result = outcome;
-        }
+        if (outcome !== "not-executed") this.#record(e, outcome, now);
+        else if (e.isRunning) return Promise.resolve(false);
+        else this.#m.delete(key);
         return Promise.resolve(true);
     }
 
     markUnknown(key: string, fingerprint: string): Promise<void> {
         const e = this.#m.get(key);
-        if (e && e.fingerprint === fingerprint && e.state === "in-flight") e.state = "unknown";
+        if (e && e.fingerprint === fingerprint) {
+            e.isRunning = false;
+            if (e.state === "in-flight") e.state = "unknown";
+        }
         return Promise.resolve();
     }
 }
@@ -128,7 +144,9 @@ export interface RunOptions<T> {
     readonly store: IdempotencyStore;
     readonly key: string;
     readonly fingerprint: string;
+    /** The time at the start; how long the attempts take is measured with `monotonicMs`. */
     readonly now: number;
+    readonly monotonicMs?: () => number;
     readonly ttlMs: number;
     readonly idempotent: boolean;
     readonly effect: Effect;
@@ -143,6 +161,8 @@ export interface RunOptions<T> {
  * is invoked at most once per key.
  */
 export async function runWithIdempotency<T>(opts: RunOptions<T>, attempt: (n: number) => Promise<AttemptOutcome<T>>): Promise<RunResult<T>> {
+    const mono = opts.monotonicMs ?? (() => performance.now());
+    const start = mono();
     const begin = await opts.store.begin(opts.key, opts.fingerprint, opts.now, opts.ttlMs);
     if (begin.state === "completed") return { kind: "replayed", result: begin.result };
     if (begin.state === "in-flight") return { kind: "refused", code: "idempotency-in-flight" };
@@ -162,7 +182,7 @@ export async function runWithIdempotency<T>(opts: RunOptions<T>, attempt: (n: nu
             return { kind: "executed", attempts: n, outcome: { ok: false, retryable: false, neverSent: false } };
         }
         if (outcome.ok) {
-            await opts.store.complete(opts.key, opts.fingerprint, opts.toStored(outcome.value));
+            await opts.store.complete(opts.key, opts.fingerprint, opts.toStored(outcome.value), opts.now + (mono() - start));
             return { kind: "executed", attempts: n, outcome };
         }
         if (shouldRetry({ idempotent: opts.idempotent, effect: opts.effect, attempt: n, maxAttempts: max, retryable: outcome.retryable })) {

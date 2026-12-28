@@ -106,8 +106,10 @@ export class InMemoryConsumedStore implements ConsumedStore {
     readonly #mono: () => number;
     /**
      * Retention runs on the store's own monotonic clock, never on the caller's `now`: a
-     * wall clock that steps back (NTP) or jumps forward (glitch, hostile input) can then
-     * neither revive a spent token nor flush the table.
+     * wall clock that jumps forward (glitch, hostile input) cannot flush the table, and one
+     * that steps back (NTP) cannot revive a spent token while it is remembered. That is for
+     * CONSUMED_RETENTION_MS or longer; after that, only a wall clock set back by more than
+     * CONSUMED_RETENTION_MS makes the token valid again, and this store accepts it once more.
      */
     constructor(monotonicMs: () => number = () => performance.now()) {
         this.#mono = monotonicMs;

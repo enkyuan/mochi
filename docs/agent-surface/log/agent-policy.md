@@ -165,7 +165,8 @@ request is a `conflict` and never runs. States: `new`, `in-flight`, `unknown-out
 `write-reversible` retry, only if the failure is marked retryable, up to `maxAttempts`
 (default 1: no retry unless asked). An attempt that throws, or fails after the request may
 have been sent, leaves `unknown-outcome` and blocks re-execution until the key expires or
-a human reconciles. Only a failure marked `neverSent` releases the key.
+a human reconciles. Only a failure marked `neverSent` releases the key. Section 14 says how long
+a result is kept, and when a human can free a key.
 
 ### 2.5 Receipts and redaction (`receipt.ts`, `redact.ts`)
 
@@ -427,7 +428,7 @@ several MEDIUM and LOW. Verdicts and decisions:
 | R2-7 / R3-11 | partly | Strict (`!'()*`), plus-for-space, lowercase and double-encoded forms; numbers redacted only on exact registered match or Luhn card shape (IIN 2-6). Known: ~10% of 13-digit integers starting 2-6 are Luhn-valid (epoch-ms after 2033-05); numeric secrets with leading zeros and HTML-entity encodings are not covered. |
 | R2-8 / R3-7 | confirmed | Latin inside CJK/Thai running text is not flagged; CJK/Thai/Hangul look-alikes of Latin letters (`〇 口 エ ㄒ ล ...`) are; more scripts listed; keycap emoji keep their selector. |
 | R2-9 / R3-3 | confirmed | `describeTool` reads every caller value exactly once into locals (getters/proxies tested). |
-| R2-10 / R3-5 | confirmed | `reconcile(key, fp, outcome, now)` applies only to `unknown` entries or `in-flight` ones past their TTL (a live request can never be reconciled, so no double execution). It is an operator action and must never be reachable from the agent/tool surface. |
+| R2-10 / R3-5 | confirmed | `reconcile(key, fp, outcome, now)` applies only to `unknown` entries or `in-flight` ones past their TTL (a live request can never be reconciled). An attempt can outlive its TTL, so that alone did not rule out double execution; see section 14. It is an operator action and must never be reachable from the agent/tool surface. |
 | R3-9 | partly right | `r2-surrogate-cut` is observable only in flags; `r2-robots-cut-surrogate` was not equivalent. Both mutants replaced; robots now cuts at a line boundary and a test pins it. Two mutants (`r2-robots-double-slash`, `r2-robots-backslash`) are equivalent after the post-resolution slash merge. |
 | R2-11 / R3-12 | confirmed | `mutate.ts` requires a *named failing test* for a kill (a crash is INVALID) and has a 120 s per-run timeout; tests no longer wrapped in `if (out)`. |
 
@@ -647,3 +648,22 @@ isolated cache): succeeds, "7 packages installed", no change to `bun.lock`
 (`@types/bun` 1.3.10, `fast-check` 4.5.3, `typescript` 5.9.3, all exact-pinned). Note: the
 sandbox needed `BUN_INSTALL_CACHE_DIR` pointed at a writable directory because the default
 cache is not writable here; that is an environment detail, not a project requirement.
+
+## 14. Entry 2026-12-28: model checking with TLA-ts
+
+`tla` 0.0.33 ran the real stores and the robots parser through every order of calls and passing time,
+within small bounds. Five findings, each repeated with the real code before it was fixed:
+
+| Finding | Fix |
+| --- | --- |
+| A result recorded by `reconcile` after the key had expired was forgotten at once, and the action ran again. So was the result of an attempt that took longer than the TTL. | A result is kept for the TTL from when it was recorded. **Interface change:** `complete` takes `now`; `runWithIdempotency` measures how long the attempts took (`monotonicMs`). |
+| `reconcile("not-executed")` freed an expired key while its attempt still hung: two attempts at once. | Refused until the attempt has ended. No expired entry gives way to a new attempt before that either. |
+| A `Sitemap` line between two user-agent lines ended the group, so a `Disallow` below did not apply (RFC 9309 2.2.4). | Only Allow, Disallow and Crawl-delay end the user-agent lines. After a Crawl-delay alone, the rules that follow are for the agents on both sides of it. |
+| A used confirmation is accepted again once the wall clock is set back by more than 24 h after the store forgot it. | Not changed: refusing would need a memory without end. The comment of `InMemoryConsumedStore` promised otherwise and now says so. |
+
+What follows for an executor: an attempt needs a timeout of its own. One that hangs for ever keeps its
+key; a human can still record a result, but cannot free the key.
+
+Results: `bun test` 418 pass; `tsc` clean; `bun run mutate` 249 of 250 killed. The last one,
+`r2-fe0f-linear`, makes the tests run past the limit of 120 s, so no test is named. Not reviewed by a
+second reader.

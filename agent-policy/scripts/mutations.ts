@@ -154,7 +154,7 @@ export const MUTATIONS: readonly Mutation[] = [
     { id: "review-read-only-private", file: "policy.ts", find: "if (req.mode === \"read-only\" && (req.requiresAuth !== false || req.credential !== undefined)) {", replace: "if (false) {" },
     { id: "review-read-only-credential", file: "policy.ts", find: "(req.requiresAuth !== false || req.credential !== undefined)", replace: "(req.requiresAuth === true)" },
     { id: "review-idem-unknown-forever", file: "idempotency.ts", find: "if (e && e.expiresAt <= now && e.state !== \"completed\") e.state = \"unknown\";", replace: "if (false) e.state = \"unknown\";" },
-    { id: "review-idem-unknown-blocks", file: "idempotency.ts", find: "if (e && (e.expiresAt > now || e.state === \"unknown\")) {", replace: "if (e && e.expiresAt > now) {" },
+    { id: "review-idem-unknown-blocks", file: "idempotency.ts", find: "if (e && (e.expiresAt > now || e.state === \"unknown\" || e.isRunning)) {", replace: "if (e && (e.expiresAt > now || e.isRunning)) {" },
     { id: "review-redact-bytes", file: "redact.ts", find: "if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return REDACTED;", replace: "if (false) return REDACTED;" },
     { id: "review-redact-numbers", file: "redact.ts", find: "return this.#raw.has(text) || this.#vars.includes(text) || card ? REDACTED : value;", replace: "return value;" },
     { id: "review-redact-form-encoding", file: "redact.ts", find: "for (const form of [e, e.replaceAll(\"%20\", \"+\")]) {", replace: "for (const form of [e]) {" },
@@ -276,4 +276,14 @@ export const MUTATIONS: readonly Mutation[] = [
     { id: "r8-unbounded-finite", file: "hidden.ts", find: "const UNBOUNDED = 1e12;", replace: "const UNBOUNDED = Infinity;" },
     { id: "r8-min-window-7", file: "hidden.ts", find: "const MIN_WINDOW = 8;", replace: "const MIN_WINDOW = 7;" },
     { id: "r8-min-window-9", file: "hidden.ts", find: "const MIN_WINDOW = 8;", replace: "const MIN_WINDOW = 9;" },
+    // found by model checking
+    { id: "tla-idem-kept-from-recording", file: "idempotency.ts", find: "e.expiresAt = Math.max(e.expiresAt, now + e.ttlMs);", replace: "" },
+    { id: "tla-idem-not-shortened", file: "idempotency.ts", find: "Math.max(e.expiresAt, now + e.ttlMs)", replace: "now + e.ttlMs" },
+    { id: "tla-idem-elapsed", file: "idempotency.ts", find: "opts.now + (mono() - start)", replace: "opts.now" },
+    { id: "tla-idem-freed-while-running", file: "idempotency.ts", find: "else if (e.isRunning) return Promise.resolve(false);", replace: "" },
+    { id: "tla-idem-expired-while-running", file: "idempotency.ts", find: " || e.isRunning)) {", replace: ")) {" },
+    { id: "tla-robots-other-records", file: "robots.ts", find: '!["allow", "disallow", "crawl-delay"].includes(field)', replace: "false" },
+    { id: "tla-robots-delay-ends-group", file: "robots.ts", find: "cur && !hasRule ? cur.rules : []", replace: "[]" },
+    { id: "tla-robots-rule-ends-group", file: "robots.ts", find: "hasRule = true;", replace: "" },
+    { id: "tla-robots-next-group", file: "robots.ts", find: "                hasRule = false;\n", replace: "" },
 ];
