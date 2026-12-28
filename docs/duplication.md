@@ -115,6 +115,9 @@ change makes it better, record the new value.
 - How a page moves between two places, the keyboard, forms, and a second click on the same control. The
   places it stops at are compared once everything there has come to rest.
 - Controls and links inside a menu that has to open. Only what shows at first is tried.
+- What goes on moving by itself is seen at another moment on each site when one takes longer to scroll
+  to a place, as sites with smooth scrolling do. Thin lines that turn then count as different although
+  the copy moves as the original does.
 - A hover or a click that changes only the control itself, such as its colour, or less than 1% of the
   viewport, and neither words, state nor address.
 - The look after an action on a page that never comes to rest, such as one with a video. Words,

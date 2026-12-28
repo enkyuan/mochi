@@ -83,6 +83,18 @@ fn drawing_of(doc: &Doc, node: NodeId) -> Option<NodeId> {
     around.last().or(own)
 }
 
+/// What `shapes.ts` calls a shape: its tag, and the how many-th in its drawing it is.
+pub fn name_in(doc: &Doc, drawing: NodeId, at: NodeId) -> String {
+    let tag = &doc.nodes[at].tag;
+    if at == drawing {
+        return tag.clone();
+    }
+    let same = (drawing + 1..=at)
+        .filter(|n| doc.nodes[*n].tag == *tag)
+        .filter(|n| doc.ancestors(*n).any(|a| a == drawing));
+    format!("{tag} {}", same.count())
+}
+
 /// What differs at another size: `to` says which node of the primary each of its nodes is.
 pub fn compare(
     doc: &Doc,
@@ -95,7 +107,7 @@ pub fn compare(
         let Some(at) = to[node].filter(|n| *n < doc.at_rest) else {
             continue;
         };
-        let (Some((tag, has)), Some((_, had))) = (element(own), element(&primary.nodes[at])) else {
+        let (Some((_, has)), Some((_, had))) = (element(own), element(&primary.nodes[at])) else {
             continue;
         };
         let Some(drawing) = drawing_of(doc, at) else {
@@ -110,16 +122,9 @@ pub fn compare(
         if differs.is_empty() {
             continue;
         }
-        let name = match at == drawing {
-            true => tag.to_owned(),
-            false => {
-                let same = (drawing + 1..=at)
-                    .filter(|n| doc.nodes[*n].tag == tag)
-                    .filter(|n| doc.ancestors(*n).any(|a| a == drawing));
-                format!("{tag} {}", same.count())
-            }
-        };
-        out.entry(drawing).or_default().insert(name, differs);
+        out.entry(drawing)
+            .or_default()
+            .insert(name_in(doc, drawing, at), differs);
     }
     out
 }

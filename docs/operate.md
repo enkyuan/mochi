@@ -116,8 +116,8 @@ and writes down which elements look different, how long that took to begin and t
 canvas draws. `--no-scroll`, for `clone` and for `operate`, leaves it out. `mochi operate <capture>
 --controls 0` does only this.
 
-One page at one size gets six minutes for the way down and two for the way back. A page that needs
-more is recorded as far as it went, with `whole: false`. Pages are scrolled one after the other,
+One page at one size gets six minutes for the way down, up to 100 seconds more for drawings that go
+on moving, and two minutes for the way back. A page that needs more is recorded as far as it went, with `whole: false`. Pages are scrolled one after the other,
 since time is measured.
 
 Before it scrolls, mochi waits for as long as the longest timer of the page between one and ten
@@ -134,6 +134,7 @@ the rest is left out (`too_much`).
 | `tracks` | A property of an element, or a custom property that a script writes on it: the value at each place where it changed, on the way `down` and `up`, with the milliseconds of `delay` and `duration`; `kept` where an animation keeps the value when it is over |
 | `boxes` | Where these elements and the ones around them stand while the page is at its top |
 | `canvases` | What each canvas showed: `frames` of shapes at places of the page, or a `picture` and `why` there are no shapes. `alive` ones move by themselves: this is one moment of them |
+| `moving` | The drawings (`<svg>`) that a script goes on moving although nobody scrolls: from which place `y` on, and what each shape does until that repeats. No `parts` where nobody found out how it does |
 | `bottom`, `whole`, `back` | How far the page was scrolled, whether that is its end, and whether it was scrolled back to its top |
 | `restless` | How many properties change all the time, whether somebody scrolls or not. They are left out |
 
@@ -143,8 +144,15 @@ WebGL, pictures, text, gradients, filters, `evenodd` and clipping are not shapes
 kept as a picture of how it was when it first came into sight. The browser gives nobody a picture of
 a canvas with an image of another site on it, so that one stays empty, and the report says why.
 
-What is not seen: elements that a script adds or removes on the way, texts that count up, changes
-of `::before` and `::after`, what depends on how fast somebody scrolls, round corners where lines on
+Drawings that go on moving are looked at every 40 milliseconds until they repeat, for 24 seconds at
+most, and 100 for all those of a page. Rays that turn look the same as soon as each is where the
+next one was, so they repeat long before a turn is done. Dots that come and go repeat when they come
+again, or a little later, when the lines that they run on are back in place. Shapes that the page
+adds for it, such as those dots, are recorded with their paint. A drawing
+stands still if more than 400 shapes move or an element other than a shape is among them.
+
+What is not seen: other elements that a script adds or removes on the way, texts that count up,
+changes of `::before` and `::after`, what depends on how fast somebody scrolls, round corners where lines on
 a canvas meet, and what a page scrolls inside of it.
 
 ## What it does not see

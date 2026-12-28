@@ -5,7 +5,7 @@ use mochi::{
     crawl,
     evidence::{
         self, Content, Viewport,
-        motion::{Motion, Track},
+        motion::{Motion, Moving, Track},
     },
     operate,
     semantic::project::{Framework, Options, Project, StyleSource, assemble},
@@ -348,4 +348,78 @@ fn check_odd(url: &str) {
     let card = card.split("\n}").next().unwrap();
     let has = [tag, card].map(|text| text.contains("motion=\"rise"));
     assert!(has.contains(&true), "{tag} {card}");
+}
+
+/// Rays that turn with a dot on each, dots that run along lines, and one that never comes back.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires Chromium; explicit opt-in never downloads"]
+async fn drawings_that_go_on_moving_are_recorded_until_they_repeat() {
+    let url = serve(site()).await;
+    let done = tokio::task::spawn_blocking(move || check_moving(&url));
+    done.await.unwrap();
+}
+
+fn check_moving(url: &str) {
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("moving");
+    clone(&format!("{url}scroll/moving/"), &out);
+    let near = |value: f64, wanted: f64| (value - wanted).abs() <= 0.03 * wanted;
+    for size in SIZES {
+        let page = Page::load(&out, size);
+        assert!(page.motion.issues.is_empty(), "{:?}", page.motion.issues);
+        // None of it is an effect of scrolling.
+        assert_eq!(page.motion.tracks.len(), 0, "{size}");
+        let of = |class: &str| {
+            let own = |m: &&Moving| page.called(m.node.unwrap()) == class;
+            let mut all = page.motion.moving.iter().filter(own);
+            let one = all.next().unwrap_or_else(|| panic!("{size}: {class}"));
+            assert!(all.next().is_none(), "{size}: {class} twice");
+            &one.parts
+        };
+        // A turn takes 16 seconds, but two of eight rays later it looks the same.
+        let (lines, dots): (Vec<_>, Vec<_>) =
+            of("rays").iter().partition(|part| part.node.is_some());
+        assert!(lines.len() >= 8 && dots.len() >= 5, "{size}");
+        let turn = lines[0].every;
+        assert!(near(turn, 2000.0), "{size}: {turn}");
+        assert!(lines.iter().all(|part| part.every == turn));
+        // A dot would come again after 2.5 seconds, when its ray is somewhere else.
+        for dot in dots {
+            assert_eq!(dot.every, 2.0 * turn, "{size}");
+            let own = dot.own.as_ref().unwrap();
+            assert_eq!(
+                (own.tag.as_str(), own.look["r"].as_str()),
+                ("circle", "2px")
+            );
+            assert_eq!(own.look["fill"], "rgb(194, 65, 12)");
+            assert!(!own.look.contains_key("opacity"), "it is moved");
+        }
+        // Each of these comes again when its own line is done.
+        let mut every: Vec<f64> = of("lines").iter().map(|part| part.every).collect();
+        every.sort_by(f64::total_cmp);
+        assert!(
+            near(every[0], 2000.0) && near(every[1], 3200.0),
+            "{every:?}"
+        );
+        assert!(of("wanders").is_empty(), "{size}");
+    }
+    let written = project(&out);
+    let text = |path: &str| String::from_utf8_lossy(&written.files[path]).into_owned();
+    let motions = text("src/motion/scroll-moving.ts");
+    println!("{motions}");
+    assert!(motions.contains("export const moving: Record<string, Moving>"));
+    assert!(!motions.contains("wanders"), "{motions}");
+    assert!(text("src/pages/scroll-moving.tsx").contains("useMoving(moving)"));
+    assert!(written.files.contains_key("src/lib/moving.ts"));
+    let rays: serde_json::Value =
+        serde_json::from_str(&text("public/drawings/scroll-moving-rays-moving-375.json")).unwrap();
+    let parts = rays.as_array().unwrap();
+    assert!(parts.iter().any(|p| p["shape"] == "path 1"), "{rays}");
+    assert!(
+        parts.iter().any(|p| p["added"]["inside"] == "svg"),
+        "{rays}"
+    );
+    let gaps = &written.report.gaps;
+    let still = |g: &&String| g.contains("go on moving without coming back");
+    assert_eq!(gaps.iter().filter(still).count(), 2, "{gaps:?}");
 }

@@ -279,6 +279,12 @@ A canvas has `data-drawing`, and `src/lib/drawing.ts` draws it from `public/draw
 of shapes for each captured size, with frames at places of the page and the shapes on their way
 between two of them, or a picture where the original draws what shapes cannot say.
 
+A drawing (`<svg>`) that goes on moving has `data-moving`, and `src/lib/moving.ts` plays it once the
+page is where it began to move on the original, over and over, while it is in sight. What its shapes
+do is in `public/drawings/` too, for each captured size. It stands still for visitors who ask for
+less motion, at a size where it stood still, and where nobody found out how it repeats; the report
+says the last.
+
 The markup is that of one captured size, the widest. Where a script draws the lines of an `<svg>` for
 the size of the window, `src/data/<page>-shapes.json` holds what is different at the others, by
 drawing (`data-shapes`), width and shape (`path 3` is the third one), and `src/lib/shapes.ts` writes
@@ -293,8 +299,9 @@ other classes at another size is the same if it says the same or has most classe
 that is not clear it is shown rather than hidden.
 
 Limits: a rule for hovering that asks for a class only a script adds, such as `.card.in:hover`, is
-not translated. A container of the page with its own scrollbar has no motions. Easing is `ease-out` everywhere, because only the beginning and the end of a change are
-recorded. A canvas that moves by itself shows one moment. A WebGL scene is a picture. Between two
+not translated. A container of the page with its own scrollbar has no motions. Easing is `ease-out`
+everywhere, because only the beginning and the end of a change are recorded. A canvas that moves by itself shows one moment, and so do elements other than the shapes of
+a drawing that a script moves without scrolling. A WebGL scene is a picture. Between two
 captured widths a page moves as at the smaller one, up to the breakpoint next to the middle.
 
 ### Inventory the IR could not map (per route, widest viewport)

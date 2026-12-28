@@ -5,8 +5,8 @@ import { launch, loadPlaywright } from "../src/parity/driver";
 
 const lib = resolve(import.meta.dir, "../../src/semantic/motion");
 
-/** `useMotion` as a script that starts it at once: React would do that when the page is there. */
-async function script(motions: object) {
+/** A hook as a script that starts it at once: React would do that when the page is there. */
+async function script(motions: object, hook = "useMotion", file = "motion") {
     const built = await Bun.build({
         entrypoints: ["page"],
         plugins: [
@@ -18,7 +18,7 @@ async function script(motions: object) {
                         build.onLoad({ filter, namespace: "virtual" }, () => ({ contents, loader: "js" }));
                     };
                     virtual(/^react$/, "export const useEffect = (run) => void run()");
-                    virtual(/^page$/, `import { useMotion } from "${lib}/motion.ts"; useMotion(${JSON.stringify(motions)})`);
+                    virtual(/^page$/, `import { ${hook} } from "${lib}/${file}.ts"; ${hook}(${JSON.stringify(motions)})`);
                 },
             },
         ],
@@ -73,5 +73,77 @@ header { position: fixed; top: 0 }</style><header data-motion="away">Shop</heade
             ["0", "1"],
             ["1", "0"],
         ]);
+    });
+});
+
+describe("a drawing that goes on moving", () => {
+    const markup = `<style>body { margin: 0; height: 3000px } div { position: absolute; top: 1000px }</style>
+<div data-scene="story"><svg data-moving="rays" viewBox="0 0 100 100" width="100" height="100"><g><path d="M 0 0 H 10"/></g><path d="M 0 0 H 20"/></svg></div>`;
+    // The line gets longer for a second, and starts anew. The dot is there for the middle of that.
+    const parts = [
+        { shape: "path 2", names: ["d"], from: 0, every: 1000, frames: [[0, ["M 0 0 H 20"]], [1000, ["M 0 0 H 120"]]] },
+        {
+            added: { inside: "g 1", tag: "path", look: { fill: "red", d: "M 0 0 H 1" } },
+            names: ["style opacity"], from: 250, every: 1000,
+            frames: [[250, ["0"]], [300, ["1"]], [700, ["1"]], [750, ["0"]]],
+        },
+    ];
+    async function open(sizes: object, reducedMotion: "reduce" | "no-preference" = "no-preference") {
+        if (!browser) throw new Error(reason);
+        const page = await browser.newPage({ viewport: { width: 800, height: 600 }, reducedMotion });
+        await page.route("http://site.test/**", (route: any) =>
+            route.request().url().endsWith("/rays.json")
+                ? route.fulfill({ json: parts })
+                : route.fulfill({ contentType: "text/html", body: markup }),
+        );
+        await page.goto("http://site.test/");
+        await page.addScriptTag({ content: await script({ rays: { scene: "story", sizes } }, "useMoving", "moving") });
+        const lines = () =>
+            page.evaluate(() => [...document.querySelectorAll("path")].map((path) => Number(path.getAttribute("d")!.split("H ")[1])));
+        return { page, lines };
+    }
+
+    t("begins at its place, comes back to where it was, and stops out of sight", async () => {
+        const { page, lines } = await open({ 0: [-0.5, "/rays.json"] });
+        try {
+            await page.evaluate(() => scrollTo(0, 600));
+            await page.waitForTimeout(300);
+            // The dot is added to the group, and the names go on meaning the same shapes.
+            expect(await lines()).toEqual([10, 1, 20]);
+            await page.evaluate(() => scrollTo(0, 800));
+            const seen: number[] = [];
+            const shown = new Set<string>();
+            for (let i = 0; i < 40; i++) {
+                await page.waitForTimeout(50);
+                seen.push((await lines())[2]);
+                shown.add(await page.evaluate(() => (document.querySelector("[data-added]") as SVGElement).style.opacity));
+            }
+            const falls = seen.filter((long, i) => i > 0 && long < seen[i - 1]).length;
+            expect(falls).toBeGreaterThanOrEqual(1);
+            expect(falls).toBeLessThanOrEqual(4);
+            expect(Math.max(...seen)).toBeGreaterThan(90);
+            expect(Math.max(...seen)).toBeLessThanOrEqual(120);
+            expect(shown.has("0") && shown.has("1")).toBe(true);
+            await page.evaluate(() => scrollTo(0, 0));
+            await page.waitForTimeout(200);
+            const still = await lines();
+            await page.waitForTimeout(200);
+            expect(await lines()).toEqual(still);
+        } finally {
+            await page.close();
+        }
+    });
+
+    t("stands still where nothing is known, and for those who asked for less motion", async () => {
+        for (const [sizes, wish] of [[{ 0: null }, "no-preference"], [{ 0: [-1, "/rays.json"] }, "reduce"]] as const) {
+            const { page, lines } = await open(sizes, wish);
+            try {
+                await page.evaluate(() => scrollTo(0, 800));
+                await page.waitForTimeout(400);
+                expect(await lines()).toEqual([10, 20]);
+            } finally {
+                await page.close();
+            }
+        }
     });
 });

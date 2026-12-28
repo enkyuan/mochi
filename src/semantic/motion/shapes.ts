@@ -22,9 +22,10 @@ function change(shape: SVGElement, attributes: Record<string, string>): Record<s
   return before
 }
 
-function shapeOf(drawing: SVGElement, name: string): SVGElement | undefined {
+/** The shape of a drawing that goes by a name. Those that `moving.ts` adds have none. */
+export function shapeOf(drawing: SVGElement, name: string): SVGElement | undefined {
   const [tag, place] = name.split(' ')
-  return place ? drawing.querySelectorAll<SVGElement>(tag)[Number(place) - 1] : drawing
+  return place ? drawing.querySelectorAll<SVGElement>(`${tag}:not([data-added])`)[Number(place) - 1] : drawing
 }
 
 function fit(drawings: Drawings): () => void {

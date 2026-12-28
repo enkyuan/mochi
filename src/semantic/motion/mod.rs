@@ -75,6 +75,15 @@ pub struct Drawn {
     pub sizes: Vec<(u32, Place, evidence::motion::Canvas)>,
 }
 
+/// A drawing that goes on moving.
+pub struct Moving {
+    pub page: usize,
+    pub node: NodeId,
+    pub scene: Option<NodeId>,
+    /// The width of the window, where the scene stands in it, and what was seen.
+    pub sizes: Vec<(u32, Place, evidence::motion::Moving)>,
+}
+
 /// By the width of the window, the files of a `<source>` that is only there.
 type Files = Vec<(u32, Option<String>)>;
 
@@ -83,6 +92,9 @@ type Files = Vec<(u32, Option<String>)>;
 pub struct Found {
     pub moves: Vec<Moves>,
     pub drawn: Vec<Drawn>,
+    pub moving: Vec<Moving>,
+    /// The sizes that the page was scrolled at.
+    pub widths: Vec<u32>,
     pub shaped: Vec<Shaped>,
     /// Pictures that show another file at another size, with that size.
     pub pictures: Vec<(NodeId, Files)>,
@@ -171,6 +183,7 @@ pub fn find(
     let mut found = Found::default();
     let mut seen: Vec<(u32, Seen)> = Vec::new();
     let mut canvases: BTreeMap<NodeId, Vec<(u32, evidence::motion::Canvas)>> = BTreeMap::new();
+    let mut moving: BTreeMap<NodeId, Vec<(u32, evidence::motion::Moving)>> = BTreeMap::new();
     let mut changes: Changes = BTreeMap::new();
     let mut shaped: BTreeMap<NodeId, BTreeMap<_, _>> = BTreeMap::new();
     let mut pictures: BTreeMap<NodeId, BTreeMap<u32, String>> = BTreeMap::new();
@@ -250,6 +263,33 @@ pub fn find(
                 None => lost += 1,
             }
         }
+        let still = motion.moving.iter().filter(|m| m.parts.is_empty()).count();
+        if still > 0 {
+            found.gaps.push(format!(
+                "motion: at {width} pixels {still} drawings go on moving without coming back to where they were, and stand still in the project"
+            ));
+        }
+        for one in motion.moving.iter().filter(|m| !m.parts.is_empty()) {
+            let here = |node: usize| to[node].filter(|n| *n < doc.at_rest);
+            let Some(node) = one.node.and_then(here) else {
+                lost += 1;
+                continue;
+            };
+            let mut one = one.clone();
+            let had = one.parts.len();
+            one.parts.retain_mut(|part| {
+                part.node = part.node.and_then(here);
+                if let Some(own) = &mut part.own {
+                    let Some(inside) = here(own.inside) else {
+                        return false;
+                    };
+                    own.inside = inside;
+                }
+                part.node.is_some() || part.own.is_some()
+            });
+            lost += had - one.parts.len();
+            moving.entry(node).or_default().push((width, one));
+        }
         seen.push((width, Seen::of(&motion, capture, &to, doc)));
     }
     widths.sort_unstable();
@@ -269,33 +309,50 @@ pub fn find(
         ));
     }
     seen.sort_by_key(|(width, _)| *width);
+    found.widths = seen.iter().map(|(width, _)| *width).collect();
     measure_together(&seen, &mut changes);
     found.moves = moves(page, doc, primary.1, &seen, changes);
-    for (node, mut sizes) in canvases {
-        sizes.sort_by_key(|(width, _)| *width);
-        let scene = scenes::around(
-            doc,
-            node,
-            &seen,
-            &sizes.iter().map(|s| s.0).collect::<Vec<_>>(),
-        );
-        let place = |width: u32| {
-            let seen = &seen.iter().find(|(w, _)| *w == width)?.1;
-            Some(match scene {
-                Some(scene) => seen.places.get(&scene)?.clone(),
-                None => Place::page(),
-            })
-        };
-        let sizes =
-            (sizes.into_iter()).filter_map(|(width, canvas)| Some((width, place(width)?, canvas)));
+    for (node, sizes) in canvases {
+        let (scene, sizes) = placed(doc, node, &seen, sizes);
         found.drawn.push(Drawn {
             page,
             node,
             scene,
-            sizes: sizes.collect(),
+            sizes,
+        });
+    }
+    for (node, sizes) in moving {
+        let (scene, sizes) = placed(doc, node, &seen, sizes);
+        found.moving.push(Moving {
+            page,
+            node,
+            scene,
+            sizes,
         });
     }
     Ok(found)
+}
+
+/// What was seen of something at each width, with where the scene around it stands there.
+fn placed<T>(
+    doc: &Doc,
+    node: NodeId,
+    seen: &[(u32, Seen)],
+    mut sizes: Vec<(u32, T)>,
+) -> (Option<NodeId>, Vec<(u32, Place, T)>) {
+    sizes.sort_by_key(|(width, _)| *width);
+    let widths: Vec<u32> = sizes.iter().map(|s| s.0).collect();
+    let scene = scenes::around(doc, node, seen, &widths);
+    let place = |width: u32| {
+        let seen = &seen.iter().find(|(w, _)| *w == width)?.1;
+        Some(match scene {
+            Some(scene) => seen.places.get(&scene)?.clone(),
+            None => Place::page(),
+        })
+    };
+    let sizes = sizes.into_iter();
+    let sizes = sizes.filter_map(|(width, one)| Some((width, place(width)?, one)));
+    (scene, sizes.collect())
 }
 
 /// By element, property and which part of what that does.

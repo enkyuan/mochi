@@ -823,7 +823,11 @@ impl<'a> Session<'a> {
         };
         let scrolls = self.scrolls;
         let line = &mut self.page.insert(open).line;
-        let scripts = [Some(SCRIPT), scrolls.then_some(scroll::SCRIPT)];
+        let scripts = [
+            Some(SCRIPT),
+            scrolls.then_some(scroll::SCRIPT),
+            scrolls.then_some(scroll::MOVING),
+        ];
         // The one that listens to the canvases comes first.
         for source in scripts.into_iter().rev().flatten() {
             line.call(

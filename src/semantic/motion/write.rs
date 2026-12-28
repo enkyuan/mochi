@@ -1,8 +1,8 @@
 //! Writes the motions of all pages: one name for elements that move alike, on whichever page.
 use super::course::Back;
 use super::scenes::Scene;
-use super::{Drawn, Found, Look, Moves, NEAR, Play, Taken, Way, shapes, value};
-use crate::evidence::motion::{Canvas, Part, Shape};
+use super::{Drawn, Found, Look, Moves, Moving, NEAR, Play, Taken, Way, shapes, value};
+use crate::evidence::motion::{Canvas, MovingPart, Part, Shape};
 use crate::semantic::components::words;
 use crate::semantic::emit::{prop_key, style_key, ts_string_lit as ts_string};
 use crate::semantic::ir::{Doc, NodeId};
@@ -16,6 +16,7 @@ const SCROLL: &str = include_str!("scroll.ts");
 const MOTION: &str = include_str!("motion.ts");
 const DRAWING: &str = include_str!("drawing.ts");
 const SHAPES: &str = include_str!("shapes.ts");
+const MOVING: &str = include_str!("moving.ts");
 /// The most lines of a file, with room for its head.
 const LINES: usize = 270;
 
@@ -288,6 +289,21 @@ pub fn write(
             .attributes
             .push((drawn.node, "data-drawing".into(), name));
     }
+    let mut taken_moving = Taken::default();
+    let mut moving: Vec<Vec<String>> = vec![Vec::new(); pages.len()];
+    for one in found.iter().flat_map(|f| &f.moving) {
+        let (ns, doc) = pages[one.page];
+        let name = taken_moving.name(&[canvas_name(doc, one.node)]);
+        let scene = one.scene.map_or(Scene::Page, Scene::Element);
+        let scene = scene_name(one.page, one.node, scene).context("the scene of a drawing")?;
+        let from = |width: u32| from(one.page, width);
+        let widths = &found[one.page].widths;
+        let text = keep_moving((&name, ns), doc, one, &scene, widths, &from, &mut out.files)?;
+        moving[one.page].push(text);
+        out.pages[one.page]
+            .attributes
+            .push((one.node, "data-moving".into(), name));
+    }
     for (page, found) in found.iter().enumerate() {
         for (picture, sizes) in &found.pictures {
             let mut sizes: Vec<_> = sizes.iter().map(|(w, f)| (from(page, *w), f)).collect();
@@ -335,10 +351,11 @@ pub fn write(
     }
     let any_motion = !shared.is_empty() || of_page.iter().any(|m| !m.is_empty());
     let any_drawing = drawings.iter().any(|d| !d.is_empty());
+    let any_moving = moving.iter().any(|m| !m.is_empty());
     let mut put = |path: &str, text: String| {
         out.files.insert(path.into(), text.into_bytes());
     };
-    if any_motion || any_drawing {
+    if any_motion || any_drawing || any_moving {
         put("src/lib/scroll.ts", SCROLL.into());
     }
     if any_motion {
@@ -346,6 +363,10 @@ pub fn write(
     }
     if any_drawing {
         put("src/lib/drawing.ts", DRAWING.into());
+    }
+    if any_moving {
+        put("src/lib/moving.ts", MOVING.into());
+        put("src/lib/shapes.ts", SHAPES.into());
     }
     const TYPES: &str = "import type { Motions } from '@/lib/motion'\n";
     if !shared.is_empty() {
@@ -360,7 +381,8 @@ pub fn write(
     for (page, ((ns, _), motions)) in pages.iter().zip(&of_page).enumerate() {
         let has_motion = !motions.is_empty() || shares.contains(&page);
         let drawn = &drawings[page];
-        if !has_motion && drawn.is_empty() {
+        let moved = &moving[page];
+        if !has_motion && drawn.is_empty() && moved.is_empty() {
             continue;
         }
         let mut head = String::new();
@@ -370,6 +392,11 @@ pub fn write(
             head.push_str("import type { Drawn } from '@/lib/drawing'\n");
             what.push("drawings");
             body.push_str(&format!("\n/** What the canvases show. */\nexport const drawings: Record<string, Drawn> = {{\n{}}}\n", drawn.concat()));
+        }
+        if !moved.is_empty() {
+            head.push_str("import type { Moving } from '@/lib/moving'\n");
+            what.push("moving");
+            body.push_str(&format!("\n/** What goes on moving in the drawings. */\nexport const moving: Record<string, Moving> = {{\n{}}}\n", moved.concat()));
         }
         if has_motion {
             head.push_str(TYPES);
@@ -403,6 +430,11 @@ pub fn write(
             page.imports
                 .push("import { useDrawings } from '@/lib/drawing'".into());
             page.hooks.push("useDrawings(drawings)".into());
+        }
+        if !moved.is_empty() {
+            page.imports
+                .push("import { useMoving } from '@/lib/moving'".into());
+            page.hooks.push("useMoving(moving)".into());
         }
         if has_motion {
             page.imports
@@ -497,8 +529,10 @@ fn name_scenes(pages: &[(&str, &Doc)], found: &[Found]) -> BTreeMap<(usize, Node
         };
         let moves = found.moves.iter().map(move |m| (m.node, element(m.scene)));
         let drawn = found.drawn.iter().map(|d| (d.node, d.scene));
+        let moving = found.moving.iter().map(|m| (m.node, m.scene));
         moves
             .chain(drawn)
+            .chain(moving)
             .filter_map(|(node, scene)| Some((node, scene.filter(|s| *s != node)?)))
     };
     // `page` is where a page starts, `whole-page` all of it.
@@ -835,6 +869,67 @@ fn draw(
         }
     }
     Ok(out)
+}
+
+// ----- drawings that go on moving -------------------------------------------------------------
+
+/// Nobody stops where a drawing begins to move: it was seen up to 50 pixels later.
+const LATE: f64 = 25.0;
+
+/// The files of a drawing (`name`: its own, and that of its page), and what the page says about
+/// them. `widths`: every size that the page was scrolled at.
+fn keep_moving(
+    (name, ns): (&str, &str),
+    doc: &Doc,
+    moving: &Moving,
+    scene: &str,
+    widths: &[u32],
+    from: &dyn Fn(u32) -> u32,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<String> {
+    let mut out = format!(
+        "  {}: {{\n    scene: {},\n    sizes: {{\n",
+        prop_key(name),
+        ts_string(scene)
+    );
+    let mut before = false;
+    for width in widths {
+        let seen = moving.sizes.iter().find(|(w, ..)| w == width);
+        let Some((_, place, seen)) = seen else {
+            // What it does at the size before is not known for this one.
+            if before {
+                out.push_str(&format!("      {}: null,\n", from(*width)));
+            }
+            before = false;
+            continue;
+        };
+        before = true;
+        let path = format!("drawings/{ns}-{name}-moving-{width}.json");
+        let parts: Vec<Json> = (seen.parts.iter())
+            .map(|p| moving_part(doc, moving.node, p))
+            .collect();
+        files.insert(format!("public/{path}"), serde_json::to_vec(&parts)?);
+        let at = place.at((seen.y - LATE).max(0.0));
+        let at = (at * 1000.0).round() / 1000.0;
+        let file = ts_string(&format!("/{path}"));
+        out.push_str(&format!("      {}: [{at}, {file}],\n", from(*width)));
+    }
+    out.push_str("    },\n  },\n");
+    Ok(out)
+}
+
+/// A shape as `moving.ts` reads it.
+fn moving_part(doc: &Doc, drawing: NodeId, part: &MovingPart) -> Json {
+    let mut out = json!({
+        "names": part.names, "from": part.from, "every": part.every, "frames": part.frames,
+    });
+    if let Some(node) = part.node {
+        out["shape"] = json!(shapes::name_in(doc, drawing, node));
+    } else if let Some(own) = &part.own {
+        let inside = shapes::name_in(doc, drawing, own.inside);
+        out["added"] = json!({ "inside": inside, "tag": own.tag, "look": own.look });
+    }
+    out
 }
 
 /// What a shape is painted with, and whether its lines are closed.

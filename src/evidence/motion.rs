@@ -5,6 +5,33 @@ use super::{operated::Source, *};
 /// The most looks and canvases of one page.
 const MAX_TRACKS: usize = 20_000;
 const MAX_CANVASES: usize = 64;
+const MAX_MOVING: usize = 64;
+/// The most shapes and frames of a drawing that moves.
+const MAX_PARTS: usize = 400;
+const MAX_FRAMES: usize = 4000;
+/// What a page can add to a drawing.
+const SHAPES: [&str; 7] = [
+    "path", "circle", "ellipse", "line", "rect", "polyline", "polygon",
+];
+/// The attributes that say where a shape is. Everything else that moves is a style.
+const GEOMETRY: [&str; 16] = [
+    "d",
+    "points",
+    "cx",
+    "cy",
+    "r",
+    "rx",
+    "ry",
+    "x",
+    "y",
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "width",
+    "height",
+    "transform",
+];
 
 /// The codes of the issues that say why nothing is known of a page.
 pub const FAILED: &str = "not_scrolled";
@@ -29,6 +56,9 @@ pub struct Motion {
     /// Where the elements of the tracks stand, and those around them, with the page at its top.
     pub boxes: Vec<Place>,
     pub canvases: Vec<Canvas>,
+    /// Drawings (`<svg>`) that a script goes on moving, whether somebody scrolls or not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moving: Vec<Moving>,
     /// Properties that change all the time, whether somebody scrolls or not. They are left out.
     pub restless: usize,
     pub issues: Vec<Issue>,
@@ -117,6 +147,81 @@ pub enum Part {
     },
 }
 
+/// A drawing that goes on moving, and how that repeats.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Moving {
+    /// The `<svg>`; `None` for one that the page added.
+    pub node: Option<usize>,
+    /// How far the page was scrolled when it began.
+    pub y: f64,
+    /// None where nobody found out how it repeats.
+    pub parts: Vec<MovingPart>,
+}
+
+/// What a shape does from when the page was scrolled to where its drawing begins to move. It comes to
+/// the end of its frames, waits, and goes on where it was at `from`, once every so many milliseconds.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MovingPart {
+    pub node: Option<usize>,
+    /// For a shape that the page added.
+    pub own: Option<Own>,
+    /// The attributes that change, and `style opacity` for a style.
+    pub names: Vec<String>,
+    pub from: f64,
+    pub every: f64,
+    /// Milliseconds, and the value of each name.
+    pub frames: Vec<(f64, Vec<String>)>,
+}
+
+/// A shape that a script adds to a drawing.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Own {
+    /// What it is added to.
+    pub inside: usize,
+    pub tag: String,
+    /// The attributes that make it look as it does.
+    pub look: BTreeMap<String, String>,
+}
+
+impl MovingPart {
+    fn is_sound(&self, is_element: &impl Fn(usize) -> bool) -> bool {
+        let word = |name: &str| {
+            let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+            !name.is_empty()
+                && name.len() <= 100
+                && name.chars().all(is_plain)
+                && !name.to_ascii_lowercase().starts_with("on")
+        };
+        let moves = |name: &String| match name.strip_prefix("style ") {
+            Some(style) => word(style),
+            None => GEOMETRY.contains(&name.as_str()),
+        };
+        let own = match (&self.node, &self.own) {
+            (Some(node), None) => is_element(*node),
+            (None, Some(own)) => {
+                is_element(own.inside)
+                    && SHAPES.contains(&own.tag.as_str())
+                    && own.look.keys().all(|name| word(name))
+                    && own.look.values().all(|v| v.len() <= MAX_VALUE / 16)
+            }
+            _ => false,
+        };
+        let mut before = f64::NEG_INFINITY;
+        let frames = self.frames.iter().all(|(at, values)| {
+            let later = at.is_finite() && *at >= before;
+            before = *at;
+            let short = values.iter().all(|v| v.len() <= MAX_VALUE / 16);
+            later && short && values.len() == self.names.len()
+        });
+        let times = self.from.is_finite() && self.every.is_finite() && self.every >= 50.0;
+        let count = (1..=MAX_FRAMES).contains(&self.frames.len());
+        own && frames && times && count && !self.names.is_empty() && self.names.iter().all(moves)
+    }
+}
+
 pub(crate) fn is_element(capture: &Capture, node: usize) -> bool {
     let node = capture.nodes.get(node);
     node.is_some_and(|n| matches!(n.content, Content::Element { .. }))
@@ -130,7 +235,7 @@ impl Motion {
 
     /// Leave out what is too much, and say so: the rest is still worth having.
     pub(crate) fn fit(&mut self, is_element: impl Fn(usize) -> bool) -> Result<()> {
-        let count = |m: &Motion| m.tracks.len() + m.canvases.len();
+        let count = |m: &Motion| m.tracks.len() + m.canvases.len() + m.moving.len();
         let had = count(self);
         self.tracks.retain(|t| {
             let mut values = t.down.iter().chain(&t.up);
@@ -139,12 +244,22 @@ impl Motion {
         self.tracks.truncate(MAX_TRACKS);
         self.canvases.retain(|c| is_element(c.node));
         self.canvases.truncate(MAX_CANVASES);
+        self.moving.retain(|m| m.node.is_some_and(&is_element));
+        self.moving.truncate(MAX_MOVING);
+        for moving in &mut self.moving {
+            // Half of a drawing that moves looks worse than one that stands still.
+            let sound = moving.parts.iter().all(|p| p.is_sound(&is_element));
+            if !sound || moving.parts.len() > MAX_PARTS {
+                moving.parts.clear();
+            }
+        }
         // Pictures and shapes take the most.
         while serde_json::to_vec(self)?.len() as u64 > MAX_BYTES - 4096 {
             let size = |c: &Canvas| serde_json::to_vec(c).map_or(0, |c| c.len());
             let largest = (0..self.canvases.len()).max_by_key(|i| size(&self.canvases[*i]));
             match largest {
                 Some(largest) => drop(self.canvases.remove(largest)),
+                None if !self.moving.is_empty() => drop(self.moving.pop()),
                 None => self.tracks.truncate(self.tracks.len() / 2),
             }
         }
@@ -152,7 +267,9 @@ impl Motion {
         if left_out > 0 {
             self.issues.push(Issue {
                 code: "too_much".into(),
-                detail: format!("{left_out} changes and canvases of the page are left out"),
+                detail: format!(
+                    "{left_out} changes, canvases and moving drawings of the page are left out"
+                ),
                 node: None,
             });
         }
@@ -174,13 +291,15 @@ impl Motion {
             self.tracks.len() <= MAX_TRACKS
                 && self.boxes.len() <= MAX_NODES
                 && self.canvases.len() <= MAX_CANVASES
+                && self.moving.len() <= MAX_MOVING
                 && self.issues.len() <= 32,
             "motion limit exceeded"
         );
         let is_element = |node: usize| is_element(capture, node);
         let nodes = (self.tracks.iter().map(|t| t.node))
             .chain(self.boxes.iter().map(|b| b.node))
-            .chain(self.canvases.iter().map(|c| c.node));
+            .chain(self.canvases.iter().map(|c| c.node))
+            .chain(self.moving.iter().filter_map(|m| m.node));
         for node in nodes {
             ensure!(is_element(node), "motion names node {node}, no element");
         }
@@ -196,6 +315,13 @@ impl Motion {
                     "invalid value in a track"
                 );
             }
+        }
+        for moving in &self.moving {
+            let sound = moving.parts.iter().all(|p| p.is_sound(&is_element));
+            ensure!(
+                sound && moving.y.is_finite() && moving.parts.len() <= MAX_PARTS,
+                "invalid shape in a drawing that moves"
+            );
         }
         for canvas in &self.canvases {
             ensure!(
@@ -335,6 +461,7 @@ mod tests {
             ],
             boxes: Vec::new(),
             canvases: (3..=70).map(canvas).collect(),
+            moving: Vec::new(),
             restless: 0,
             issues: Vec::new(),
         };
@@ -343,5 +470,39 @@ mod tests {
         assert_eq!(motion.canvases.len(), MAX_CANVASES - 1);
         assert_eq!(motion.canvases[0].node, 4);
         assert_eq!(motion.issues[0].code, "too_much");
+    }
+
+    #[test]
+    fn a_drawing_stands_still_if_one_of_its_shapes_makes_no_sense() {
+        let part = |node: Option<usize>, own: Option<Own>, name: &str| MovingPart {
+            node,
+            own,
+            names: vec![name.into(), "style opacity".into()],
+            from: 0.0,
+            every: 4000.0,
+            frames: vec![
+                (0.0, vec!["1".into(), "0".into()]),
+                (900.0, vec!["2".into(), "1".into()]),
+            ],
+        };
+        let own = |tag: &str, name: &str| Own {
+            inside: 1,
+            tag: tag.into(),
+            look: BTreeMap::from([(name.to_string(), "1".to_string())]),
+        };
+        let is_sound = |part: MovingPart| part.is_sound(&|node| node == 1);
+        assert!(is_sound(part(Some(1), None, "d")));
+        assert!(is_sound(part(None, Some(own("circle", "fill")), "cx")));
+        assert!(!is_sound(part(Some(2), None, "d")));
+        assert!(!is_sound(part(Some(1), None, "onclick")));
+        assert!(!is_sound(part(None, None, "d")));
+        assert!(!is_sound(part(None, Some(own("script", "fill")), "x")));
+        assert!(!is_sound(part(None, Some(own("circle", "onload")), "cx")));
+        let mut backwards = part(Some(1), None, "d");
+        backwards.frames.reverse();
+        assert!(!is_sound(backwards));
+        let mut short = part(Some(1), None, "d");
+        short.frames[1].1.pop();
+        assert!(!is_sound(short));
     }
 }

@@ -11,6 +11,9 @@ const AT_ONCE: u32 = 150;
 /// What begins later than this after the page came to a place has another reason, unless the way
 /// up takes it back at that place.
 const TOO_LATE: u32 = 3000;
+/// How far the page is scrolled from one change to the next, on average, where that is no beat:
+/// looking at so many places takes several seconds.
+const RARE: f64 = 1000.0;
 
 /// The place that was looked at before this one.
 fn before(y: f64) -> f64 {
@@ -159,12 +162,17 @@ impl Change {
             return None;
         }
         // What goes back and forth between the same looks beats, wherever the page is, unless the
-        // way up takes each of these changes back where it was made.
+        // way up takes each of these changes back where it was made. Nothing beats so slowly that
+        // the page is scrolled a long way in between.
         let again = |i: &usize| {
             let [first, between, last] = [2, 1, 0].map(|n| &down[*i - n].1);
             last.is_near(first) && !between.is_near(first) && !between.is_near(last)
         };
-        if (2..down.len()).filter(again).count() > 2 && !is_taken_back(&down, &track.up, &up_values)
+        let is_rare =
+            down.len() > 2 && down[down.len() - 1].0 - down[1].0 >= RARE * (down.len() - 2) as f64;
+        if (2..down.len()).filter(again).count() > 2
+            && !is_rare
+            && !is_taken_back(&down, &track.up, &up_values)
         {
             return None;
         }
@@ -434,9 +442,14 @@ mod tests {
         };
         let places = [(2525.0, "1"), (7825.0, "0"), (8525.0, "1"), (10675.0, "0")];
         assert_eq!(said(&steps), places.map(|(y, v)| (y, v.to_owned())));
-        // Without a way back, or with one that changes elsewhere, it has a beat of its own.
+        // So far apart it is no beat, even where the way back changes it elsewhere.
+        let elsewhere = [(9900.0, "1"), (8526.0, "0"), (5000.0, "1"), (1200.0, "0")];
+        assert!(of(&elsewhere).is_some());
+        // Closer together, it has one of its own then, or without a way back.
+        let close = down.map(|(y, value)| (y / 4.0, value));
+        let of = |up| Change::of(&track("opacity", &close, up, 0), true, 12000.0);
         assert!(of(&[]).is_none());
-        assert!(of(&[(9900.0, "1"), (8526.0, "0"), (5000.0, "1"), (1200.0, "0")]).is_none());
+        assert!(of(&elsewhere.map(|(y, value)| (y / 4.0, value))).is_none());
     }
 
     #[test]

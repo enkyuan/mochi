@@ -1,7 +1,7 @@
 // Where a page is scrolled to, seen from one of its scenes.
 
 /** Where an element starts in the page, whatever its transforms do to it. */
-function topOf(element: HTMLElement): number {
+function topOf(element: Element): number {
   let top = 0
   for (let at: Element | null = element; at instanceof HTMLElement; at = at.offsetParent) top += at.offsetTop
   return top
@@ -18,10 +18,10 @@ export const isAtEnd = () => scrollY >= rangeOf() - 1
  * element itself. For `page` it is the pixels that the page is scrolled, for `whole-page` the
  * share of all that it can be.
  */
-export function progressIn(element: HTMLElement, name?: string): () => number {
+export function progressIn(element: Element, name?: string): () => number {
   if (name === 'page') return () => scrollY
   if (name === 'whole-page') return () => scrollY / Math.max(1, rangeOf())
-  const scene = (name && element.closest<HTMLElement>(`[data-scene="${name}"]`)) || element
+  const scene = (name && element.closest(`[data-scene="${name}"]`)) || element
   return () => (scrollY - topOf(scene)) / innerHeight
 }
 

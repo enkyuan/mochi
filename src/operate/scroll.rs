@@ -1,9 +1,10 @@
 //! Scrolls a captured page from its top to its end and back, and records what that does
 //! (`evidence::motion`). The page is loaded once more for it, before anything was done to it.
 use super::*;
-use crate::evidence::motion::{self, Canvas, Motion, Place as Box, Track};
+use crate::evidence::motion::{self, Canvas, Motion, Moving, Place as Box, Track};
 
 pub(super) const SCRIPT: &str = include_str!("scroll.js");
+pub(super) const MOVING: &str = include_str!("moving.js");
 
 /// What the page answers (`scroll.js`).
 #[derive(Debug, Default, Deserialize)]
@@ -17,6 +18,7 @@ struct Seen {
     tracks: Vec<Track>,
     boxes: Vec<Box>,
     canvases: Vec<Canvas>,
+    moving: Vec<Moving>,
 }
 
 impl Operator<'_> {
@@ -31,7 +33,7 @@ impl Operator<'_> {
                     let size = &motion.viewport;
                     changes.push(format!(
                         "{} at {}x{}{}",
-                        motion.tracks.len() + motion.canvases.len(),
+                        motion.tracks.len() + motion.canvases.len() + motion.moving.len(),
                         size.width,
                         size.height,
                         if motion.whole {
@@ -78,6 +80,7 @@ impl Operator<'_> {
             tracks: seen.tracks,
             boxes: seen.boxes,
             canvases: seen.canvases,
+            moving: seen.moving,
             restless: seen.restless,
             issues: Vec::new(),
         };
@@ -110,8 +113,8 @@ impl Session<'_> {
         self.line()?.evaluate(&format!(
             "(mochiScroll.start(mochiOperate.numbers(), {milliseconds}), '')"
         ))?;
-        // The way back may take a third more.
-        let end = Instant::now() + time * 3 / 2 + Duration::from_secs(20);
+        // The way back may take a third more, and what goes on moving 100 seconds (`moving.js`).
+        let end = Instant::now() + time * 3 / 2 + Duration::from_secs(150);
         loop {
             let answer = self
                 .line()?

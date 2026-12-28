@@ -31,6 +31,11 @@ Additional unpublished changes:
 - `mochi clone --source-evidence` asks for the document of a page once and uses it for every size,
   for the controls and for the saved file. A site that shuffles its cards on every request was
   captured in another order each time. Capture such a site again to get one page.
+- An `<svg>` drawing that a script goes on moving, such as rays that turn with dots on them, moves on
+  in the rebuilt site (`data-moving`, `src/lib/moving.ts`). Before, it was a picture of one moment.
+  A clone takes up to 100 seconds longer for each page and size that has some.
+- What shows and hides a few times on a long page keeps doing so where the way back up does it at
+  other places. Before, it could be left out as something that beats by itself.
 - What appears when it comes into sight and fades with the scrolling later on has a motion for each.
   Before, both were one that followed the scrolling: a text was half visible where the site shows it
   at once, and disappeared too early on the way up.

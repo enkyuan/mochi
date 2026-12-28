@@ -1,7 +1,8 @@
 // Runs in a page that is scrolled from its top to its end and back (`src/operate/scroll.rs`), and
 // writes down what that does: which elements look different at which place, how long the change
 // takes, and what the canvases draw. Installed before the page's own scripts, so that it hears of
-// every line a canvas draws, and before `operate.js`, whose node numbers it uses.
+// every line a canvas draws, and before `operate.js`, whose node numbers it uses. What the page's
+// drawings do by themselves is up to `moving.js`.
 (() => {
   if (window.top !== window || window.mochiScroll) return;
   // A page may have a class of its own that goes by one of these names.
@@ -9,6 +10,7 @@
   // Or put its own functions in the place of these.
   const scrollTo = window.scrollTo.bind(window);
   const clock = performance.now.bind(performance);
+  const { mochiMoving: moving } = window;
   const later = setTimeout.bind(window);
   const paint = requestAnimationFrame.bind(window);
   const pause = (milliseconds) => new Promise((resolve) => later(resolve, milliseconds));
@@ -335,6 +337,7 @@
     return out;
   }
 
+  const isMoved = (i, name, isKnown = false) => elements[i] instanceof SVGElement && moving.moves(elements[i], name, isKnown);
   const LONGEST = 9000;
   /** By property: at how many places it did not come to rest, and at how many it did. */
   const seen = new Map();
@@ -353,32 +356,87 @@
   }
   /** Let the page come to rest where it is. What does not, moves by itself. */
   async function settle(leg, y, end) {
+    await rest(leg, y, end);
+    if (leg !== 'up') await alive();
+  }
+  /** The drawings that something goes on moving. */
+  const moves = new Map();
+  /** Write one down at once: later the page may have thrown away the shapes that it added. */
+  function keepMoving({ drawing, y, loop, shapes, moved }) {
+    const idOf = (element) => now[places.get(element)]?.id ?? null;
+    const parts = (loop ?? []).map(({ shape, names, from, every, frames }) => {
+      const node = idOf(shape);
+      // A shape that the page added has no place in the snapshot, but the one around it may.
+      const around = idOf(shape.parentElement);
+      const own = node === null && around !== null ? { inside: around, tag: shape.localName, look: madeOf(shape, names) } : null;
+      return { node, own, names, from: Math.round(from), every, frames };
+    });
+    moves.set(drawing, { node: idOf(drawing), y, parts });
+    // What goes on moving is not set by scrolling as well.
+    const names = new Set([...moved, ...(loop ?? []).flatMap((part) => part.names.map((name) => name.replace('style ', '')))]);
+    for (const shape of new Set([...shapes.keys(), ...(loop ?? []).map(({ shape }) => shape)]))
+      for (const name of names) if (places.has(shape)) restless.add(nameOf(places.get(shape), name));
+  }
+  const PAINT = ['fill', 'fill-opacity', 'stroke', 'stroke-width', 'stroke-opacity', 'stroke-linecap', 'opacity', 'r'];
+  /** The attributes that make a shape look as it does, without those that are moved. */
+  function madeOf(shape, names) {
+    const out = {};
+    for (const { name, value } of shape.attributes) if (!/^(class|style|id|data-|on)/.test(name) && !names.includes(name)) out[name] = value;
+    const style = getComputedStyle(shape);
+    for (const name of PAINT) if (!names.some((moved) => moved.replace('style ', '') === name)) out[name] = style.getPropertyValue(name);
+    return out;
+  }
+  /** Custom properties of which it is known what follows from them. */
+  const followed = new Set();
+  /** Look at what goes on moving until it is known how that repeats. It is no effect of scrolling. */
+  async function alive() {
+    await moving.done((shape) => places.has(shape));
+    for (const answer of moving.answers()) if (!moves.has(answer.drawing)) keepMoving(answer);
+    for (const [shape, name, values] of moving.written()) {
+      const i = places.get(shape);
+      if (i === undefined || followed.has(nameOf(i, name))) continue;
+      followed.add(nameOf(i, name));
+      restless.add(nameOf(i, name));
+      // What follows from a custom property that is written goes on as well.
+      const [before, transition] = [name, 'transition'].map((one) => shape.style.getPropertyValue(one));
+      shape.style.setProperty('transition', 'none', 'important');
+      const looks = values.map((value) => (shape.style.setProperty(name, value), lookOf(shape)));
+      shape.style.setProperty(name, before);
+      shape.style.setProperty('transition', transition);
+      LOOKS.forEach((look, at) => {
+        if (new Set(looks.map((one) => one[at])).size > 1) restless.add(nameOf(i, look));
+      });
+    }
+  }
+  async function rest(leg, y, end) {
     const start = clock();
     const here = new Set();
-    const moving = new Map();
+    const changes = new Map();
     let still = 0;
     while (still < 2) {
       await (still ? pause(35) : picture());
-      const found = differences().filter(([i, name]) => !here.has(nameOf(i, name)));
+      const found = differences().filter(([i, name]) => !here.has(nameOf(i, name)) && !isMoved(i, name));
       const time = clock() - start;
       for (const [i, name, before, after] of found) {
         const key = nameOf(i, name);
-        const change = moving.get(key) ?? { i, name, before, from: time, seen: new Map([[before, 1]]), turns: 0 };
+        const change = changes.get(key) ?? { i, name, before, from: time, seen: new Map([[before, 1]]), turns: 0 };
         // It has been here before: it goes round and round.
         if (change.seen.has(after) && after !== before) change.turns++;
         change.seen.set(after, 1);
         Object.assign(change, { after, to: time });
-        moving.set(key, change);
+        changes.set(key, change);
         if (change.turns > 2) here.add(key);
       }
       still = found.length || (time < 4000 && isPending(here)) ? 0 : still + 1;
       if (!still) await pause(25);
       if (time > LONGEST || clock() > end) {
-        for (const [key, change] of moving) if (time - change.to < 300) here.add(key);
+        for (const [key, change] of changes) if (time - change.to < 300) here.add(key);
         break;
       }
     }
-    for (const [key, { i, name, before, after, from, to }] of moving) {
+    for (const [key, { i, name, before, after, from, to }] of changes) {
+      if (isMoved(i, name, true)) restless.add(key);
+      else if (isMoved(i, name)) here.add(key);
       const times = seen.get(key) ?? { moving: 0, resting: 0 };
       seen.set(key, times);
       times[here.has(key) ? 'moving' : 'resting']++;
@@ -518,7 +576,9 @@
 
   /** `node`: the number of an element in the snapshot. */
   async function run(numbered, milliseconds) {
-    const end = clock() + milliseconds;
+    const start = clock();
+    // Looking at what goes on moving takes nothing from the time for scrolling.
+    const end = () => start + milliseconds + moving.spent();
     for (const [element, id] of numbered) {
       if (element.nodeType !== Node.ELEMENT_NODE || !element.isConnected) continue;
       places.set(element, elements.length);
@@ -546,17 +606,18 @@
         // Some pages get longer at their end, and some notice late that they are there.
         if (y) {
           await pause(700);
-          await settle('down', y, end);
+          await settle('down', y, end());
         }
         if (y >= furthest()) break;
       }
-      if (clock() > end) {
+      if (clock() > end()) {
         isWhole = false;
         break;
       }
       y = Math.min(furthest(), first.shift() ?? y + STEP);
+      moving.forget();
       go(y);
-      await settle('down', y, end);
+      await settle('down', y, end());
       follow(y);
       await drawn(y, 700);
     }
@@ -663,7 +724,8 @@
     // Where the elements around them stand while the page is at its top.
     const around = new Map();
     const canvasIds = [...canvases.keys()].map((canvas) => ({ node: now[places.get(canvas)].id }));
-    for (const { node } of [...out, ...canvasIds])
+    const moved = [...moves.values()];
+    for (const { node } of [...out, ...canvasIds, ...moved.filter(({ node }) => node !== null)])
       for (let at = elements.findIndex((_, i) => now[i].id === node); at !== undefined; at = parentOf(at)) {
         if (around.has(at)) break;
         const { y, height } = boxes[at];
@@ -687,7 +749,7 @@
     for (const canvas of drawings.keys())
       if (places.has(canvas) && !canvases.has(canvas))
         pictures.push({ node: now[places.get(canvas)].id, width: 0, height: 0, alive: false, frames: [], picture: null, why: 'never in sight' });
-    return { bottom, whole: isWhole, inside: isInside, back: isBack, restless: restless.size, tracks: out, boxes: [...around.values()], canvases: pictures };
+    return { bottom, whole: isWhole, inside: isInside, back: isBack, restless: restless.size, tracks: out, boxes: [...around.values()], canvases: pictures, moving: moved };
   }
 
   let answer = null;
