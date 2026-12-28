@@ -21,6 +21,8 @@ export interface Motion {
   /** The look follows the scrolling: a share of the way to the look of `to`, or a look. */
   scrub?: Stops<number | Look>
   to?: Look
+  /** Before the first place of `scrub` the look is what another motion of the element says. */
+  goesOn?: boolean
   /** Milliseconds that a step takes. */
   duration?: number
   /** Where the first step is taken back, when that is not where it is taken. `up`: anywhere. */
@@ -162,8 +164,15 @@ function scrubber(element: HTMLElement, motion: Motion, stops: Stops<number | Lo
     placeOf(at),
     typeof value !== 'number' ? value : Object.fromEntries(names.map((name) => [name, between(rest[name], to[name], value)])),
   ])
+  let isOn = !motion.goesOn
   const update = () => {
     const place = progress()
+    if (motion.goesOn && place < looks[0][0]) {
+      if (!isOn) return undefined
+      isOn = false
+      return stop
+    }
+    isOn = true
     const next = looks.findIndex(([at]) => at > place)
     const [from, look] = looks[Math.max(0, (next < 0 ? looks.length : next) - 1)]
     const [at, target] = next > 0 ? looks[next] : [from, look]
@@ -192,7 +201,9 @@ function play(motions: Motions): () => void {
       if (motion && steps?.length) own.set(name, stepper(element, motion, steps, before?.get(name)?.step ?? 0, update))
       else if (motion?.scrub) own.set(name, scrubber(element, motion, motion.scrub))
     }
-    return own
+    // What follows the scrolling goes over the steps before it.
+    const isStep = ([, player]: [string, Player]) => player.step !== undefined
+    return new Map([...own].sort((a, b) => Number(isStep(b)) - Number(isStep(a))))
   }
   // Measuring comes first, so that the page is laid out once.
   const updateAll = (elements: Iterable<HTMLElement>, isFirst: boolean) => {

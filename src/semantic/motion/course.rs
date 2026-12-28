@@ -8,7 +8,8 @@ const STEP: f64 = 50.0;
 const FIRST: [f64; 4] = [2.0, 12.0, 28.0, 50.0];
 /// A change that is shorter was there at once: looking takes time too.
 const AT_ONCE: u32 = 150;
-/// What begins later than this after the page came to a place has another reason.
+/// What begins later than this after the page came to a place has another reason, unless the way
+/// up takes it back at that place.
 const TOO_LATE: u32 = 3000;
 
 /// The place that was looked at before this one.
@@ -48,6 +49,8 @@ pub struct Change {
     pub holds: bool,
     /// Nobody sees it alone, see [`Change::settled`].
     pub is_quiet: bool,
+    /// It goes on from the look that steps before it end with, see [`Change::all`].
+    pub goes_on: bool,
     /// The places where something changed: what changes at the same ones belongs together.
     pub places: Vec<u32>,
 }
@@ -75,8 +78,53 @@ impl Change {
             duration: 0,
             holds: false,
             is_quiet: true,
+            goes_on: false,
             places: vec![*y as u32],
         })
+    }
+
+    /// What appears when it comes into sight and fades with the scrolling later on changes for two
+    /// reasons: the steps have times and ways back of their own, and what follows has none.
+    pub fn all(track: &Track, back: bool, bottom: f64) -> Vec<Change> {
+        let apart = Change::apart(track, back).and_then(|(steps, follows)| {
+            let steps = Change::of(&steps, back, bottom)?;
+            let follows = Change::of(&follows, back, bottom)?;
+            let is_so = matches!(steps.course, Course::Steps(_))
+                && matches!(follows.course, Course::Follows(_));
+            is_so.then(|| {
+                let follows = Change {
+                    goes_on: true,
+                    delay: 0,
+                    duration: 0,
+                    ..follows
+                };
+                vec![steps, follows]
+            })
+        });
+        apart.unwrap_or_else(|| Change::of(track, back, bottom).into_iter().collect())
+    }
+
+    /// The track up to where it begins to follow the scrolling, and from there.
+    fn apart(track: &Track, back: bool) -> Option<(Track, Track)> {
+        let Track { down, up, .. } = track;
+        // An animation that keeps the look is more than what follows could say.
+        if track.kept || back && up.is_empty() {
+            return None;
+        }
+        let begins = (2..down.len()).find(|i| before(down[*i].0) == down[*i - 1].0)? - 1;
+        let between = &down.get(begins.checked_sub(1).filter(|i| *i > 0)?)?.1;
+        let is_between = |(_, v): &(f64, String)| Value::parse(v).is_near(&Value::parse(between));
+        let undone = up.iter().rposition(is_between).map(|i| i + 1);
+        let undone = undone.or(up.is_empty().then_some(0))?;
+        let part = |down: &[(f64, String)], up: &[(f64, String)]| Track {
+            down: down.to_vec(),
+            up: up.to_vec(),
+            ..track.clone()
+        };
+        Some((
+            part(&down[..begins], &up[undone..]),
+            part(&down[begins - 1..], &up[..undone]),
+        ))
     }
 
     /// `None` for what nobody would see. `back`: the page was scrolled back to its top as well,
@@ -102,15 +150,17 @@ impl Change {
         if !down.iter().any(|(_, v)| seen(v)) {
             return None;
         }
-        // What goes back and forth between the same looks beats, wherever the page is.
+        // What goes back and forth between the same looks beats, wherever the page is, unless the
+        // way up takes each of these changes back where it was made.
         let again = |i: &usize| {
             let [first, between, last] = [2, 1, 0].map(|n| &down[*i - n].1);
             last.is_near(first) && !between.is_near(first) && !between.is_near(last)
         };
-        if (2..down.len()).filter(again).count() > 2 {
+        if (2..down.len()).filter(again).count() > 2 && !is_taken_back(&down, &track.up, &up_values)
+        {
             return None;
         }
-        if track.delay > TOO_LATE {
+        if track.delay > TOO_LATE && !is_taken_back(&down, &track.up, &up_values) {
             return None;
         }
         settle(&mut down);
@@ -137,6 +187,7 @@ impl Change {
             },
             holds: track.kept,
             is_quiet: false,
+            goes_on: false,
             places,
             course: Course::Steps(Vec::new()),
         };
@@ -174,6 +225,18 @@ impl Change {
         let (Course::Steps(stops) | Course::Follows(stops)) = &self.course;
         stops.last().map_or(&self.rest, |(_, v)| v)
     }
+}
+
+/// Does the way up undo every change of the way down, about where it was made?
+fn is_taken_back(down: &[(f64, Value)], up: &[(f64, String)], values: &[Value]) -> bool {
+    down.windows(2).all(|pair| {
+        let [(_, was), (y, _)] = pair else {
+            return true;
+        };
+        // On the way up it changed between a place and the one before, 100 pixels further down.
+        let is_here = |up: f64| up <= y + STEP && before(*y) <= up + 3.0 * STEP;
+        (up.iter().zip(values)).any(|((up, _), v)| is_here(*up) && v.is_near(was))
+    })
 }
 
 /// A step that was looked at a moment too early is one with what came after it.
@@ -335,6 +398,50 @@ mod tests {
     }
 
     #[test]
+    fn what_shows_and_hides_at_the_same_places_does_not_beat() {
+        let down = [
+            (0.0, "0"),
+            (2550.0, "1"),
+            (7850.0, "0"),
+            (8550.0, "1"),
+            (10700.0, "0"),
+        ];
+        // It hesitated once.
+        let up = [
+            (10626.0, "1"),
+            (8526.0, "0"),
+            (7726.0, "1"),
+            (2726.0, "0"),
+            (2626.0, "1"),
+            (2526.0, "0"),
+        ];
+        let of = |up| Change::of(&track("opacity", &down, up, 0), true, 12000.0);
+        let Course::Steps(steps) = of(&up).unwrap().course else {
+            panic!("it is taken in steps")
+        };
+        let places = [(2525.0, "1"), (7825.0, "0"), (8525.0, "1"), (10675.0, "0")];
+        assert_eq!(said(&steps), places.map(|(y, v)| (y, v.to_owned())));
+        // Without a way back, or with one that changes elsewhere, it has a beat of its own.
+        assert!(of(&[]).is_none());
+        assert!(of(&[(9900.0, "1"), (8526.0, "0"), (5000.0, "1"), (1200.0, "0")]).is_none());
+    }
+
+    #[test]
+    fn the_last_of_a_long_row_belongs_to_its_place() {
+        let of = |up| {
+            let shown = track("opacity", &[(0.0, "0"), (4450.0, "1")], up, 480);
+            let late = Track {
+                delay: 3049,
+                ..shown
+            };
+            Change::of(&late, true, 12000.0).map(|change| change.delay)
+        };
+        assert_eq!(of(&[(4326.0, "0")]), Some(3049));
+        assert_eq!(of(&[(900.0, "0")]), None);
+        assert_eq!(of(&[]), None);
+    }
+
+    #[test]
     fn a_step_is_where_both_ways_agree() {
         let change = Change::of(
             &track(
@@ -368,6 +475,50 @@ mod tests {
             9000.0,
         );
         assert!(stays.unwrap().once);
+    }
+
+    #[test]
+    fn what_appears_and_fades_later_changes_for_two_reasons() {
+        let down = [
+            (0.0, "0"),
+            (9650.0, "1"),
+            (10200.0, "0.97"),
+            (10250.0, "0.77"),
+            (10300.0, "0.46"),
+            (10350.0, "0.17"),
+            (10400.0, "0"),
+        ];
+        let up = [
+            (10366.0, "0.09"),
+            (10266.0, "0.67"),
+            (10166.0, "1"),
+            (9366.0, "0"),
+        ];
+        let fades = track("opacity", &down, &up, 400);
+        let [appears, follows] = &Change::all(&fades, true, 12000.0)[..] else {
+            panic!("two of them")
+        };
+        let Course::Steps(steps) = &appears.course else {
+            panic!("{appears:?}")
+        };
+        assert_eq!(said(steps), [(9625.0, "1".to_owned())]);
+        // It disappears further up than it appeared.
+        assert_eq!(appears.back, Some(Back::At(9416.0)));
+        assert_eq!((appears.duration, appears.places.len()), (400, 1));
+        let Course::Follows(stops) = &follows.course else {
+            panic!("{follows:?}")
+        };
+        assert_eq!(stops[0], (10150.0, Value::parse("1")));
+        assert_eq!(stops[stops.len() - 1], (10400.0, Value::parse("0")));
+        assert!(follows.goes_on && !appears.goes_on);
+        // Nothing is known of a way back: it is left in one piece.
+        let one = track("opacity", &down, &[], 400);
+        assert_eq!(Change::all(&one, true, 12000.0).len(), 1);
+        let kept = Track {
+            kept: true,
+            ..fades
+        };
+        assert_eq!(Change::all(&kept, true, 12000.0).len(), 1);
     }
 
     #[test]

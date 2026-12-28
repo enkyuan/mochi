@@ -38,6 +38,8 @@ pub struct Play {
     pub once: bool,
     /// The look stays an animation, as on the original.
     pub holds: bool,
+    /// Before it begins, the look is up to the steps that another motion takes.
+    pub goes_on: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -165,7 +167,7 @@ pub fn find(
     let mut found = Found::default();
     let mut seen: Vec<(u32, Seen)> = Vec::new();
     let mut canvases: BTreeMap<NodeId, Vec<(u32, evidence::motion::Canvas)>> = BTreeMap::new();
-    let mut changes: BTreeMap<(NodeId, String), BTreeMap<u32, Change>> = BTreeMap::new();
+    let mut changes: Changes = BTreeMap::new();
     let mut shaped: BTreeMap<NodeId, BTreeMap<_, _>> = BTreeMap::new();
     let mut pictures: BTreeMap<NodeId, BTreeMap<u32, String>> = BTreeMap::new();
     let mut widths = Vec::new();
@@ -220,15 +222,15 @@ pub fn find(
             }
         }
         for track in &motion.tracks {
-            let Some(change) = Change::of(track, motion.back, motion.bottom) else {
+            let parts = Change::all(track, motion.back, motion.bottom);
+            let node = to[track.node].filter(|n| *n < doc.at_rest);
+            let Some(node) = node else {
+                lost += usize::from(!parts.is_empty());
                 continue;
             };
-            match to[track.node].filter(|n| *n < doc.at_rest) {
-                Some(node) => {
-                    let of = changes.entry((node, track.property.clone())).or_default();
-                    of.insert(width, change);
-                }
-                None => lost += 1,
+            for (part, change) in parts.into_iter().enumerate() {
+                let of = (node, track.property.clone(), part);
+                changes.entry(of).or_default().insert(width, change);
             }
         }
         for canvas in motion
@@ -291,6 +293,8 @@ pub fn find(
     Ok(found)
 }
 
+/// By element, property and which part of what that does.
+type Changes = BTreeMap<(NodeId, String, usize), BTreeMap<u32, Change>>;
 type Together<'a> = BTreeMap<u32, Vec<(&'a str, &'a Change)>>;
 
 /// Properties of an element that change at the same places, at every size, are one motion. Elements
@@ -300,12 +304,12 @@ fn moves(
     doc: &Doc,
     primary: &Capture,
     seen: &[(u32, Seen)],
-    changes: BTreeMap<(NodeId, String), BTreeMap<u32, Change>>,
+    changes: Changes,
 ) -> Vec<Moves> {
     type When = Vec<(u32, bool, Vec<u32>)>;
     type Properties = Vec<(String, BTreeMap<u32, Change>)>;
     let mut at_once: BTreeMap<When, BTreeMap<NodeId, Properties>> = BTreeMap::new();
-    for ((node, property), sizes) in changes {
+    for ((node, property, _), sizes) in changes {
         let follows = |c: &Change| matches!(c.course, Course::Follows(_));
         let when = sizes
             .iter()
@@ -552,6 +556,7 @@ fn play(changes: &[(&str, &Change)], place: &Place, kept: &BTreeSet<String>) -> 
             }),
         once: changes.iter().all(|(_, c)| c.once),
         holds: changes.iter().any(|(_, c)| c.holds),
+        goes_on: changes.iter().any(|(_, c)| c.goes_on),
     }
 }
 
@@ -640,7 +645,8 @@ impl Play {
         let (Way::Shares(own), Way::Shares(all)) = (&self.course, &longer.course) else {
             return false;
         };
-        same_look(&self.from, &longer.from)
+        self.goes_on == longer.goes_on
+            && same_look(&self.from, &longer.from)
             && self.to.keys().eq(longer.to.keys())
             && self.to.iter().all(|(name, to)| {
                 let (Some(from), Some(other)) = (self.from.get(name), longer.from.get(name)) else {
@@ -677,7 +683,7 @@ impl Play {
         };
         if !back
             || self.once != other.once
-            || self.holds != other.holds
+            || (self.holds, self.goes_on) != (other.holds, other.goes_on)
             || !same_look(&self.from, &other.from)
             || !same_look(&self.to, &other.to)
         {

@@ -131,6 +131,9 @@ fn check(url: &str) {
             .map(|t| t.delay)
             .collect();
         assert!(delays[0] < 200 && delays[2] >= 500, "{size}: {delays:?}");
+        // It appears at a place, disappears further up, and fades with the scrolling later on.
+        let caption = &page.tracks("chapter__caption", "opacity")[0];
+        assert!(caption.down.len() > 4, "{size}: {caption:?}");
         // The line follows the page, so there are many values of it.
         assert!(page.tracks("path", "stroke-dashoffset")[0].down.len() > 5);
         let [canvas] = page.motion.canvases.as_slice() else {
@@ -169,6 +172,25 @@ fn check(url: &str) {
     assert!(
         motions.contains("scene: 'page'"),
         "the header changes at once"
+    );
+    // What appears and fades later has a motion for each.
+    let caption = markup.split("Three seeds").next().unwrap();
+    let caption = &caption[caption.rfind("data-motion=\"").unwrap() + 13..];
+    let own: Vec<&str> = caption.split('"').next().unwrap().split(' ').collect();
+    assert_eq!(own.len(), 2, "{own:?}");
+    let of = |name: &str| {
+        let written = [format!("  {name}: {{\n"), format!("  '{name}': {{\n")];
+        let mut all = written.iter().filter_map(|w| motions.split_once(w));
+        all.next().unwrap().1.split("\n  },").next().unwrap()
+    };
+    let (steps, follows): (Vec<_>, Vec<_>) = own
+        .iter()
+        .map(|n| of(n))
+        .partition(|m| m.contains("steps:"));
+    assert!(steps[0].contains("back:"), "{steps:?}");
+    assert!(
+        follows[0].contains("goesOn: true") && follows[0].contains("scrub:"),
+        "{follows:?}"
     );
     assert!(markup.contains("data-drawing=\"rings\""));
     for path in [

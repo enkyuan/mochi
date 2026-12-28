@@ -167,7 +167,8 @@ pub fn align(a: &dyn Tree, b: &dyn Tree, sure: bool) -> Aligned {
         let (ca, cb) = (siblings(a, x), siblings(b, y));
         let count = |all: &[Sibling], key: &str| all.iter().filter(|s| s.key == key).count();
         let mut paired = vec![false; ca.len()];
-        let pairs = common(&ca, &cb);
+        let mut pairs = common(&ca, &cb);
+        by_what_they_say(&mut pairs, &ca, &cb);
         let mut taken: Vec<bool> = cb.iter().map(|_| false).collect();
         for (i, j) in pairs {
             if !sure || count(&ca, &ca[i].key) >= count(&cb, &cb[j].key) {
@@ -222,6 +223,30 @@ pub fn align(a: &dyn Tree, b: &dyn Tree, sure: bool) -> Aligned {
         }
     }
     out
+}
+
+/// Of equal elements, the one that says the same is the one, though it stands somewhere else: a
+/// diagram has its labels in another order when it is small.
+fn by_what_they_say(pairs: &mut [(usize, usize)], a: &[Sibling], b: &[Sibling]) {
+    let mut free: BTreeSet<usize> = (0..a.len()).collect();
+    pairs.iter().for_each(|(i, _)| {
+        free.remove(i);
+    });
+    for (i, j) in pairs {
+        let own = &b[*j];
+        if own.said == 0 || a[*i].said == own.said {
+            continue;
+        }
+        let says = |s: &Sibling| s.key == own.key && s.said == own.said;
+        let mut same = free.iter().copied().filter(|k| says(&a[*k]));
+        if let (Some(k), None) = (same.next(), same.next())
+            && b.iter().filter(|s| says(s)).count() == 1
+        {
+            free.remove(&k);
+            free.insert(*i);
+            *i = k;
+        }
+    }
 }
 
 /// The longest common subsequence by key, as pairs of places; among those of one length, the one
@@ -349,6 +374,17 @@ mod tests {
         assert!(gone.is_empty());
         let (all, two) = (["p.a: A", "p.a: B", "p.a: C"], ["p.a: B", "p.a: D"]);
         assert_eq!(of(&all, &two, true).0, [(2, 1), (3, 2)]);
+    }
+
+    #[test]
+    fn what_says_the_same_in_another_order_is_the_same() {
+        let wide = ["p.a: A", "p.a: B", "p.a: C", "p.a: D"];
+        let (pairs, gone) = of(&wide, &["p.a: A", "p.a: C", "p.a: B"], true);
+        assert_eq!(pairs, [(1, 1), (2, 3), (3, 2)]);
+        assert_eq!(gone, [4]);
+        let twice = ["p.a: A", "p.a: B", "p.a: B", "p.a: C", "p.a: D"];
+        let (pairs, _) = of(&twice, &["p.a: A", "p.a: C", "p.a: B"], true);
+        assert_eq!(pairs, [(1, 1), (3, 3), (4, 2)]);
     }
 
     #[test]

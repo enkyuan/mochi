@@ -728,6 +728,9 @@ fn fields(
             lines.push(format!("scrub: {}", stops(all.collect())));
         }
     }
+    if play.goes_on {
+        lines.push("goesOn: true".into());
+    }
     if let Some(back) = play.back {
         let at = |p: &Play| match p.back {
             Some(Back::At(at)) => Some(at),

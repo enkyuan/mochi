@@ -41,6 +41,12 @@ function update() {
   path.style.strokeDashoffset = `${length * (1 - share((innerHeight - topOf(root)) / innerHeight))}`
   for (const element of document.querySelectorAll('.chapter__title, .chapter__list'))
     element.classList.toggle('is-shown', topOf(element) < innerHeight * 0.8)
+  // It appears, stays until it is well out of sight again, and fades on its way out at the top.
+  const caption = document.querySelector('.chapter__caption')
+  const down = topOf(caption) / innerHeight
+  if (down < 0.8 || down > 1.2) caption.classList.toggle('is-shown', down < 0.8)
+  caption.style.transition = down < 0.4 ? 'none' : ''
+  caption.style.opacity = down < 0.4 ? `${share(down / 0.4 - 0.2)}` : ''
   const note = document.querySelector('.chapter__note')
   if (topOf(note) < innerHeight * 0.8) note.classList.add('is-shown')
   // Who has a mouse can point at it instead.
