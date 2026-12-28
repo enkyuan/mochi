@@ -128,13 +128,16 @@ export async function scrollTo(page: any, y: number): Promise<number> {
   // so the position is then forced to the exact target; both sides must end at the same offset.
   const vh = await page.evaluate(() => innerHeight);
   await page.mouse.move(40, vh / 2);
-  for (let guard = 0; guard < 400; guard++) {
-    const cur = await page.evaluate(() => Math.round(scrollY));
-    const delta = y - cur;
-    if (Math.abs(delta) <= 1) break;
-    await page.mouse.wheel(0, Math.max(-600, Math.min(600, delta)));
+  const now = (): Promise<number> => page.evaluate(() => Math.round(scrollY));
+  // The page lags behind the wheel. Turned by what is left to see, the wheel would go too far, by
+  // another amount each time, and what appears further down would appear or not.
+  for (let left = y - (await now()); Math.abs(left) > 1; ) {
+    const delta = Math.max(-600, Math.min(600, left));
+    await page.mouse.wheel(0, delta);
+    left -= delta;
     await page.waitForTimeout(16);
   }
+  for (const end = Date.now() + 2000; Math.abs(y - (await now())) > 1 && Date.now() < end; ) await page.waitForTimeout(16);
   await page.waitForTimeout(400); // let a smooth scroller finish its tail before correcting
   for (let attempt = 0; attempt < 3; attempt++) {
     if (Math.abs((await page.evaluate(() => Math.round(scrollY))) - y) <= 1) break;
