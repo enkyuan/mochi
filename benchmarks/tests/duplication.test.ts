@@ -542,6 +542,19 @@ describe("in a browser", async () => {
         expect(shown).toEqual(["/en", ["Hello"]]);
     });
 
+    t("a page believes that it is the time of the capture", async () => {
+        const says = `<!doctype html><script>
+class Day extends Date { said() { return this.toISOString().slice(0, 10) } }
+const shown = [new Day().said(), new Date(Date.now()).toISOString().slice(0, 10), new Date(0).getTime(),
+  new Date() instanceof Date, Date.UTC(2020, 0), new Date(Date()).getUTCFullYear()]
+document.write("<p>" + shown.join(" ") + "</p>")</script>`;
+        const captured = { ...site("http://days.test", says), capturedAt: Date.UTC(2024, 5, 15, 12) };
+        const page = await OpenPage.open(browser, captured, "/", viewport);
+        const shown = (await page.texts()).map(({ text }) => text);
+        await page.close();
+        expect(shown).toEqual(["2024-06-15 2024-06-15 0 true 1577836800000 2024"]);
+    });
+
     t("a perfect copy matches from top to bottom, and a moved box is seen", async () => {
         const kept: string[] = [];
         // When it was captured the page had other words above, and the same last ones.

@@ -24,6 +24,8 @@ export interface Site {
     pages?: SitePage[];
     /** What a page showed to the visit that the copy was made from. */
     captured?: (route: string, viewport: Viewport) => Visit | undefined;
+    /** When the site was captured, in milliseconds. Its pages are told that it is that time. */
+    capturedAt?: number;
 }
 export interface Visit {
     texts: ShownText[];
@@ -80,6 +82,16 @@ function stopDrawing(after: number) {
         }
 }
 
+/** Sets the clock of a page back. It goes on from there, and what measures how long waits as before. */
+function setBack(by: number) {
+    const Real = Date;
+    globalThis.Date = new Proxy(Real, {
+        construct: (_, args, made) => Reflect.construct(Real, args.length ? args : [Real.now() - by], made),
+        apply: () => new Real(Real.now() - by).toString(),
+        get: (_, name) => (name === "now" ? () => Real.now() - by : Reflect.get(Real, name)),
+    });
+}
+
 export class OpenPage {
     readonly errors: string[] = [];
     /** Whether the page had come to rest when its last picture was taken. */
@@ -113,6 +125,8 @@ export class OpenPage {
         await context.routeWebSocket("**/*", () => {});
         await page.addInitScript(stopDrawing, DRAWING_MS);
         await page.addInitScript(installProbe);
+        // A page that says what day it is said another one when it was captured.
+        if (site.capturedAt) await page.addInitScript(setBack, Date.now() - site.capturedAt);
         const known = site.pages?.find((page) => page.route === route);
         const address = site.origin + (known ? pathOf(known.address) : route);
         await page
@@ -249,6 +263,7 @@ function frameOf(request: any) {
 
 interface Manifest {
     source: string;
+    capturedAt?: number;
     pages: { url: string; final_url?: string; source_evidence?: string[] }[];
 }
 interface CapturedNode {
@@ -307,6 +322,7 @@ export function readCapture(folder: string) {
         origin,
         own,
         pages,
+        capturedAt: manifest.capturedAt,
         /**
          * What the pages ask for by its full name: pictures on other hosts, files of the site
          * itself. The comparison must not ask those hosts, and a picture that is missing only

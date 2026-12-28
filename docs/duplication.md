@@ -77,8 +77,9 @@ in words, links and components. A component is also written again when one of th
 built the same way and only says something else: one component with props would do. Under another
 name it has to say the same.
 
-While two pages are compared, no other host is asked for anything. A control that leads to another
-site or opens a tab is stopped there, and what counts is where it would have led.
+Both sites are told that it is the time of the capture, so that a page that says what day it is says
+the same on both. While two pages are compared, no other host is asked for anything. A control that
+leads to another site or opens a tab is stopped there, and what counts is where it would have led.
 
 ## Reading the report
 

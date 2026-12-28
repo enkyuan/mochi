@@ -148,7 +148,8 @@ async function main() {
                   captured: undefined,
               }
             : { ...recorded, origin: await stages.serveFiles(capture) };
-        const rebuilt: Site = { origin: await stages.serveProject(project!), own: recorded.own };
+        const { own, capturedAt } = recorded;
+        const rebuilt: Site = { origin: await stages.serveProject(project!), own, capturedAt };
         const started = Date.now();
         const routes = made.routes.map(({ plan }) => plan.path);
         const measured: Measured = {
