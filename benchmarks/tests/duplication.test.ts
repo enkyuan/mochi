@@ -18,7 +18,7 @@ import {
     type Share,
 } from "../src/duplication/look";
 import { OpenPage, readCapture, type Site } from "../src/duplication/page";
-import { missingPages, projectReport } from "../src/duplication/stages";
+import { missingPages, projectReport, Stages } from "../src/duplication/stages";
 import { checks, report, statusOf, type Measured } from "../src/duplication/verdict";
 import { findChromium, launch, loadPlaywright } from "../src/parity/driver";
 
@@ -40,6 +40,33 @@ function picture(pixels: string) {
     [...pixels].forEach((pixel, i) => image.data.set([...colours[pixel], 255], i * 4));
     return image;
 }
+
+describe("serving a project", () => {
+    /** A project whose server is this program. */
+    function served(program: string) {
+        const project = mkdtempSync(join(tmpdir(), "mochi-served-"));
+        mkdirSync(join(project, ".output/server"), { recursive: true });
+        writeFileSync(join(project, "package.json"), `{"scripts":{"start":"bun .output/server/index.mjs"}}`);
+        writeFileSync(join(project, ".output/server/index.mjs"), program);
+        const stages = new Stages(join(project, "out"), "mochi");
+        const end = () => {
+            stages.stop();
+            rmSync(project, { recursive: true, force: true });
+        };
+        return stages.serveProject(project).finally(end);
+    }
+    const listen = `const server = Bun.serve({ port: process.env.PORT, hostname: process.env.HOST, fetch: () => new Response("here") });`;
+
+    test("its address is the one that it says", async () => {
+        const address = await served(`${listen} console.log("➜ Listening on: " + server.url);`);
+        expect(address).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    });
+
+    test("another program that answers at its port is not taken for it", async () => {
+        const taken = `${listen} setTimeout(() => { console.error("the port is taken"); process.exit(1); }, 700);`;
+        await expect(served(taken)).rejects.toThrow("the port is taken");
+    });
+});
 
 describe("look", () => {
     test("empty background earns nothing, and what is painted on either side counts", () => {

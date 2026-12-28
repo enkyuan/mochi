@@ -69,29 +69,20 @@ export class Stages {
     /** Serve a capture or a folder of files; the address is what `mochi serve` says. */
     async serveFiles(folder: string): Promise<string> {
         const server = this.start("serve-original", this.mochi, ["serve", folder, "--port", String(freePort())]);
-        return new Promise((done, failed) => {
-            let said = "";
-            const hear = (text: Buffer) => {
-                said += text;
-                const address = said.match(/ at (http:\/\/\S+)/);
-                if (address) done(address[1]);
-            };
-            server.stdout.on("data", hear);
-            server.stderr.on("data", hear);
-            server.on("exit", () => failed(new Error(`mochi serve ${folder} stopped:\n${said}`)));
-            server.on("error", failed);
-        });
+        return addressFrom(server, / at (http:\/\/\S+)\s/, `mochi serve ${folder}`);
     }
 
+    /**
+     * Serve a built project. Its server says where it listens; whoever answers at the port that was
+     * free a moment ago could be another program.
+     */
     async serveProject(project: string): Promise<string> {
-        const port = freePort();
         if (!existsSync(join(project, ".output/server/index.mjs"))) throw new Error(`${project} is not built`);
-        const env = { PORT: String(port), HOST: "127.0.0.1" };
-        this.start("serve-rebuilt", process.execPath, ["run", "start"], project, env);
-        const address = `http://127.0.0.1:${port}`;
-        for (const end = Date.now() + 30_000; Date.now() < end; await Bun.sleep(100))
-            if (await fetch(address).then(() => true, () => false)) return address;
-        throw new Error(`${project} did not answer on ${address}`);
+        // With `TEST` set it would say nothing.
+        const env = { PORT: String(freePort()), HOST: "127.0.0.1", TEST: "" };
+        const server = this.start("serve-rebuilt", process.execPath, ["run", "start"], project, env);
+        const address = await addressFrom(server, /Listening on: (http:\/\/\S+)\s/, project);
+        return new URL(address).origin;
     }
 
     private start(name: string, command: string, args: string[], cwd = ".", env = {}) {
@@ -107,6 +98,29 @@ export class Stages {
     stop() {
         for (const server of this.servers) server.kill();
     }
+}
+
+/** The address that a server says it listens at. */
+function addressFrom(server: ChildProcess, pattern: RegExp, name: string): Promise<string> {
+    return new Promise((done, failed) => {
+        let said = "";
+        const fail = (why: string) => failed(new Error(`${name} ${why}:\n${said}`));
+        const late = setTimeout(() => fail("did not say where it listens"), 30_000);
+        const hear = (text: Buffer) => {
+            said += text;
+            const address = said.match(pattern);
+            if (!address) return;
+            clearTimeout(late);
+            done(address[1]);
+        };
+        server.stdout!.on("data", hear);
+        server.stderr!.on("data", hear);
+        server.on("exit", () => {
+            clearTimeout(late);
+            fail("stopped");
+        });
+        server.on("error", failed);
+    });
 }
 
 function freePort() {
