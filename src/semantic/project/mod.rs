@@ -295,6 +295,9 @@ pub fn assemble(capture_dir: &Path, opts: &Options<'_>) -> Result<Project> {
             let attributes = &mut analysis.doc.nodes[*node].attrs;
             attributes.insert(name.clone(), value.clone());
         }
+        for (picture, media, files) in moves.sources.iter().rev() {
+            analysis.doc.add_source(*picture, media, files);
+        }
         let bridge = translation.as_ref().map(|t| t.plans[route_ix].bridge());
         let sheets = capture.stylesheets.iter();
         if bridge.is_none()
@@ -898,13 +901,34 @@ fn motions(
             .with_context(|| format!("reading what scrolling {} does", plan.path))?;
         found.push(seen);
     }
-    // A page looks as it was captured from the breakpoint before that width on.
+    // A page looks as it was captured from the breakpoint before that width on: the one from which
+    // the classes say so, if they do, or else the one in the middle.
     let from = |page: usize, width: u32| -> u32 {
         let smaller = widths[page].iter().rev().find(|w| **w < width);
         let Some(smaller) = smaller.filter(|_| width > 0) else {
             return 0;
         };
-        let points = translation.map_or(&[][..], |t| &t.plans[page].report.breakpoints);
+        let report = translation.map(|t| &t.plans[page].report);
+        let layouts = report.map_or(&[][..], |r| &r.untranslated.viewport_overlays);
+        let layout = |of: u32| {
+            let is_of = |o: &&crate::semantic::tokens::styles::run::OverlayReport| {
+                o.viewport.split('x').next() == Some(&of.to_string()) && o.skipped.is_none()
+            };
+            layouts.iter().find(is_of)
+        };
+        let end = layout(*smaller)
+            .filter(|o| o.to > smaller + 1)
+            .map(|o| o.to);
+        match layout(width) {
+            Some(own) if own.from < width && own.from > *smaller => return own.from,
+            None => {
+                if let Some(end) = end.filter(|end| *end <= width) {
+                    return end;
+                }
+            }
+            _ => {}
+        }
+        let points = report.map_or(&[][..], |r| &r.breakpoints);
         let middle = (smaller + width) / 2;
         // Of a query for `600px` both sides are known, 600 and 601: the first is the one it names.
         let between = (points.iter())

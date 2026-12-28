@@ -8,6 +8,7 @@
 //! `mochi check-evidence` apply the same format, origin, truncation and provenance rules.
 
 use super::selector::{Dom, Tri};
+use super::styles::align::number_of;
 use crate::evidence::operated::Recorded;
 use crate::evidence::{self, ScrolledAgainst, ScrolledOrigin, ScrolledState};
 use crate::references::rebase_css;
@@ -155,6 +156,8 @@ pub struct Snapshot {
     /// Non-whitespace text of the element's own.
     has_ink: Vec<bool>,
     children: Vec<Vec<usize>>,
+    /// By node: a number for all the text in it.
+    pub said: Vec<u64>,
     pub styles: Vec<BTreeMap<String, String>>,
     pub sheets: Vec<SheetRef>,
     /// Shadow/frame surfaces whose subtree is not covered by document stylesheets.
@@ -228,6 +231,30 @@ pub fn make_way(css: &str) -> String {
         out.push_str(if starts { "--tw-site-" } else { "--tw-" });
     }
     out + rest
+}
+
+/// `opacity: 0.998405` in two digits: more of them only say when a script was looked at.
+fn whole_opacity(css: &str) -> String {
+    let mut parts = css.split("opacity:");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let from = part.len() - part.trim_start().len();
+        let number = |c: char| c.is_ascii_digit() || c == '.';
+        let to = part[from..].find(|c| !number(c));
+        let to = to.map_or(part.len(), |to| from + to);
+        out.push_str("opacity:");
+        out.push_str(&part[..from]);
+        out.push_str(&two_digits(&part[from..to]));
+        out.push_str(&part[to..]);
+    }
+    out
+}
+
+fn two_digits(number: &str) -> String {
+    match number.parse::<f64>() {
+        Ok(n) if number.len() > 4 => format!("{}", (n * 100.0).round() / 100.0),
+        _ => number.to_owned(),
+    }
 }
 
 fn parse(bytes: &[u8]) -> Result<RawSnapshot> {
@@ -413,12 +440,16 @@ impl Corpus {
                     raw.styles.strings[*v].clone(),
                 );
             }
+            if let Some(opacity) = out.get_mut("opacity") {
+                *opacity = two_digits(opacity);
+            }
             styles.push(out);
         }
         let mut nodes = Vec::with_capacity(raw.nodes.len());
         let mut children = vec![Vec::new(); raw.nodes.len()];
         let mut has_text = vec![false; raw.nodes.len()];
         let mut has_ink = vec![false; raw.nodes.len()];
+        let mut said = vec![0u64; raw.nodes.len()];
         for (index, node) in raw.nodes.iter().enumerate() {
             // Nodes are in document order: a parent always precedes its children. Anything
             // else (out-of-range or cyclic parents) is a corrupt capture, not something to walk.
@@ -458,7 +489,11 @@ impl Corpus {
                             .flatten()
                             .map(|a| {
                                 let from = (document.as_ref(), page.as_ref());
-                                attribute(&a.name, &a.value, from)
+                                let (name, value) = attribute(&a.name, &a.value, from);
+                                match name.as_str() {
+                                    "style" => (name, whole_opacity(&value)),
+                                    _ => (name, value),
+                                }
                             })
                             .collect(),
                         style,
@@ -477,10 +512,16 @@ impl Corpus {
                         }
                         if !text.trim().is_empty() {
                             has_ink[parent] = true;
+                            said[index] = number_of(text);
                         }
                     }
                     nodes.push(None);
                 }
+            }
+        }
+        for (index, node) in raw.nodes.iter().enumerate().rev() {
+            if let Some(parent) = node.parent {
+                said[parent] = said[parent].wrapping_add(said[index]);
             }
         }
         // Element children only: keep the list of element ids per parent.
@@ -508,6 +549,7 @@ impl Corpus {
             has_text,
             has_ink,
             children,
+            said,
             styles,
             sheets,
             shadow_roots,

@@ -3,7 +3,7 @@
 //! canvases. `motion.ts` and `drawing.ts` play them.
 mod course;
 mod scenes;
-mod shapes;
+pub mod shapes;
 mod value;
 mod write;
 
@@ -13,7 +13,7 @@ use self::shapes::Shaped;
 use self::value::Value;
 use crate::evidence::{self, Capture, Content, Node, motion::Motion};
 use crate::semantic::ir::{Doc, NodeId};
-use crate::semantic::tokens::styles::align::{Tree, align};
+use crate::semantic::tokens::styles::align::{Tree, align, number_of};
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -73,13 +73,15 @@ pub struct Found {
     pub moves: Vec<Moves>,
     pub drawn: Vec<Drawn>,
     pub shaped: Vec<Shaped>,
+    /// Pictures that show another file at another size, with that size.
+    pub pictures: Vec<(NodeId, Vec<(u32, Option<String>)>)>,
     /// Was it scrolled at all?
     pub scrolled: bool,
     pub gaps: Vec<String>,
 }
 
-/// The elements of a snapshot, with those in each.
-struct Elements<'a>(&'a [Node], Vec<Vec<usize>>);
+/// The elements of a snapshot, with those in each and what each says.
+struct Elements<'a>(&'a [Node], Vec<Vec<usize>>, Vec<u64>);
 
 impl Tree for Elements<'_> {
     fn root(&self) -> Option<usize> {
@@ -103,6 +105,9 @@ impl Tree for Elements<'_> {
             Content::Text { .. } => Vec::new(),
         }
     }
+    fn said(&self, node: usize) -> u64 {
+        self.2[node]
+    }
 }
 
 /// Which element of the snapshot `b` every node of `a` is.
@@ -114,7 +119,16 @@ fn same(a: &[Node], b: &[Node]) -> Vec<Option<usize>> {
                 below[parent].push(i);
             }
         }
-        Elements(nodes, below)
+        let mut said = vec![0u64; nodes.len()];
+        for (i, node) in nodes.iter().enumerate().rev() {
+            if let Content::Text { value, .. } = &node.content {
+                said[i] = number_of(value);
+            }
+            if let Some(parent) = node.parent {
+                said[parent] = said[parent].wrapping_add(said[i]);
+            }
+        }
+        Elements(nodes, below, said)
     };
     // Elements that this page has more of than the other are compared as well.
     let pairs = align(&elements(b), &elements(a), false).pairs;
@@ -148,6 +162,7 @@ pub fn find(
     let mut canvases: BTreeMap<NodeId, Vec<(u32, evidence::motion::Canvas)>> = BTreeMap::new();
     let mut changes: BTreeMap<(NodeId, String), BTreeMap<u32, Change>> = BTreeMap::new();
     let mut shaped: BTreeMap<NodeId, BTreeMap<_, _>> = BTreeMap::new();
+    let mut pictures: BTreeMap<NodeId, BTreeMap<u32, String>> = BTreeMap::new();
     let mut widths = Vec::new();
     let mut lost = 0;
     for snapshot in sizes {
@@ -166,6 +181,9 @@ pub fn find(
         widths.push(width);
         for (node, shapes) in shapes::compare(doc, primary.1, capture, &to) {
             shaped.entry(node).or_default().insert(width, shapes);
+        }
+        for (node, files) in shapes::pictures(primary.1, capture, &to) {
+            pictures.entry(node).or_default().insert(width, files);
         }
         let Some(motion) = Motion::load(root, Path::new(snapshot), capture)? else {
             continue;
@@ -203,6 +221,11 @@ pub fn find(
             }
         }
         seen.push((width, Seen::of(&motion, capture, &to, doc)));
+    }
+    widths.sort_unstable();
+    for (node, files) in pictures {
+        let sizes = widths.iter().map(|w| (*w, files.get(w).cloned()));
+        found.pictures.push((node, sizes.collect()));
     }
     for (node, mut sizes) in shaped {
         for width in &widths {
@@ -300,15 +323,14 @@ fn moves(
                 (*width, own)
             });
             let plays: Vec<(u32, Option<Play>)> = plays.collect();
-            // As long as at the size in the middle.
+            // No longer than where it is quickest.
             let time = |all: &[(&str, &Change)]| {
                 let delay = all.iter().map(|(_, c)| c.delay).min().unwrap_or(0);
                 let end = all.iter().map(|(_, c)| c.delay + c.duration).max();
                 (delay, end.unwrap_or(0) - delay)
             };
-            let mut times: Vec<(u32, u32)> = by_size.values().map(|all| time(all)).collect();
-            times.sort_unstable();
-            let (delay, duration) = times[(times.len() - 1) / 2];
+            let quickest = by_size.values().map(|all| time(all)).min();
+            let (delay, duration) = quickest.unwrap_or_default();
             out.push(Moves {
                 page,
                 node: *node,

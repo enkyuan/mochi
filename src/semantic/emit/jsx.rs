@@ -3,6 +3,7 @@
 //! drops or rewrites is counted in [`Stats`] and surfaced in the report.
 use crate::references::{map_css, parse_srcset};
 use crate::semantic::ir::{Doc, NodeId, Whitespace, ascii_ws, collapse_ws, is_blank};
+use crate::semantic::motion::shapes::is_drawn;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -451,7 +452,7 @@ fn is_transient_style(name: &str) -> bool {
 fn dashes_of(value: &str) -> Vec<(String, String)> {
     crate::semantic::tokens::css::parse_declarations(value)
         .into_iter()
-        .filter(|d| d.name.starts_with("stroke-") || d.name == "fill-opacity")
+        .filter(|d| is_drawn(&d.name))
         .map(|d| {
             (
                 d.name.clone(),
@@ -692,17 +693,29 @@ pub fn prop(name: &str, value: &str) -> String {
     format!("{name}={}", attr_value(value))
 }
 
+/// A class without its variants. `md:[left:12px]`: one ends at a colon that is in no bracket.
+fn utility_of(token: &str) -> &str {
+    let mut depth = 0;
+    let ends = token.char_indices().filter(|(_, c)| {
+        depth += i32::from(*c == '[') - i32::from(*c == ']');
+        *c == ':' && depth == 0
+    });
+    &token[ends.last().map_or(0, |(at, _)| at + 1)..]
+}
+
+fn without_dashes(class: &str) -> String {
+    let says = |token: &&str| {
+        let utility = utility_of(token).trim_start_matches('[');
+        utility.starts_with("stroke-dash")
+    };
+    let rest: Vec<&str> = class.split(' ').filter(|c| !says(c)).collect();
+    rest.join(" ")
+}
+
 /// A class string without what says where the element is.
 fn without_place(class: &str) -> String {
     let is_place = |token: &&str| {
-        // `md:[left:12px]`: a variant ends at a colon that is in no bracket.
-        let mut depth = 0;
-        let ends = token.char_indices().filter(|(_, c)| {
-            depth += i32::from(*c == '[') - i32::from(*c == ']');
-            *c == ':' && depth == 0
-        });
-        let from = ends.last().map_or(0, |(at, _)| at + 1);
-        let utility = token[from..]
+        let utility = utility_of(token)
             .trim_start_matches(['-', '['])
             .trim_end_matches('!');
         let starts = |all: &[&str]| all.iter().any(|p| utility.starts_with(p));
@@ -1455,11 +1468,25 @@ impl<'a> Jsx<'a> {
         (self.class_value(id), style)
     }
 
+    /// Do scripts of the project write how far this line is drawn? Then its dashes are of this
+    /// element alone and stay in its style.
+    fn draws(&self, id: NodeId) -> bool {
+        let node = self.doc.node(id);
+        let mut around = self.doc.ancestors(id);
+        node.has_attr("data-motion")
+            || node.has_attr("data-shapes")
+            || around.any(|a| self.doc.node(a).has_attr("data-shapes"))
+    }
+
     fn translated_class(&self, id: NodeId, classes: &[String]) -> String {
         if let Some(own) = self.classes.get(&id) {
             return own.clone();
         }
-        let class = translate_classes(self.style, self.doc, id, classes);
+        let mut class = translate_classes(self.style, self.doc, id, classes);
+        let style = self.doc.node(id).attr("style").unwrap_or_default();
+        if style.contains("stroke-dash") && self.draws(id) {
+            class = without_dashes(&class);
+        }
         match self.placeless.contains(&id) {
             true => without_place(&class),
             false => class,
@@ -1684,9 +1711,11 @@ impl<'a> Jsx<'a> {
             }
             if name == "style" {
                 let own = self.style.inline_style(id);
-                // A line that is drawn while the page is scrolled starts as its dashes say.
-                let moves = n.attrs.contains_key("data-motion");
-                let dashes = if moves { dashes_of(value) } else { Vec::new() };
+                let dashes = if self.draws(id) {
+                    dashes_of(value)
+                } else {
+                    Vec::new()
+                };
                 if self.style.translates_inline_styles() && own.is_none() && dashes.is_empty() {
                     continue;
                 }
@@ -1695,6 +1724,7 @@ impl<'a> Jsx<'a> {
                     false => own.as_ref().unwrap_or(value),
                 };
                 let (mut kept, _) = inline_style_props(known);
+                kept.retain(|(name, _)| !dashes.iter().any(|(drawn, _)| drawn == name));
                 kept.extend(dashes);
                 if self.placeless.contains(&id) {
                     kept.retain(|(name, value)| !is_place(name, value));

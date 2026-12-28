@@ -264,7 +264,7 @@ The markup is that of one captured size, the widest. Where a script draws the li
 the size of the window, `src/data/<page>-shapes.json` holds what is different at the others, by
 drawing (`data-shapes`), width and shape (`path 3` is the third one), and `src/lib/shapes.ts` writes
 it. An element that the page does not have at another size is hidden there. One that only another
-size has is missing.
+size has is missing, except for the `<source>` of a picture.
 
 Limits: easing is `ease-out` everywhere, because only the beginning and the end of a change are
 recorded. A canvas that moves by itself shows one moment. A WebGL scene is a picture. Between two

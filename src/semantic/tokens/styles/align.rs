@@ -36,6 +36,19 @@ pub trait Tree {
     fn below(&self, node: usize) -> Vec<usize>;
     fn tag_of(&self, node: usize) -> &str;
     fn attributes(&self, node: usize) -> Vec<(&str, &str)>;
+    /// A number for all the text in an element; 0 if there is none.
+    fn said(&self, node: usize) -> u64;
+}
+
+/// The number of one piece of text; those of an element are the sum of its pieces.
+pub fn number_of(text: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    match text.trim() {
+        "" => return 0,
+        text => text.hash(&mut hasher),
+    }
+    hasher.finish()
 }
 
 impl Tree for Snapshot {
@@ -53,6 +66,9 @@ impl Tree for Snapshot {
         let all = all.into_iter().flatten();
         all.map(|(n, v)| (n.as_str(), v.as_str())).collect()
     }
+    fn said(&self, node: usize) -> u64 {
+        self.said[node]
+    }
 }
 
 /// An element among its siblings.
@@ -62,7 +78,7 @@ struct Sibling {
     kind: String,
     /// What must match for two elements to be the same one.
     key: String,
-    /// All that tells it from others of one key: variants, and what scripts know it by.
+    /// All that tells it from others of one key: variants, what scripts know it by, its text.
     marks: BTreeSet<String>,
 }
 
@@ -85,6 +101,7 @@ fn siblings(tree: &dyn Tree, parent: usize) -> Vec<Sibling> {
         let data = attributes.iter().filter(|(n, _)| n.starts_with("data-"));
         let marks = (classes.iter().map(|c| (*c).to_owned()))
             .chain(data.map(|(n, v)| format!("{n}={v}")))
+            .chain((tree.said(node) != 0).then(|| format!("text={}", tree.said(node))))
             .collect();
         Sibling {
             node,
@@ -196,7 +213,7 @@ fn common(a: &[Sibling], b: &[Sibling]) -> Vec<(usize, usize)> {
 mod tests {
     use super::*;
 
-    /// A list of elements, each `tag.class data-name`, in one parent.
+    /// A list of elements, each `tag.class: text`, in one parent.
     struct List<'a>(&'a [&'a str]);
 
     impl Tree for List<'_> {
@@ -218,11 +235,15 @@ mod tests {
         fn attributes(&self, node: usize) -> Vec<(&str, &str)> {
             match node {
                 0 => Vec::new(),
-                _ => vec![(
-                    "class",
-                    self.0[node - 1].split_once('.').map_or("", |p| p.1),
-                )],
+                _ => {
+                    let class = self.0[node - 1].split_once('.').map_or("", |p| p.1);
+                    vec![("class", class.split(':').next().unwrap_or_default())]
+                }
             }
+        }
+        fn said(&self, node: usize) -> u64 {
+            let own = node.checked_sub(1).map(|n| self.0[n]);
+            number_of(own.and_then(|s| s.split_once(':')).map_or("", |p| p.1))
         }
     }
 
@@ -265,6 +286,8 @@ mod tests {
         let (pairs, gone) = of(&small, &wide, false);
         assert_eq!(pairs, [(1, 1), (2, 2), (3, 4), (4, 6)]);
         assert!(gone.is_empty());
+        let (all, two) = (["p.a: A", "p.a: B", "p.a: C"], ["p.a: B", "p.a: D"]);
+        assert_eq!(of(&all, &two, true).0, [(2, 1), (3, 2)]);
     }
 
     #[test]

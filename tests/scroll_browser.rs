@@ -202,6 +202,16 @@ fn check(url: &str) {
         "{aside}"
     );
 
+    // Another file for a phone.
+    let leaf = markup.split("<source").nth(1).expect("a source");
+    let leaf = leaf.split("/>").next().unwrap();
+    assert!(
+        leaf.contains("media=\"(max-width: 599px)\"") && leaf.contains("srcSet=\"data:image/svg"),
+        "{leaf}"
+    );
+    // How far a line is drawn is said once, in its style.
+    assert!(!markup.contains("stroke-dash"), "{markup}");
+
     // Without the recording the project says so.
     std::fs::remove_dir_all(out.join("reconstruction/motion")).unwrap();
     let still = project(&out);

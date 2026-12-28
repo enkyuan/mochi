@@ -204,7 +204,7 @@ impl Names {
         let mut keys: BTreeMap<(&str, String), String> = BTreeMap::new();
         let mut often: Vec<(&str, usize)> = (uses.iter())
             .filter(|(b, n)| **n > 1 && b.contains('[') && !b.contains("url("))
-            .filter(|(b, _)| !b.starts_with("[--") && !is_measured(b))
+            .filter(|(b, _)| !b.starts_with("[--") && !b.contains("stroke-dash") && !is_measured(b))
             .map(|(b, n)| (*b, *n))
             .collect();
         // The most used takes the plain name.

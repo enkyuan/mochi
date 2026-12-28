@@ -189,7 +189,28 @@ impl Doc {
     }
     /// The state that adds a node; `None` for one that is there at rest.
     pub fn added_by(&self, id: NodeId) -> Option<usize> {
-        Some(self.state_of[id.checked_sub(self.at_rest)?])
+        self.state_of.get(id.checked_sub(self.at_rest)?).copied()
+    }
+    /// Put a file for windows of some size before the others of a `<picture>`.
+    pub fn add_source(&mut self, picture: NodeId, media: &str, files: &str) {
+        let id = self.nodes.len();
+        let attrs = [("media", media), ("srcset", files)];
+        self.nodes.push(Node {
+            id,
+            parent: Some(picture),
+            children: Vec::new(),
+            tag: "source".into(),
+            text: None,
+            attrs: attrs.map(|(n, v)| (n.into(), v.into())).into(),
+            classes: Vec::new(),
+            style: BTreeMap::new(),
+            bounds: None,
+            role: None,
+            role_source: None,
+            name: None,
+            name_source: None,
+        });
+        self.nodes[picture].children.insert(0, id);
     }
     pub fn element_children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         self.nodes[id]

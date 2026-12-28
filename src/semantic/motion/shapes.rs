@@ -53,6 +53,11 @@ fn is_geometry(name: &str) -> bool {
     )
 }
 
+/// What an inline style says of how far a line is drawn.
+pub fn is_drawn(property: &str) -> bool {
+    property.starts_with("stroke-") || property == "fill-opacity"
+}
+
 fn geometry(attributes: &[crate::evidence::Attribute]) -> Attributes {
     let mut out = Attributes::new();
     for a in attributes {
@@ -61,7 +66,7 @@ fn geometry(attributes: &[crate::evidence::Attribute]) -> Attributes {
         } else if a.name == "style" {
             let dashes = parse_declarations(&a.value)
                 .into_iter()
-                .filter(|d| matches!(d.name.as_str(), "stroke-dasharray" | "stroke-dashoffset"));
+                .filter(|d| is_drawn(&d.name));
             out.extend(dashes.map(|d| {
                 let value = d.raw.clone().unwrap_or_else(|| d.value_css());
                 (d.name.clone(), value.trim().to_owned())
@@ -117,6 +122,31 @@ pub fn compare(
         out.entry(drawing).or_default().insert(name, differs);
     }
     out
+}
+
+/// The pictures for which another size has a `<source>` that the primary does not have.
+pub fn pictures(
+    primary: &Capture,
+    other: &Capture,
+    to: &[Option<NodeId>],
+) -> Vec<(NodeId, String)> {
+    let source = |capture: &Capture, picture: NodeId| {
+        let inside = capture.nodes.iter().skip(picture + 1);
+        let mut inside = inside.take_while(|n| n.parent.is_some_and(|p| p >= picture));
+        inside.find_map(|n| {
+            let (tag, attributes) = element(n)?;
+            let mut srcset = attributes.iter().filter(|a| a.name == "srcset");
+            (tag == "source").then(|| srcset.next().map(|a| a.value.clone()))?
+        })
+    };
+    let all = other.nodes.iter().enumerate();
+    all.filter(|(_, n)| element(n).is_some_and(|(tag, _)| tag == "picture"))
+        .filter_map(|(node, _)| {
+            let here = to[node]?;
+            let files = source(other, node)?;
+            source(primary, here).is_none().then_some((here, files))
+        })
+        .collect()
 }
 
 /// The file of one page: by drawing, then from which width of the window on. `primary` is the

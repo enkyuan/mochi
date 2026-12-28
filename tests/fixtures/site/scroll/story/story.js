@@ -5,10 +5,13 @@ const opening = document.querySelector('.opening')
 const canvas = document.querySelector('.opening__rings')
 const root = document.querySelector('.chapter__root')
 const path = root.querySelector('path')
-// The width of the window decides how the line runs and whether there is an aside.
+// The width of the window decides how the line runs, whether there is an aside and which picture is shown.
 if (innerWidth < 600) {
   path.setAttribute('d', 'M10 10 C 60 10 60 120 290 120')
   document.querySelector('.chapter__aside').remove()
+  const small = document.createElement('source')
+  small.srcset = "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='60'%20height='40'%3E%3Ccircle%20cx='30'%20cy='20'%20r='15'/%3E%3C/svg%3E"
+  document.querySelector('.chapter__leaf').prepend(small)
 }
 const length = Math.ceil(path.getTotalLength())
 path.style.strokeDasharray = `${length}`

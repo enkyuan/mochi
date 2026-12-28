@@ -27,6 +27,8 @@ pub struct Written {
 #[derive(Default, Clone)]
 pub struct PageWritten {
     pub attributes: Vec<(NodeId, String, String)>,
+    /// Files for the pictures of a page, with the `media` that each is for.
+    pub sources: Vec<(NodeId, String, String)>,
     pub imports: Vec<String>,
     pub hooks: Vec<String>,
 }
@@ -272,6 +274,21 @@ pub fn write(
         out.pages[drawn.page]
             .attributes
             .push((drawn.node, "data-drawing".into(), name));
+    }
+    for (page, found) in found.iter().enumerate() {
+        for (picture, sizes) in &found.pictures {
+            let mut sizes: Vec<_> = sizes.iter().map(|(w, f)| (from(page, *w), f)).collect();
+            sizes.dedup_by(|next, before| next.1 == before.1);
+            for (i, (start, files)) in sizes.iter().enumerate() {
+                let Some(files) = files else { continue };
+                let least = (i > 0).then(|| format!("(min-width: {start}px)"));
+                let most = sizes.get(i + 1).map(|(next, _)| next.saturating_sub(1));
+                let most = most.map(|most| format!("(max-width: {most}px)"));
+                let media: Vec<String> = least.into_iter().chain(most).collect();
+                let source = (*picture, media.join(" and "), files.clone());
+                out.pages[page].sources.push(source);
+            }
+        }
     }
     // Before the motions, which start from the shapes that a window of this size has.
     for (page, (ns, doc)) in pages.iter().enumerate() {
@@ -770,7 +787,7 @@ fn draw(
 /// The shapes as `drawing.ts` reads them; neighbours with the same paint are one.
 fn shapes(all: &[Shape]) -> Vec<Json> {
     let mut out: Vec<(Json, bool, Vec<Json>, Vec<Json>)> = Vec::new();
-    let number = |n: f64| json!((n * 10.0).round() / 10.0);
+    let number = |n: f64| json!((n * 100.0).round() / 100.0);
     for shape in all {
         let mut closed = false;
         let (mut lines, mut dots) = (Vec::new(), Vec::new());

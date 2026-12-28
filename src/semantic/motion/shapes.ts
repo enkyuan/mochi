@@ -8,7 +8,7 @@ type Shapes = Record<string, Record<string, string>>
 /** By the name in `data-shapes`, then by the width of the window from which on they are so. */
 export type Drawings = Record<string, Record<string, Shapes>>
 
-const isStyle = (name: string) => name.startsWith('stroke-')
+const isStyle = (name: string) => name.startsWith('stroke-') || name === 'fill-opacity'
 
 /** Gives a shape these attributes. Returns the ones it had. */
 function change(shape: SVGElement, attributes: Record<string, string>): Record<string, string> {

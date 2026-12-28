@@ -364,7 +364,9 @@
       ),
     }));
   }
-  const written = (frame) => JSON.stringify(frame, (_, value) => (typeof value === 'number' ? round(value) : value));
+  const written = (frame, to = round) => JSON.stringify(frame, (_, value) => (typeof value === 'number' ? to(value) : value));
+  /** Thin lines look different a tenth of a pixel further. */
+  const fine = (n) => Math.round(n * 100) / 100;
   /** The shapes of a frame that are in another one as well. */
   const common = (frame, other) => {
     const there = new Map();
@@ -481,7 +483,7 @@
   function needed(lines) {
     const keep = new Set([0, lines[0].length - 1]);
     const split = (from, to) => {
-      let [worst, at] = [0.2, -1];
+      let [worst, at] = [0.05, -1];
       for (const line of lines) {
         const [[ax, ay], [bx, by]] = [line[from], line[to]];
         const length = Math.hypot(bx - ax, by - ay);
@@ -561,7 +563,7 @@
     for (const [canvas, { frames, alive, foreign }] of canvases) {
       const [i, drawing] = [places.get(canvas), drawings.get(canvas)];
       const one = { node: now[i].id, width: round(canvas.clientWidth), height: round(canvas.clientHeight), alive: alive > 0, frames: [], picture: null, why: foreign };
-      if (frames.length) one.frames = JSON.parse(written(framesOf(frames)));
+      if (frames.length) one.frames = JSON.parse(written(framesOf(frames), fine));
       else if (drawing.copy) one.picture = drawing.copy.toDataURL('image/webp', 0.86);
       pictures.push(one);
     }
