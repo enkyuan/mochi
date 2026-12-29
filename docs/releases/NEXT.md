@@ -45,6 +45,8 @@ Additional unpublished changes:
 - Elements that are alike and stand in another order at another size are matched by what they say.
 - Where several elements appear at the same height of the window, that height is worked out from all
   of them. The place of one alone is known to 50 pixels; three or four motions become one.
+- The comparison photographs both sites at the same frame, after scrolling the copy along the path that
+  the original took. Before, what moves by itself had come further on a site with smooth scrolling.
 - The comparison takes the address of the project from what its server says. Another program that had
   taken the port could be compared instead.
 - The comparison tells both sites that it is the time of the capture, and scrolls to a place without

@@ -53,6 +53,13 @@ of the two pages goes on below the last place, as a page that loads more while i
 its bottom is one more place. Both stand at exactly the same height, and below its end a page is
 empty. Background in the original's most common colour on both sides earns nothing.
 
+**The same moment.** What moves by itself has to have come as far on both. So the time of these pages
+goes by frames, whatever the computer has to do meanwhile, and stands still while a picture is taken.
+The original goes ahead. The copy is taken along the same path at the same frames, which matters for a
+site with smooth scrolling, gets the same turns of the wheel, and is photographed at the same frame. This
+holds for what a script moves with `requestAnimationFrame`. Animations of CSS, videos and timers go by the
+real time.
+
 **Text** counts as shown when a visitor gets to it by scrolling down. What is transparent, cut off,
 in a closed `<details>` or waiting beside the page is not shown.
 
@@ -84,7 +91,8 @@ leads to another site or opens a tab is stopped there, and what counts is where 
 ## Reading the report
 
 **Itself** compares the original with a second visit to itself. A video or an animation differs on
-every visit, and even a perfect copy would miss the target there. So a place counts for what the
+every visit, and even a perfect copy would miss the target there. The second visit gets the turns of the wheel
+at the same frames and scrolls as it does itself. So a place counts for what the
 copy reaches of what the second visit does: 45% where the original gets 50% is 90%. Where it gets
 less than 25%, a good copy cannot be told from a bad one, and the place is not judged.
 
@@ -115,9 +123,8 @@ change makes it better, record the new value.
 - How a page moves between two places, the keyboard, forms, and a second click on the same control. The
   places it stops at are compared once everything there has come to rest.
 - Controls and links inside a menu that has to open. Only what shows at first is tried.
-- What goes on moving by itself is seen at another moment on each site when one takes longer to scroll
-  to a place, as sites with smooth scrolling do. Thin lines that turn then count as different although
-  the copy moves as the original does.
+- How little a copy is behind. Thin lines that turn count as different as soon as they are a pixel off,
+  which is one frame or two.
 - A hover or a click that changes only the control itself, such as its colour, or less than 1% of the
   viewport, and neither words, state nor address.
 - The look after an action on a page that never comes to rest, such as one with a video. Words,

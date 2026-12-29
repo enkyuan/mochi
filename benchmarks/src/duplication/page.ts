@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PNG } from "pngjs";
 import { scrollTo } from "../parity/driver";
+import { installClock, type FrameClock, type Way } from "./clock";
 import { installProbe, type Control, type ShownLink, type ShownText, type States } from "./probe";
 
 export interface Viewport {
@@ -45,9 +46,25 @@ export type Link = Omit<ShownLink, "href"> & { to: string };
 /** Saves a picture for whoever reads the report. */
 export type Keep = (name: string, picture: PNG) => void;
 
+/** What a page showed at a place and how it got there, so that another can do it alike. In frames. */
+export interface Stop {
+    y: number;
+    picture: PNG;
+    /** Whether the page had come to rest. */
+    still: boolean;
+    /** How old the page was when the scrolling began. */
+    begun: number;
+    /** From there to the picture. */
+    after: number;
+    way: Way;
+}
+declare const mochiClock: FrameClock;
+
 /** A scene drawn by a software renderer starves its page, so it stops after this on both sites. */
 const DRAWING_MS = 3000;
 const LOAD_MS = 45_000;
+/** Another visit may take so many frames longer to load a page. */
+const SPARE = 90;
 
 const squeeze = (text: string) => text.replace(/\s+/g, " ").trim();
 const withoutSlash = (path: string) => path.replace(/(.)\/$/, "$1");
@@ -96,6 +113,8 @@ export class OpenPage {
     readonly errors: string[] = [];
     /** Whether the page had come to rest when its last picture was taken. */
     still = true;
+    /** At which frame the last picture was taken. */
+    private pictured = 0;
     /** Files on their way. A picture that arrives late moves what is below it. */
     private readonly loading = new Set<unknown>();
     /** Where an action would have led that was stopped: to another site, or to a new tab. */
@@ -104,14 +123,20 @@ export class OpenPage {
         readonly site: Site,
         private readonly context: any,
         readonly page: any,
+        /** Its time goes by frames and can be stopped. */
+        private readonly byFrames: boolean,
     ) {}
 
-    /** Open a page as someone who was never there: nothing is remembered from an earlier visit. */
-    static async open(browser: any, site: Site, route: string, viewport: Viewport) {
+    /**
+     * Open a page as someone who was never there: nothing is remembered from an earlier visit. With
+     * an `age` its time goes by frames and stands still after so many, or, at 0, after some to spare.
+     */
+    static async open(browser: any, site: Site, route: string, viewport: Viewport, age?: number) {
+        const byFrames = age !== undefined;
         const look = { viewport, deviceScaleFactor: 1, colorScheme: "light" };
         const context = await browser.newContext({ ...look, serviceWorkers: "block" });
         const page = await context.newPage();
-        const opened = new OpenPage(site, context, page);
+        const opened = new OpenPage(site, context, page, byFrames);
         page.on("pageerror", (error: Error) => opened.errors.push(error.message.slice(0, 200)));
         page.on("request", (request: unknown) => opened.loading.add(request));
         for (const end of ["requestfinished", "requestfailed"])
@@ -123,6 +148,7 @@ export class OpenPage {
         await context.route("**/*", (route: any) => opened.answer(route));
         // Not handed on, a socket connects to nothing.
         await context.routeWebSocket("**/*", () => {});
+        if (byFrames) await page.addInitScript(installClock);
         await page.addInitScript(stopDrawing, DRAWING_MS);
         await page.addInitScript(installProbe);
         // A page that says what day it is said another one when it was captured.
@@ -134,7 +160,10 @@ export class OpenPage {
             .catch((error: Error) => opened.errors.push(error.message.split("\n")[0]));
         // Asking a page that goes on to another one fails.
         await page.evaluate(() => document.fonts.ready).catch(() => {});
-        await opened.atRest(1000);
+        if (!age) await opened.atRest(1000);
+        if (byFrames) await opened.stopAt(age || (await opened.stopAt(0)) + SPARE);
+        for (const end = Date.now() + 2000; age && opened.loading.size && Date.now() < end; )
+            await page.waitForTimeout(50);
         opened.stopped = null;
         return opened;
     }
@@ -163,15 +192,26 @@ export class OpenPage {
     /** What the viewport shows once nothing loads or moves any more, or after `patience`. */
     async atRest(least: number, patience = 2000): Promise<PNG> {
         await this.page.waitForTimeout(least);
-        let picture: Buffer = await this.page.screenshot();
+        let picture = await this.pictureNow();
         this.still = false;
         for (const end = Date.now() + patience; !this.still && Date.now() < end; ) {
             await this.page.waitForTimeout(150);
-            const next: Buffer = await this.page.screenshot();
+            const next = await this.pictureNow();
             this.still = next.equals(picture) && !this.loading.size;
             picture = next;
         }
         return PNG.sync.read(picture);
+    }
+    /** A picture of this frame, or of one to come. */
+    private async pictureNow(at?: number): Promise<Buffer> {
+        if (!this.byFrames) return this.page.screenshot();
+        this.pictured = await this.page.evaluate((frame?: number) => mochiClock.hold(frame), at);
+        const picture = await this.page.screenshot();
+        await this.goOn();
+        return picture;
+    }
+    private goOn(): Promise<void> {
+        return this.page.evaluate(() => mochiClock.goOn());
     }
 
     texts(everywhere = false): Promise<ShownText[]> {
@@ -216,19 +256,68 @@ export class OpenPage {
         });
     }
 
-    /** Scroll as a visitor would and let the page come to rest. Below its end a page is empty. */
-    async scrolledTo(y: number): Promise<PNG> {
-        await this.page.evaluate((top: number) => {
+    /** Below its end a page is empty. */
+    private reaching(y: number): Promise<void> {
+        return this.page.evaluate((top: number) => {
             if (document.documentElement.scrollHeight - innerHeight >= top) return;
             const end = document.documentElement.appendChild(document.createElement("mochi-end"));
             end.style.cssText = `position: absolute; top: ${top + innerHeight - 1}px; width: 1px; height: 1px`;
         }, y);
+    }
+    /** Scroll as a visitor would and let the page come to rest. */
+    async scrolledTo(y: number): Promise<PNG> {
+        await this.reaching(y);
         await scrollTo(this.page, y);
         // What happens to be under the pointer would look hovered, sooner on one site than on the other.
         await this.page.mouse.move(-1, -1);
         const picture = await this.atRest(500);
         // Wheels and smooth scrollers stop up to a pixel off, which moves the edge of every letter.
         return (await this.scrolled()) === y ? picture : this.movedTo(y);
+    }
+    /** The same, and how it went. The time of the page stands still until the next place. */
+    async stoppedAt(y: number): Promise<Stop> {
+        const begun: number = await this.page.evaluate(() => {
+            mochiClock.trace();
+            mochiClock.goOn();
+            return mochiClock.frame();
+        });
+        const picture = await this.scrolledTo(y);
+        const way: Way = await this.page.evaluate(() => {
+            mochiClock.hold();
+            return mochiClock.traced();
+        });
+        return { y, picture, still: this.still, begun, after: this.pictured - begun, way };
+    }
+    /**
+     * What this page shows when it is where another one was, at the same frame of its life, so that
+     * what moves by itself has come as far. The wheel is turned as the other's was. `follows`: the
+     * page itself is taken along the path of the other, whatever it makes of a wheel.
+     */
+    async alikeAt({ y, still, begun, after, way }: Stop, follows: boolean): Promise<PNG> {
+        const from = await this.stopAt(begun);
+        await this.reaching(y);
+        await this.page.mouse.move(40, this.page.viewportSize().height / 2);
+        if (follows) await this.page.evaluate((path: Way["path"]) => mochiClock.follow(path), way.path);
+        for (const [frame, by] of way.wheel) {
+            await this.stopAt(from + frame);
+            await this.page.mouse.wheel(0, by);
+        }
+        // What the wheel left to do was done at once.
+        await this.stopAt(from + (way.path.at(-1)?.[0] ?? 0));
+        if ((await this.scrolled()) !== y) await this.jumpTo(y);
+        await this.page.mouse.move(-1, -1);
+        const before = still ? await this.pictureNow(from + after - 12) : null;
+        let picture: PNG = PNG.sync.read(await this.pictureNow(from + after));
+        // Where the other had come to rest, this one may take its time.
+        if (before && (this.loading.size || !PNG.sync.read(before).data.equals(picture.data)))
+            picture = await this.atRest(0);
+        if ((await this.scrolled()) !== y) picture = await this.movedTo(y);
+        await this.page.evaluate(() => mochiClock.hold());
+        return picture;
+    }
+    /** Lets the time go on until a frame, or not at all if that is over. */
+    private stopAt(frame: number): Promise<number> {
+        return this.page.evaluate((at: number) => mochiClock.hold(at), frame);
     }
     /** Scroll until an element is in the middle: no header covers it there, and both sites show it alike. */
     async scrolledToward(element: any): Promise<PNG> {
@@ -241,8 +330,11 @@ export class OpenPage {
     }
     /** Scroll at once and leave the pointer where it is. */
     async movedTo(y: number): Promise<PNG> {
-        await this.page.evaluate((top: number) => window.scrollTo({ top, behavior: "instant" }), y);
+        await this.jumpTo(y);
         return this.atRest(0);
+    }
+    private jumpTo(y: number): Promise<void> {
+        return this.page.evaluate((top: number) => window.scrollTo({ top, behavior: "instant" }), y);
     }
 
     async close() {

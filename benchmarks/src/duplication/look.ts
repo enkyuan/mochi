@@ -181,19 +181,40 @@ export async function comparePage(
     viewport: Viewport,
     keep: Keep,
 ): Promise<PageLook> {
-    const pages = await Promise.all(
-        [original, rebuilt, original].map((site) => OpenPage.open(browser, site, route, viewport)),
-    );
-    const heights = () => Promise.all(pages.map((page) => page.height()));
-    const [height] = await heights();
+    const open = (site: Site, age: number) => OpenPage.open(browser, site, route, viewport, age);
+    const first = await open(original, 0);
+    const height = await first.height();
     const captured = original.captured?.(route, viewport);
-    const texts = captured ? await pages[0].texts(true) : [];
+    const texts = captured ? await first.texts(true) : [];
     const views: View[] = [];
     // Some links show only once the page is scrolled to them, others only until then.
     const links: Link[][] = [[], []];
-    const lookAt = async (y: number) => {
-        const [a, b, again] = await Promise.all(pages.map((page) => page.scrolledTo(y)));
-        const [seenA, seenB, seenAgain] = await Promise.all(pages.map((page) => page.texts()));
+    const readLinks = async (page: OpenPage, known: Link[]) =>
+        known.push(...newItems(known, await page.links(), nameAndPlace));
+    const lookFirst = async (y: number) => {
+        const stop = await first.stoppedAt(y);
+        const seen = await first.texts();
+        await readLinks(first, links[0]);
+        return { stop, seen };
+    };
+    const count = Math.min(MOST_VIEWS, Math.ceil(height / viewport.height));
+    const furthest = Math.max(0, height - viewport.height);
+    const places = Array.from({ length: count }, (_, at) =>
+        Math.round((furthest * at) / Math.max(1, count - 1)),
+    );
+    // The original goes ahead. The others are opened a little later, know each time what it did, and
+    // do it when they are as many frames old as it was.
+    const stops: ReturnType<typeof lookFirst>[] = [];
+    for (const y of places) stops.push((stops.at(-1) ?? Promise.resolve()).then(() => lookFirst(y)));
+    const whole = Promise.all(stops);
+    // Whoever waits for them below hears of it.
+    whole.catch(() => {});
+    const { begun } = (await stops[0]).stop;
+    const [copy, second] = await Promise.all([rebuilt, original].map((site) => open(site, begun)));
+    const lookAlike = async ({ stop, seen: seenA }: Awaited<ReturnType<typeof lookFirst>>) => {
+        const { y, picture: a } = stop;
+        const [b, again] = await Promise.all([copy.alikeAt(stop, true), second.alikeAt(stop, false)]);
+        const [seenB, seenAgain] = await Promise.all([copy, second].map((page) => page.texts()));
         const { shown, inPlace } = matchingTexts(seenA, seenB);
         // A place without words of its own is judged by the words of the whole page.
         const here = texts.filter((text) => text.y >= y && text.y < y + viewport.height);
@@ -205,25 +226,22 @@ export async function comparePage(
             itself: { pixels: matchingPixels(a, again), textInPlace: matchingTexts(seenA, seenAgain).inPlace },
             captured: captured ? matchingTexts(here.length ? here : texts, captured.texts).inPlace : null,
         });
-        for (const [i, known] of links.entries())
-            known.push(...newItems(known, await pages[i].links(), nameAndPlace));
+        await readLinks(copy, links[1]);
         keep(`at-${y}-original`, a);
         keep(`at-${y}-rebuilt`, b);
     };
-    const count = Math.min(MOST_VIEWS, Math.ceil(height / viewport.height));
-    const furthest = Math.max(0, height - viewport.height);
-    for (let at = 0; at < count; at++) await lookAt(Math.round((furthest * at) / Math.max(1, count - 1)));
+    for (const stop of stops) await lookAlike(await stop);
     // The copy can go on below that, and the original can have grown on the way.
-    const [end, other] = await heights();
+    const [end, other] = await Promise.all([first.height(), copy.height()]);
     const bottom = Math.max(end, other) - viewport.height;
-    if (bottom > furthest + PLACE) await lookAt(bottom);
-    await Promise.all(pages.map((page) => page.close()));
+    if (bottom > furthest + PLACE) await lookAlike(await lookFirst(bottom));
+    await Promise.all([first, copy, second].map((page) => page.close()));
     return {
         route,
         width: viewport.width,
         views,
         heights: { original: end, rebuilt: other },
         ...matchingLinks(links[0], links[1], captured?.links),
-        errors: [...new Set(pages[1].errors)],
+        errors: [...new Set(copy.errors)],
     };
 }

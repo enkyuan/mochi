@@ -604,6 +604,50 @@ document.write("<p>" + shown.join(" ") + "</p>")</script>`;
         expect([percent(top.textShown), percent(top.textInPlace)]).toEqual([100, 0]);
     });
 
+    t("what moves by itself is seen at the same moment, however long the scrolling takes", async () => {
+        // One box moves from the start, and one from when the page is scrolled half way.
+        const boxes = (late: number) => `<!doctype html>
+<style>body { margin: 0; height: 2800px } i { position: absolute; left: 0; width: 200px; height: 100px; background: teal }</style>
+<i style="top: 100px"></i><i style="top: 2300px"></i><script>
+const begun = [0], move = (now) => {
+    if (scrollY > 1000) begun[1] ??= now;
+    document.querySelectorAll("i").forEach((box, i) => {
+        const time = begun[i] === undefined ? 0 : now - begun[i] - ${late};
+        box.style.left = Math.max(0, time) / 25 + "px";
+    });
+    requestAnimationFrame(move);
+};
+requestAnimationFrame(move)</script>`;
+        // Every turn of the wheel takes a while to arrive.
+        const smooth = `<script>let goal = 0;
+addEventListener("wheel", (e) => { e.preventDefault(); goal = Math.max(0, Math.min(2100, goal + e.deltaY)) }, { passive: false });
+const glide = () => {
+    if (Math.abs(goal - scrollY) > 1) scrollTo({ top: scrollY + Math.sign(goal - scrollY) * Math.min(20, Math.abs(goal - scrollY)), behavior: "instant" });
+    requestAnimationFrame(glide);
+};
+glide()</script>`;
+        const look = (late: number) =>
+            comparePage(browser, site("http://one.test", boxes(0) + smooth), site("http://other.test", boxes(late)), "/", viewport, () => {});
+        const [same, behind] = [await look(0), await look(1500)];
+        const shares = ({ views }: typeof same) => [views[0], views.at(-1)!].map(({ pixels }) => percent(pixels)!);
+        for (const share of shares(same)) expect(share).toBeGreaterThan(95);
+        for (const share of shares(behind)) expect(share).toBeLessThan(65);
+        for (const { itself } of same.views) expect(percent(itself.pixels) ?? 100).toBeGreaterThan(95);
+    });
+
+    t("a list beside the page is scrolled by the wheel on both sites", async () => {
+        const items = Array.from({ length: 80 }, (_, i) => `<p>Item ${i}</p>`).join("");
+        const list = `<!doctype html><style>* { margin: 0; font: 16px/24px sans-serif }</style>
+<nav style="position: fixed; top: 0; width: 200px; height: 700px; overflow: auto">${items}</nav>
+<main style="height: 2000px; margin-left: 200px">The page</main>`;
+        const look = await comparePage(browser, site("http://one.test", list), site("http://other.test", list), "/", viewport, () => {});
+        expect(look.views.map(({ y, pixels, textInPlace }) => [y, percent(pixels), percent(textInPlace)])).toEqual([
+            [0, 100, 100],
+            [650, 100, 100],
+            [1300, 100, 100],
+        ]);
+    });
+
     t("both pages stand at the same height, down to the bottom of the longer one", async () => {
         // 900 px high in a viewport of 700.
         const words = `<!doctype html><style>* { margin: 0; font: 16px/24px sans-serif }</style>
