@@ -148,7 +148,10 @@ Drawings that go on moving are looked at every 40 milliseconds until they repeat
 most, and 100 for all those of a page. Rays that turn look the same as soon as each is where the
 next one was, so they repeat long before a turn is done. Dots that come and go repeat when they come
 again, or a little later, when the lines that they run on are back in place. Shapes that the page
-adds for it, such as those dots, are recorded with their paint. A drawing
+adds for it, such as those dots, are recorded with their paint. While a drawing moves, a frame of the
+page counts for 50 milliseconds at most, however long it takes: looking makes a page slower, and many
+scripts leave out a part of a long frame. The place where a drawing begins is known to 50 pixels, so
+a project may play it a frame or two early or late. A drawing
 stands still if more than 400 shapes move or an element other than a shape is among them.
 
 What is not seen: other elements that a script adds or removes on the way, texts that count up,

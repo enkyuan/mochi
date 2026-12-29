@@ -63,6 +63,7 @@ function play(drawing: SVGElement, { scene, sizes }: Moving): () => void {
   let movers: ((time: number) => void)[] = []
   let undo: (() => void)[] = []
   let [hasBegun, isInSight] = [false, false]
+  // `last`: since when time goes by that `time` does not know of yet.
   let [time, last, frame] = [0, 0, 0]
   const step = (now: number) => {
     time += last ? now - last : 0
@@ -74,7 +75,7 @@ function play(drawing: SVGElement, { scene, sizes }: Moving): () => void {
     const goes = hasBegun && isInSight && movers.length > 0
     if (goes === frame > 0) return
     cancelAnimationFrame(frame)
-    last = 0
+    if (!goes) last = 0
     frame = goes ? requestAnimationFrame(step) : 0
   }
   const reset = () => {
@@ -97,14 +98,17 @@ function play(drawing: SVGElement, { scene, sizes }: Moving): () => void {
     for (const move of movers) move(time)
     goOn()
   }
-  const update = () => {
+  const update = (now: number) => {
     const [at, file] = forWidth(sizes) ?? []
     if (file !== source) {
       source = file
       reset()
       if (file) void load(file).catch(() => {})
     }
-    if (at !== undefined) hasBegun ||= progress() >= at || isAtEnd()
+    if (at !== undefined && !hasBegun && (progress() >= at || isAtEnd())) {
+      hasBegun = true
+      last = now
+    }
     goOn()
   }
   const sight = new IntersectionObserver(([{ isIntersecting }]) => {
@@ -112,7 +116,7 @@ function play(drawing: SVGElement, { scene, sizes }: Moving): () => void {
     goOn()
   })
   sight.observe(drawing)
-  update()
+  update(performance.now())
   const stopScrolling = whileScrolling(update)
   return () => {
     stopScrolling()

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PNG } from "pngjs";
+import { installClock, type FrameClock } from "../src/duplication/clock";
 import { compareControls, sameEffect, type Effect } from "../src/duplication/controls";
 import { measureLegibility, utilityOf } from "../src/duplication/legibility";
 import {
@@ -633,6 +634,34 @@ glide()</script>`;
         for (const share of shares(same)) expect(share).toBeGreaterThan(95);
         for (const share of shares(behind)) expect(share).toBeLessThan(65);
         for (const { itself } of same.views) expect(percent(itself.pixels) ?? 100).toBeGreaterThan(95);
+    });
+
+    t("a page that follows another is where that was at every frame, and hears of it then", async () => {
+        const page = await browser.newPage();
+        try {
+            await page.addInitScript(installClock);
+            await page.route("**/*", (route: any) => route.fulfill({ contentType: "text/html", body: '<body style="height: 9000px">' }));
+            await page.goto("http://one.test/");
+            const seen = await page.evaluate(async () => {
+                const { mochiClock: clock } = globalThis as unknown as { mochiClock: FrameClock };
+                const from = await clock.hold(clock.frame() + 2);
+                const [places, heard]: number[][][] = [[], []];
+                addEventListener("scroll", () => requestAnimationFrame(() => heard.push([clock.frame() - from, scrollY])));
+                const look = () => {
+                    places.push([clock.frame() - from, scrollY]);
+                    requestAnimationFrame(look);
+                };
+                requestAnimationFrame(look);
+                clock.follow([[3, 100], [4, 200], [6, 300]]);
+                clock.goOn();
+                await clock.hold(from + 8);
+                return { places: places.slice(0, 7), heard };
+            });
+            expect(seen.places).toEqual([[1, 0], [2, 0], [3, 100], [4, 200], [5, 200], [6, 300], [7, 300]]);
+            expect(seen.heard).toEqual([[3, 100], [4, 200], [6, 300]]);
+        } finally {
+            await page.close();
+        }
     });
 
     t("a list beside the page is scrolled by the wheel on both sites", async () => {

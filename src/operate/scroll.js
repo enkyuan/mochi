@@ -13,6 +13,7 @@
   const { mochiMoving: moving } = window;
   const later = setTimeout.bind(window);
   const paint = requestAnimationFrame.bind(window);
+  moving.keepTime();
   const pause = (milliseconds) => new Promise((resolve) => later(resolve, milliseconds));
   /** The next picture, or a moment without one. */
   const picture = () => new Promise((resolve) => (paint(() => later(resolve, 0)), later(resolve, 60)));

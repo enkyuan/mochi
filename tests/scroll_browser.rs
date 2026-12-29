@@ -359,6 +359,49 @@ async fn drawings_that_go_on_moving_are_recorded_until_they_repeat() {
     done.await.unwrap();
 }
 
+/// Some frames take a quarter of a second, and the script counts only a part of that. What is
+/// recorded has to be what it does on a page that keeps up.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires Chromium; explicit opt-in never downloads"]
+async fn a_long_frame_does_not_upset_what_goes_on_moving() {
+    let url = serve(site()).await;
+    let done = tokio::task::spawn_blocking(move || {
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("busy");
+        clone(&format!("{url}scroll/busy/"), &out);
+        for size in SIZES {
+            check_hand(&Page::load(&out, size), size);
+        }
+    });
+    done.await.unwrap();
+}
+
+fn check_hand(page: &Page, size: &str) {
+    const ROUND: f64 = 2400.0;
+    assert_eq!(page.motion.moving.len(), 1, "{size}");
+    let hand = &page.motion.moving[0].parts[0];
+    assert!(
+        (hand.every - ROUND).abs() <= 0.01 * ROUND,
+        "{size}: {}",
+        hand.every
+    );
+    // How far it is ahead of a hand that turns evenly, in milliseconds.
+    let ahead = |(at, values): &(f64, Vec<String>)| {
+        let numbers = values[0].split(' ').filter_map(|n| n.parse::<f64>().ok());
+        let numbers: Vec<f64> = numbers.collect();
+        let angle = (numbers[3] - 150.0).atan2(numbers[2] - 150.0);
+        (angle / std::f64::consts::TAU * ROUND - at).rem_euclid(ROUND)
+    };
+    // The second frame waits for the time to pass, which then has passed for the page as well.
+    let later = hand.frames.iter().filter(|(at, _)| *at > 500.0);
+    let all: Vec<f64> = later.map(ahead).collect();
+    assert!(all.len() > 10, "{size}: {}", all.len());
+    let off = |a: f64| (a - all[0] + ROUND / 2.0).rem_euclid(ROUND) - ROUND / 2.0;
+    let most = all.iter().map(|a| off(*a).abs()).fold(0.0, f64::max);
+    println!("{size}: every {}, off by {most} ms", hand.every);
+    assert!(most <= 5.0, "{size}: {most} ms off");
+}
+
 fn check_moving(url: &str) {
     let root = tempfile::tempdir().unwrap();
     let out = root.path().join("moving");

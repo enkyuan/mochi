@@ -48,14 +48,17 @@ export function installClock() {
         const least = isHeld ? 0 : ++asked > PATIENCE ? passed : Math.min(FRAME - 1, passed);
         return (shown = Math.max(shown, time + least));
     };
+    /** Scrolls to where the page is to be at the next frame, whose callbacks then find it there. */
+    const goAhead = () => {
+        let to: number | null = null;
+        while (ahead.length && ahead[0][0] <= frames + 1) to = ahead.shift()![1];
+        if (to !== null) window.scrollTo({ top: to, behavior: "instant" });
+    };
     const tick = () => {
         nextFrame(tick);
         if (isHeld) return;
         frames++;
         [time, since, asked] = [Math.max(time + FRAME, shown), now(), 0];
-        let to: number | null = null;
-        while (ahead.length && ahead[0][0] <= frames) to = ahead.shift()![1];
-        if (to !== null) window.scrollTo({ top: to, behavior: "instant" });
         const due = waiting;
         waiting = new Map();
         running = due;
@@ -68,6 +71,7 @@ export function installClock() {
                 reportError(error);
             }
         }
+        goAhead();
         if (way && way.path.at(-1)?.[1] !== scrollY) way.path.push([frames - tracedFrom, scrollY]);
         const reached = holds.filter(({ at }) => at <= frames);
         holds = holds.filter(({ at }) => at > frames);
@@ -110,6 +114,7 @@ export function installClock() {
         follow(path) {
             follows = true;
             ahead = path.map(([frame, y]) => [frames + frame, y]);
+            goAhead();
         },
     };
     Object.defineProperty(globalThis, "mochiClock", { value: own });

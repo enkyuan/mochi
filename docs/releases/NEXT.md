@@ -34,6 +34,9 @@ Additional unpublished changes:
 - An `<svg>` drawing that a script goes on moving, such as rays that turn with dots on them, moves on
   in the rebuilt site (`data-moving`, `src/lib/moving.ts`). Before, it was a picture of one moment.
   A clone takes up to 100 seconds longer for each page and size that has some.
+  A long frame counts only in part while such a drawing is recorded, so a slow page does not upset
+  what is played. A capture that was scrolled before has to be scrolled again for that (`mochi operate
+  <capture> --controls 0`).
 - What shows and hides a few times on a long page keeps doing so where the way back up does it at
   other places. Before, it could be left out as something that beats by itself.
 - What appears when it comes into sight and fades with the scrolling later on has a motion for each.

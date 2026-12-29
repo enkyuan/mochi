@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Busy</title>
+    <link rel="icon" href="data:," />
+    <style>
+      body { margin: 0; font: 18px/1.5 sans-serif; color: #111; background: #fff }
+      main { max-width: 640px; margin: 0 auto; padding: 0 20px }
+      h1 { margin: 0; padding: 120px 0 700px }
+      svg { display: block; width: 240px; height: 240px }
+      .hand { fill: none; stroke: #111; stroke-width: 2 }
+      .end { margin: 0; padding: 60px 0; height: 600px }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>A clock on a busy page</h1>
+      <svg class="clock" viewBox="0 0 300 300" aria-hidden="true"><path class="hand" d="M 150 150 L 250 150" /></svg>
+      <p class="end">The end.</p>
+    </main>
+    <script>
+      // The hand goes round in 2.4 seconds. A frame that takes long counts only in part, as in many
+      // libraries, and about once a second there is one that does. The second one waits by the clock.
+      const hand = document.querySelector('.hand')
+      let [turned, last, busy] = [0, 0, 0]
+      const work = (times) => { for (let i = 0; i < times; i++) hand.getAttribute('d') }
+      let much = 1000
+      for (const start = performance.now(); performance.now() - start < 40; much += 1000) work(1000)
+      const step = (time) => {
+        turned += last ? Math.min(64, time - last) : 0
+        last = time
+        const angle = (turned / 2400) * 2 * Math.PI
+        hand.setAttribute('d', `M 150 150 L ${(150 + 100 * Math.cos(angle)).toFixed(2)} ${(150 + 100 * Math.sin(angle)).toFixed(2)}`)
+        if (++busy % 50 === 0) work(much * 5)
+        if (busy === 2) for (const end = Date.now() + 200; Date.now() < end; );
+        requestAnimationFrame(step)
+      }
+      const seen = new IntersectionObserver(([{ isIntersecting }]) => isIntersecting && (seen.disconnect(), requestAnimationFrame(step)), { threshold: 0.5 })
+      seen.observe(document.querySelector('.clock'))
+    </script>
+  </body>
+</html>

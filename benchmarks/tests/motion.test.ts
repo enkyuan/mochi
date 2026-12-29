@@ -88,14 +88,14 @@ describe("a drawing that goes on moving", () => {
             frames: [[250, ["0"]], [300, ["1"]], [700, ["1"]], [750, ["0"]]],
         },
     ];
-    async function open(sizes: object, reducedMotion: "reduce" | "no-preference" = "no-preference") {
+    async function open(sizes: object, reducedMotion: "reduce" | "no-preference" = "no-preference", late = 0) {
         if (!browser) throw new Error(reason);
         const page = await browser.newPage({ viewport: { width: 800, height: 600 }, reducedMotion });
-        await page.route("http://site.test/**", (route: any) =>
-            route.request().url().endsWith("/rays.json")
-                ? route.fulfill({ json: parts })
-                : route.fulfill({ contentType: "text/html", body: markup }),
-        );
+        await page.route("http://site.test/**", async (route: any) => {
+            if (!route.request().url().endsWith("/rays.json")) return route.fulfill({ contentType: "text/html", body: markup });
+            await new Promise((done) => setTimeout(done, late));
+            return route.fulfill({ json: parts });
+        });
         await page.goto("http://site.test/");
         await page.addScriptTag({ content: await script({ rays: { scene: "story", sizes } }, "useMoving", "moving") });
         const lines = () =>
@@ -129,6 +129,25 @@ describe("a drawing that goes on moving", () => {
             const still = await lines();
             await page.waitForTimeout(200);
             expect(await lines()).toEqual(still);
+        } finally {
+            await page.close();
+        }
+    });
+
+    t("is as far as if its file had been there at once", async () => {
+        const { page } = await open({ 0: [-2, "/rays.json"] }, "no-preference", 400);
+        try {
+            const first = await page.evaluate(
+                () =>
+                    new Promise<number>((done) => {
+                        const path = [...document.querySelectorAll("path")].at(-1)!;
+                        const long = () => Number(path.getAttribute("d")!.split("H ")[1]);
+                        new MutationObserver(() => long() > 20 && done(long())).observe(path, { attributes: true });
+                        scrollTo(0, 800);
+                    }),
+            );
+            // A tenth of a second is ten pixels. The line began at 20.
+            expect(first).toBeGreaterThan(50);
         } finally {
             await page.close();
         }

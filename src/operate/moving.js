@@ -8,6 +8,7 @@
   const { Map, Set, WeakSet, Promise, MutationObserver, SVGElement } = window;
   const clock = performance.now.bind(performance);
   const later = setTimeout.bind(window);
+  const paint = requestAnimationFrame.bind(window);
   const pause = (milliseconds) => new Promise((resolve) => later(resolve, milliseconds));
 
   /** What says where a shape is. Its style says the rest. */
@@ -28,6 +29,47 @@
   const MOST_SHAPES = 400;
   const NUMBER = /-?\d*\.?\d+(?:e[-+]?\d+)?/gi;
 
+  // ----- the time of the page -------------------------------------------------------------------
+
+  /**
+   * The longest that a frame counts while a drawing moves. Looking at it takes time, and a script
+   * that is told of a long frame leaves some of it out or jumps, which it does for no visitor.
+   */
+  const FRAME = 50;
+  /** How far the time of the page is behind, and its latest frame: by the real time and by its own. */
+  let [behind, real, own] = [0, clock(), clock()];
+  /** When scripts were told of that frame, which on a busy page is a while after it began. */
+  let since = clock();
+  /** The latest time that a script of the page was told, and how often one asked since that frame. */
+  let [told, asked] = [0, 0];
+  /** What asks so often in one frame waits for the time to pass, and would wait for ever. */
+  const PATIENCE = 100_000;
+  const isMoving = () => [...runs.values()].some((run) => own - run.last < REST);
+  /** The time of the page. */
+  function present() {
+    const passed = clock() - since;
+    return (told = Math.max(told, own + (passed > FRAME && ++asked < PATIENCE && isMoving() ? FRAME : passed)));
+  }
+  /** What scripts are told in the frame that began at `time`. */
+  function frameAt(time) {
+    if (time <= real) return own;
+    if (isMoving()) behind = Math.max(behind, time - own - FRAME);
+    // Who has waited is told so.
+    [real, own, since] = [time, Math.max(own, time - behind, asked < PATIENCE ? 0 : told), clock()];
+    asked = 0;
+    if (toCome && !--toCome) scrolled = own;
+    return own;
+  }
+  /** Gives the page its own time. Only what asked for the functions before goes on by the real one. */
+  function keepTime() {
+    const tick = (time) => (frameAt(time), paint(tick));
+    paint(tick);
+    const realDate = Date.now.bind(Date);
+    performance.now = present;
+    Date.now = () => Math.floor(realDate() - clock() + present());
+    window.requestAnimationFrame = (callback) => paint((time) => callback(frameAt(time)));
+  }
+
   // ----- looking ------------------------------------------------------------------------------
 
   /** By drawing: what moves in it since when, and the place of the page where that began. */
@@ -35,8 +77,12 @@
   /** Drawings that were looked at. */
   const known = new WeakSet();
   let spent = 0;
-  /** When the page was scrolled for the last time. */
-  let scrolled = 0;
+  /**
+   * The second frame since the page was scrolled for the last time, and how many are to come until
+   * then. A script that waits until something is in sight is told after the first. While somebody
+   * scrolls, that is the frame in which others hear of the scrolling.
+   */
+  let [scrolled, toCome] = [0, 0];
   /** After how long the drawings repeat that were looked at, by when they began. */
   const periods = new Map();
 
@@ -86,7 +132,7 @@
 
   const observer = new MutationObserver((records) => {
     // The time that scripts are told, which is the one of the picture.
-    const time = document.timeline.currentTime ?? clock();
+    const time = own;
     const touched = new Map();
     for (const { target, attributeName, oldValue } of records) {
       // Some write the same over and over.
@@ -336,11 +382,11 @@
     };
   }
 
-  /** The looks that the ones around them do not say. */
+  /** The looks that the ones around them do not say. Of a thin line a tenth of a pixel is seen. */
   function needed(frames, names, ranges) {
     const counts = names.map((name, i) => (frames[0].values[i].match(NUMBER) ?? []).length);
     const isShare = names.flatMap((name, i) => Array(counts[i]).fill(/opacity|--/.test(name)));
-    const limits = ranges.map((range, n) => (isShare[n] ? 0.02 : Math.min(0.25, 0.01 * range)));
+    const limits = ranges.map((range, n) => (isShare[n] ? 0.02 : Math.min(0.05, 0.01 * range)));
     const keep = new Set([0, frames.length - 1]);
     const split = (from, to) => {
       let [worst, where] = [1, -1];
@@ -369,7 +415,8 @@
   const filled = (frames, names) =>
     frames.flatMap((frame, i) => {
       const before = frames[i - 1];
-      if (!before || frame.at - before.at <= 2 * STEP) return [frame];
+      // A look may be late by a long frame.
+      if (!before || frame.at - before.at <= STEP + FRAME) return [frame];
       const still = { ...before, at: startOf(frames, i) };
       return [before.seen === 0 && frame.seen > 0 ? place(still, frame, names) : still, frame];
     });
@@ -401,7 +448,7 @@
     } else if (period) periods.set(run.begun, period.long);
     const out = [];
     // It may have begun a while after the page was scrolled there, and come into sight still later.
-    const late = run.start - scrolled;
+    const late = Math.max(0, run.start - scrolled);
     kinds.forEach((kind, i) => {
       const { names, ranges, parts } = kind;
       const say = (shape, frames, from, every) =>
@@ -441,9 +488,10 @@
 
   const answers = [];
   window.mochiMoving = {
+    keepTime,
     /** The page is about to be scrolled. What moved until now was scrolled. */
     forget() {
-      scrolled = clock();
+      toCome = 2;
       runs.clear();
     },
     /**
@@ -453,7 +501,7 @@
     moves(shape, name, isKnown) {
       const drawing = outermost(shape);
       const going = runs.get(drawing);
-      const isGoing = !isKnown && going && clock() - going.start > ENTRANCE && clock() - going.last < REST;
+      const isGoing = !isKnown && going && present() - going.start > ENTRANCE && present() - going.last < REST;
       const run = isGoing ? going : answers.find((answer) => answer.drawing === drawing);
       return Boolean(run) && run.moved.has(name) && Boolean(run.values.get(shape)?.has(name));
     },
@@ -478,13 +526,13 @@
     async done(isKnown) {
       const from = clock();
       // One that goes on is moved again at once. What nobody sees has time until somebody does.
-      const goesOn = (run) => run.isSeen && clock() - run.last < (run.isSure ? 4 * REST : 60);
+      const goesOn = (run) => run.isSeen && present() - run.last < (run.isSure ? 4 * REST : 60);
       while (true) {
         const now = [...runs].filter(([, run]) => goesOn(run));
         if (!now.length) break;
         await pause(now.some(([, run]) => run.isSure) ? 900 : 100);
         for (const [drawing, run] of now) {
-          const long = clock() - run.start;
+          const long = present() - run.start;
           if (!run.isSure || !goesOn(run) || long < 2500) continue;
           const isLast = long > LONGEST || spent + clock() - from > ALL;
           run.drawing = drawing;

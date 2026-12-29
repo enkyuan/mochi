@@ -33,13 +33,13 @@ export function whenAdded(find: () => void): () => void {
   return () => added.disconnect()
 }
 
-/** Calls `update` whenever the page is scrolled or gets another size. Returns how to stop. */
-export function whileScrolling(update: () => void): () => void {
+/** Calls `update` with the time of the frame whenever the page is scrolled or gets another size. Returns how to stop. */
+export function whileScrolling(update: (time: number) => void): () => void {
   let frame = 0
   const soon = () => {
-    frame ||= requestAnimationFrame(() => {
+    frame ||= requestAnimationFrame((time) => {
       frame = 0
-      update()
+      update(time)
     })
   }
   const sizes = new ResizeObserver(soon)
