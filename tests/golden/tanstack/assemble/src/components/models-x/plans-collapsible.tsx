@@ -9,9 +9,7 @@ export function PlansCollapsible({ children, ...props }: Props) {
   return (
     <CollapsibleRoot className="plans" defaultOpen={false} {...props}>
       <h2>Plans overview</h2>
-      <CollapsibleTrigger>
-        Plans
-      </CollapsibleTrigger>
+      <CollapsibleTrigger>Plans</CollapsibleTrigger>
       <CollapsiblePanel keepMounted>
         <p>Pro plan</p>
       </CollapsiblePanel>

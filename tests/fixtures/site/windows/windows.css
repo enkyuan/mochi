@@ -1,0 +1,175 @@
+/* Windows that are there all the time; the rest is in styles/site.css. */
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin: 16px 0 240px;
+}
+
+.push {
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+}
+
+.push:hover,
+.push[aria-expanded="true"] {
+  background: var(--panel);
+}
+
+.holder {
+  position: relative;
+}
+
+.choices {
+  position: absolute;
+  z-index: 1;
+  top: calc(100% + 4px);
+  left: 0;
+  width: 160px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.choices__item {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+}
+
+.languages {
+  position: absolute;
+  z-index: 1;
+  top: calc(100% + 4px);
+  left: 0;
+  width: 140px;
+  margin: 0;
+  padding: 6px;
+  border-radius: 8px;
+  background: var(--ink);
+  color: #fff;
+  list-style: none;
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transform: translateY(-8px);
+  transition: opacity 0.15s, transform 0.15s;
+}
+
+.languages--open {
+  opacity: 1;
+  pointer-events: auto;
+  visibility: visible;
+  transform: none;
+}
+
+.languages__item {
+  padding: 6px 8px;
+}
+
+.languages__item[aria-selected="true"] {
+  font-weight: 700;
+}
+
+.popper {
+  width: 220px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 4px 16px rgb(29 43 58 / 25%);
+}
+
+.popper p {
+  margin: 0 0 8px;
+}
+
+.shade {
+  position: fixed;
+  z-index: 3;
+  inset: 0;
+  background: rgb(29 43 58 / 40%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s;
+}
+
+.shade--on {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.news {
+  position: fixed;
+  z-index: 4;
+  top: 160px;
+  left: 50%;
+  width: 300px;
+  padding: 24px;
+  border-radius: 12px;
+  background: #fff;
+  opacity: 0;
+  transform: translate(-50%, 16px);
+  transition: opacity 0.2s, transform 0.2s;
+}
+
+.news--open {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.news__title {
+  margin: 0 0 8px;
+  font-size: 20px;
+}
+
+.settings {
+  width: 260px;
+  padding: 20px;
+  border: 0;
+  border-radius: 12px;
+}
+
+.settings::backdrop {
+  background: rgb(29 43 58 / 60%);
+}
+
+.note {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.term {
+  padding: 0;
+  border: 0;
+  border-bottom: 1px dotted;
+  background: none;
+  font: inherit;
+}
+
+.bubble {
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--ink);
+  color: #fff;
+  font-size: 14px;
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+
+.bubble--on {
+  opacity: 1;
+}

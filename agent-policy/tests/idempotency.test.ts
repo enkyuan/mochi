@@ -117,11 +117,16 @@ describe("runWithIdempotency", () => {
         expect(r).toEqual({ kind: "refused", code: "idempotency-unknown-outcome" });
     });
 
-    test("keys expire", async () => {
+    test("keys expire, counted from when the result was stored", async () => {
         const store = new InMemoryIdempotencyStore();
-        await runWithIdempotency(opts(store), async () => ({ ok: true, value: "r" }));
+        let mono = 0;
+        await runWithIdempotency(opts(store, { monotonicMs: () => mono }), async () => ((mono = 90_000), { ok: true, value: "r" }));
         let calls = 0;
-        await runWithIdempotency(opts(store, { now: NOW + 60_000 }), async () => (calls++, { ok: true, value: "r" }));
+        const again = (at: number) => runWithIdempotency(opts(store, { now: NOW + at }), async () => (calls++, { ok: true, value: "r2" }));
+        // The attempt took longer than its key lives; asked again right after, it is not repeated.
+        for (const at of [90_000, 149_999]) expect(await again(at)).toEqual({ kind: "replayed", result: { status: "ok", receiptId: "r" } });
+        expect(calls).toBe(0);
+        await again(150_000);
         expect(calls).toBe(1);
     });
 

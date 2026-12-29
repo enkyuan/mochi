@@ -8,6 +8,11 @@ static SIGNATURE: LazyLock<Regex> = LazyLock::new(|| {
  r#"(?i)googletagmanager\.com|google-analytics\.com|\bgtag\(|\bga\(['"]|doubleclick\.net|connect\.facebook\.net|facebook\.com/tr|\bfbq\(|_linkedin_partner_id|snap\.licdn\.com|px\.ads\.linkedin\.com|static\.hotjar\.com|\bhj\(|clarity\.ms|cdn\.segment\.com|analytics\.load\(|reb2b|ddwl4m2hdecbv\.cloudfront\.net|posthog|plausible\.io|cdn\.mxpnl\.com|mixpanel|js\.hs-scripts\.com|js\.hs-analytics\.net|hs-banner|analytics\.tiktok\.com|\bttq\.|bat\.bing\.com|\buetq\b|static\.ads-twitter\.com|\btwq\(|redditstatic\.com/ads|\brdt\(|static\.cloudflareinsights\.com|data-cf-beacon|cdn\.amplitude\.com|heapanalytics|fullstory\.com|\bFS\.identify|cdn\.lr-ingest|logrocket"#
 ).expect("valid regex")
 });
+/// Whether an address belongs to a tracker. Its host says so: a path can hold any word.
+pub fn is_tracker(url: &url::Url) -> bool {
+    let host = url.host_str().unwrap_or("");
+    SIGNATURE.is_match(host) || (host.ends_with("facebook.com") && url.path().starts_with("/tr"))
+}
 static TAGS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)<script\b[^>]*>.*?</script>|<noscript\b[^>]*>.*?</noscript>|<link\b[^>]*rel=["']?(?:preload|preconnect|dns-prefetch|prefetch)[^>]*>"#).expect("valid regex")
 });

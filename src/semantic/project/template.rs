@@ -18,6 +18,18 @@ pub const DOCUMENT_TS: &str = "/** `<html>` and `<body>` attributes of a capture
 
 pub const APP_CSS: &str = "/* Tailwind v4 theme and utilities, no preflight: the captured site's own reset is part of the\n * styles that were translated. The imports below are added by the assembler. */\n@layer theme, base, components, utilities;\n@import \"tailwindcss/theme.css\" layer(theme);\n@import \"tailwindcss/utilities.css\" layer(utilities);\n";
 
+/// For links that say that they lead to the page that is shown.
+pub const IS_CURRENT: &str = "import { useRouterState } from '@tanstack/react-router'
+
+const bare = (path: string) => path.replace(/(?<=.)\\/+$/, '')
+
+/** Tells whether a link leads to the page that is shown. */
+export function useIsCurrent() {
+  const pathname = useRouterState({ select: (state) => state.location.pathname })
+  return (href: string) => bare(href) === bare(pathname)
+}
+";
+
 /// The root route: one document for every captured route. `imports` are the style imports.
 pub fn root_route(imports: &[String]) -> String {
     let mut out = String::from("import '@/styles/app.css'\n");

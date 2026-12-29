@@ -1,6 +1,6 @@
 //! Deterministic, framework-independent source model. Candidates preserve evidence;
 //! they do not assert recovered source code, behavior, or router nesting.
-use crate::{cache::fingerprint, evidence, mirror, util};
+use crate::{cache::fingerprint, evidence, mirror, responses::Responses, util};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -543,6 +543,7 @@ fn collect_assets(
     observations: &BTreeMap<String, Observation>,
 ) -> Result<BTreeMap<String, Asset>> {
     let site = util::checked_path(root, &root.join("site"))?;
+    let responses = Responses::load(&site)?;
     let mut out: BTreeMap<String, Asset> = BTreeMap::new();
     for observation in observations.values() {
         let base = Url::parse(&observation.capture.metadata.base_url)?;
@@ -622,20 +623,24 @@ fn collect_assets(
             asset.status = "external".into();
             continue;
         }
-        let path = mirror::output_path(&site, &url, false)?;
+        let path = responses.file(&site, &url)?;
         let relative = path.strip_prefix(root)?.to_string_lossy().into_owned();
         paths.entry(relative).or_default().push(key.clone());
     }
     let mut total = 0;
     for (relative, urls) in paths {
-        // The mirror drops query strings. Even a single query-bearing URL lacks
-        // an authoritative URL-to-file receipt, so never certify it as mapped.
-        let ambiguous = urls.len() > 1
-            || urls
-                .iter()
-                .any(|u| Url::parse(u).is_ok_and(|u| u.query().is_some()));
+        // File names have no query strings. Without a record of the response, even a single
+        // query-bearing URL lacks an authoritative receipt, so never certify it as mapped.
+        let recorded = |u: &Url| responses.find(u, u).is_some();
+        let ambiguous: Vec<bool> = urls
+            .iter()
+            .map(|u| {
+                Url::parse(u)
+                    .is_ok_and(|u| !recorded(&u) && (urls.len() > 1 || u.query().is_some()))
+            })
+            .collect();
         let path = util::checked_path(root, &root.join(&relative))?;
-        let bytes = if !ambiguous && path.is_file() {
+        let bytes = if ambiguous.contains(&false) && path.is_file() {
             let file = std::fs::File::open(&path)?;
             let len = file.metadata()?.len();
             ensure!(
@@ -653,7 +658,7 @@ fn collect_assets(
         } else {
             None
         };
-        for url in urls {
+        for (url, ambiguous) in urls.into_iter().zip(ambiguous) {
             let asset = out.get_mut(&url).context("asset missing")?;
             if ambiguous {
                 asset.status = "ambiguous_mirror_path".into();

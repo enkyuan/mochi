@@ -53,7 +53,7 @@ impl Links {
             }
         }
         let mut links = Links::default();
-        for node in &doc.nodes {
+        for node in doc.resting() {
             if !node.is_element() || node.classes.is_empty() {
                 continue;
             }

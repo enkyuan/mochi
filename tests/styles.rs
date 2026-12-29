@@ -86,6 +86,15 @@ fn translate_page(
     computed: &[(&str, &str)],
     rules: &[&str],
 ) -> StylePlan {
+    translate_with(nodes, computed, rules, &StyleOptions::standard())
+}
+
+fn translate_with(
+    nodes: &[(Option<usize>, &str, &str)],
+    computed: &[(&str, &str)],
+    rules: &[&str],
+    options: &StyleOptions,
+) -> StylePlan {
     let dir = tempfile::tempdir().unwrap();
     let pages = dir.path().join("reconstruction").join("pages");
     std::fs::create_dir_all(&pages).unwrap();
@@ -113,7 +122,7 @@ fn translate_page(
     translate(
         dir.path(),
         Path::new("reconstruction/pages/page-00000-1000x800.json"),
-        &StyleOptions::standard(),
+        options,
     )
     .unwrap()
 }
@@ -170,7 +179,11 @@ fn theme_host_selector_is_not_undecidable_and_variables_are_defined() {
         p.report.untranslated
     );
     assert!(p.report.untranslated.unresolved_variables.is_empty());
-    assert!(p.classes[&0].contains("[--c:red]"), "{}", p.classes[&0]);
+    assert!(
+        p.files["src/styles/base.css"].contains("--c: red;"),
+        "{}",
+        p.files["src/styles/base.css"]
+    );
     assert_eq!(p.report.check.skipped_uncertain, 0);
 }
 
@@ -187,12 +200,30 @@ fn all_and_shorthand_aliases_go_to_plain_css_not_utilities() {
     verified(&p);
     let css = &p.files["src/styles/recipes.css"];
     assert!(css.contains("all: unset"), "{css}");
-    assert!(css.contains("place-items: end"), "{css}");
+    assert!(p.classes[&3].contains("items-end"), "{}", p.classes[&3]);
     assert!(
-        p.report.recipes.fallback_hooks >= 2,
+        p.report.recipes.fallback_hooks == 1,
         "{:?}",
         p.report.recipes
     );
+}
+
+#[test]
+fn a_rule_that_takes_all_author_styles_back_is_no_difference() {
+    let p = run(
+        &[(Some(1), "p", "x"), (Some(1), "a", "y")],
+        FONT,
+        &[
+            "p { margin: 4px }",
+            ".x { all: revert; box-sizing: border-box }",
+            ".y { color: red }",
+            ".y:hover { color: revert }",
+        ],
+    );
+    verified(&p);
+    assert!(!p.files["src/styles/recipes.css"].contains("4px"));
+    let link = &p.classes[&3];
+    assert!(link.contains("hover:[color:revert]"), "{link}");
 }
 
 #[test]
@@ -210,7 +241,7 @@ fn focus_within_and_focus_chains_are_translated_with_their_own_variants() {
     verified(&p);
     let classes = &p.classes[&2];
     assert!(
-        classes.contains("focus-within:[color:red]") && !classes.contains("focus:"),
+        classes.contains("focus-within:text-[red]") && !classes.contains("focus:"),
         "{classes}"
     );
 }
@@ -258,6 +289,122 @@ fn recipe_names_that_tailwind_generates_css_for_are_not_used() {
     );
 }
 
+/// Tailwind reads a bracket that starts with a colour as the colour of another shadow.
+#[test]
+fn a_shadow_that_names_its_colour_first_is_a_shadow() {
+    let p = run(
+        &[(Some(1), "div", "a"), (Some(1), "div", "b")],
+        FONT,
+        &[
+            ".a { box-shadow: rgba(29, 43, 58, .25) 0 4px 16px }",
+            ".b { box-shadow: rgb(1, 2, 3) 0 0 0 1px inset, #00000073 0 2px 6px }",
+        ],
+    );
+    verified(&p);
+    assert!(p.classes[&2].contains("shadow-[0_"), "{}", p.classes[&2]);
+    assert!(p.classes[&3].contains("shadow-[0_"), "{}", p.classes[&3]);
+}
+
+/// A style without a width draws a line of a medium one, unless the site resets its borders.
+#[test]
+fn a_dotted_line_on_one_side_draws_none_on_the_others() {
+    let p = run(
+        &[
+            (Some(1), "div", "a"),
+            (Some(1), "div", "b"),
+            (Some(1), "div", "c"),
+        ],
+        FONT,
+        &[
+            ".a { border-bottom: 1px dotted transparent }",
+            ".b { border-bottom: 1px dashed red; border-top: 2px dashed red }",
+            ".b:hover { border-bottom-width: 3px }",
+            ".c { border: 1px dotted red }",
+        ],
+    );
+    verified(&p);
+    for (n, extra) in [(2, true), (3, true), (4, false)] {
+        let own = p.classes[&n].split(' ').any(|c| c == "border-0");
+        assert_eq!(own, extra, "{}", p.classes[&n]);
+    }
+}
+
+/// A rule for every element of a widget gives each of them the same custom properties: they are
+/// written once, on the outermost.
+#[test]
+fn custom_properties_that_an_element_has_from_around_it_are_written_once() {
+    let p = run(
+        &[
+            (Some(1), "div", "w-box"),
+            (Some(2), "p", "plain"),
+            (Some(3), "span", "w-in"),
+            // Between the two the variable behind it is another one.
+            (Some(2), "p", "other"),
+            (Some(5), "span", "w-in"),
+            // It says something else itself, at some widths or while the pointer is on it.
+            (Some(2), "span", "w-in wide"),
+            (Some(2), "span", "w-in hot"),
+            (Some(7), "span", "w-in"),
+        ],
+        FONT,
+        &[
+            ":root { --ink: red; --gone: 1px }",
+            "[class*=w-] { --w-ink: var(--ink); --w-size: 4px; --w-own: 2px; --w-moves: 1; color: var(--w-ink); padding: var(--w-size); margin: var(--w-own); opacity: var(--w-moves) }",
+            ".other { --ink: blue }",
+            "@media (min-width: 700px) { .wide { --w-size: 9px } }",
+            ".hot:hover { --w-ink: green }",
+            "@property --w-own { syntax: '<length>'; inherits: false; initial-value: 0px }",
+            "@keyframes move { from { --w-moves: 0 } to { --w-moves: 1 } }",
+        ],
+    );
+    verified(&p);
+    let says = |node: usize, name: &str| {
+        let mut all = p.classes[&node].split(' ');
+        all.any(|c| c.contains(&format!("[{name}:")))
+    };
+    let both = |node: usize| (says(node, "--w-ink"), says(node, "--w-size"));
+    assert_eq!(both(2), (true, true));
+    assert_eq!(both(4), (false, false));
+    assert_eq!(both(6), (true, false));
+    assert_eq!(both(7), (false, true));
+    assert_eq!(both(8), (true, false));
+    assert_eq!(both(9), (false, true));
+    // What is not simply handed down stays everywhere.
+    for node in [2, 4, 6, 7, 8, 9] {
+        assert!(says(node, "--w-own") && says(node, "--w-moves"), "{node}");
+    }
+}
+
+/// What two pages show the same way has one name, or they could not share the component.
+#[test]
+fn a_page_uses_the_recipes_of_another_one_that_say_the_same() {
+    let nodes = [
+        (None, "html", ""),
+        (Some(0), "body", ""),
+        (Some(1), "div", "mark"),
+        (Some(1), "div", "other"),
+    ];
+    let mark = ".mark { background: url(\"a b.png\") no-repeat }";
+    let one = translate_page(&nodes, FONT, &[mark]);
+    let options = StyleOptions {
+        reserved_names: one.recipe_names.clone(),
+        known_recipes: one.recipes.clone(),
+        ..StyleOptions::standard()
+    };
+    let other = ".other { background: url(\"c d.png\") no-repeat }";
+    let two = translate_with(&nodes, FONT, &[mark, other], &options);
+    verified(&two);
+    assert_eq!(one.classes[&2], two.classes[&2]);
+    assert_ne!(two.classes[&2], two.classes[&3]);
+    // Without knowing that recipe the page takes another name, as the first one is in use.
+    let unknown = StyleOptions {
+        known_recipes: Default::default(),
+        ..options
+    };
+    let three = translate_with(&nodes, FONT, &[mark], &unknown);
+    assert_ne!(one.classes[&2], three.classes[&2]);
+}
+
 #[test]
 fn unsafe_values_become_plain_css_instead_of_broken_classes() {
     let p = run(
@@ -293,10 +440,7 @@ fn empty_longhands_from_a_var_shorthand_are_recovered_from_computed_style() {
     verified(&p);
     let css = &p.files["src/styles/recipes.css"];
     let all = format!("{} {css}", p.classes[&2]);
-    assert!(
-        all.contains("animation-duration:0.6s") || all.contains("animation-duration: 0.6s"),
-        "{all}"
-    );
+    assert!(all.contains("animate-[enter_0.6s_var(--d,0s)"), "{all}");
     assert!(all.contains("enter"), "{all}");
     assert!(
         p.report
@@ -339,6 +483,44 @@ fn registered_properties_with_an_initial_value_are_defined() {
 }
 
 #[test]
+fn names_of_an_older_tailwind_make_way_for_the_registered_ones() {
+    let gradient = [
+        ".g { --tw-gradient-from-position: ; --tw-gradient-from: #211f2f var(--tw-gradient-from-position) }",
+        ".g { background-image: linear-gradient(to top, var(--tw-gradient-from), #074170) }",
+    ];
+    let page = [(Some(1), "div", "g")];
+    let within = run(
+        &[(Some(1), "div", "g"), (Some(2), "p", "c")],
+        FONT,
+        &[
+            ".g { --tw-gradient-from: #211f2f }",
+            ".c { background-image: linear-gradient(to top, var(--tw-gradient-from), #074170) }",
+        ],
+    );
+    verified(&within);
+    assert_eq!(within.classes[&2], "[--tw-site-gradient-from:#211f2f]");
+    let inherited = &within.classes[&3];
+    assert!(
+        inherited.contains("var(--tw-site-gradient-from)"),
+        "{inherited}"
+    );
+    // What an element reads of its own is what it holds.
+    let recipes = |rules: &[&str]| {
+        let plan = run(&page, FONT, rules);
+        verified(&plan);
+        let css = &plan.files["src/styles/recipes.css"];
+        css.clone() + &plan.classes[&2].replace('_', " ")
+    };
+    let old = recipes(&gradient);
+    assert!(old.contains("var(--tw-site-gradient-from)"), "{old}");
+    assert!(!old.contains("--tw-gradient"), "{old}");
+    // A site made with Tailwind 4 registers the names itself, as the project does.
+    let registered = "@property --tw-gradient-via { syntax: \"<color>\"; inherits: false; initial-value: #0000; }";
+    let new = recipes(&[registered, gradient[0], gradient[1]]);
+    assert!(new.contains("(to top,#211f2f,#074170)"), "{new}");
+}
+
+#[test]
 fn variables_the_site_never_defines_do_not_make_the_check_incomplete() {
     let p = run(
         &[(Some(1), "div", "a")],
@@ -352,7 +534,7 @@ fn variables_the_site_never_defines_do_not_make_the_check_incomplete() {
 }
 
 #[test]
-fn shorthand_and_longhand_families_keep_author_order_in_plain_css() {
+fn a_shorthand_and_its_longhands_are_what_comes_last() {
     let p = run(
         &[
             (Some(1), "div", "x"),
@@ -367,15 +549,15 @@ fn shorthand_and_longhand_families_keep_author_order_in_plain_css() {
         ],
     );
     verified(&p);
-    let css = &p.files["src/styles/recipes.css"];
-    for needle in [
-        "background: url(a.png) no-repeat;\n  background-position: center",
-        "font: 16px serif;\n  font-variant-numeric: tabular-nums",
-        "grid-row-start: 2;\n  grid-row: 1 / 3",
+    for (node, wanted) in [
+        (2, &["bg-center", "bg-no-repeat"][..]),
+        (3, &["tabular-nums", "text-[16px]"]),
+        (4, &["row-start-1", "row-end-3"]),
     ] {
-        assert!(css.contains(needle), "{needle}\n{css}");
+        let classes: Vec<&str> = p.classes[&node].split(' ').collect();
+        assert!(wanted.iter().all(|w| classes.contains(w)), "{classes:?}");
     }
-    assert!(p.report.recipes.fallback_hooks >= 3);
+    assert_eq!(p.report.recipes.fallback_hooks, 0);
 }
 
 #[test]
@@ -404,7 +586,8 @@ fn dropped_undecidable_properties_and_has_states_are_not_reported_as_verified() 
         &[(Some(1), "div", "x"), (Some(1), "div", "card")],
         FONT,
         &[
-            ".x { display: grid; color: red } @container (min-width: 400px) { .x { display: none } }",
+            "body { container-type: size }",
+            ".x { display: grid; color: red } @container (min-height: 400px) { .x { display: none } }",
             ".card:has(a:hover) { color: blue }",
         ],
     );
@@ -423,6 +606,40 @@ fn dropped_undecidable_properties_and_has_states_are_not_reported_as_verified() 
         "{:?}",
         p.report.untranslated
     );
+}
+
+/// Nothing tells how high a container is, so when a query on that holds is not known. The value without it stays, and where the
+/// element has the value of the query in the capture, that one is written (`hidden @md:flex`). So
+/// is a size the query gave to a box that has none without it, captured as a length.
+#[test]
+fn an_undecidable_rule_does_not_take_the_decided_value_away() {
+    let rules = &[
+        "body { container-type: size }",
+        ".x { display: none; padding: 4px; height: 80px; width: 0; grid-template-rows: 0fr }",
+        "@container (min-height: 400px) { .x { display: grid; height: auto; width: 25%; grid-template-rows: 1fr } }",
+    ];
+    let with = |display, width, rows| {
+        let computed = &[
+            ("font-size", "16px"),
+            ("display", display),
+            ("height", "80px"),
+            ("width", width),
+            ("grid-template-rows", rows),
+        ];
+        run(&[(Some(1), "div", "x")], computed, rules)
+    };
+    let sorted = |p: &StylePlan| {
+        let mut classes: Vec<&str> = p.classes[&2].split(' ').collect();
+        classes.sort_unstable();
+        classes.join(" ")
+    };
+    let closed = with("none", "0px", "0px");
+    assert_eq!(sorted(&closed), "grid-rows-[0fr] h-20 hidden p-1 w-0");
+    let p = with("grid", "250px", "200px");
+    assert_eq!(sorted(&p), "grid grid-rows-[1fr] h-20 p-1 w-1/4");
+    let undecidable = &p.report.untranslated.undecidable_properties;
+    assert_eq!(undecidable["display"], 1);
+    assert_eq!(p.report.status, "static_check_incomplete");
 }
 
 #[test]
@@ -453,6 +670,29 @@ fn numbered_recipe_names_avoid_tailwind_utilities() {
     for name in p.classes.values() {
         assert!(!name.contains("order-2"), "{name}");
     }
+
+    // Tailwind makes something of every number after `col-`, not only of the first few.
+    let tags = [
+        "div", "p", "ul", "ol", "li", "dl", "dt", "dd", "pre", "em", "strong", "code", "b", "i",
+    ];
+    let of_row = |tag: &'static str| (Some(2), tag, "col");
+    let mut nodes = vec![(Some(1), "div", "row")];
+    nodes.extend(tags.iter().flat_map(|tag| [of_row(tag), of_row(tag)]));
+    let rules: Vec<String> = (tags.iter().enumerate())
+        .map(|(n, tag)| format!("{tag}.col {{ width: {n}px; padding: 4px; color: red }}"))
+        .collect();
+    let rules: Vec<&str> = rules.iter().map(String::as_str).collect();
+    let p = run(&nodes, FONT, &rules);
+    verified(&p);
+    let names: Vec<&str> = (p.classes.values())
+        .flat_map(|c| c.split_whitespace())
+        .filter(|c| c.contains("col"))
+        .collect();
+    assert_eq!(names.len(), 2 * tags.len(), "{names:?}");
+    for name in names {
+        let number = name.strip_prefix("col-").map(str::parse::<u32>);
+        assert!(!matches!(number, Some(Ok(_))), "{name}");
+    }
 }
 
 #[test]
@@ -478,14 +718,7 @@ fn script_revealed_elements_are_written_in_their_end_state() {
         !all.contains("opacity-0") && !all.contains("opacity:0") && !all.contains("opacity: 0"),
         "{all}"
     );
-    assert!(
-        all.contains("opacity-100") || all.contains("opacity:1"),
-        "{all}"
-    );
-    assert!(
-        all.contains("translate:none") || all.contains("translate: none"),
-        "{all}"
-    );
+    assert!(!all.contains("translate"), "{all}");
     assert!(
         all.contains("visibility:visible") || all.contains("visible"),
         "{all}"
@@ -658,11 +891,91 @@ fn a_universal_reduced_motion_reset_is_proven() {
         ],
     );
     verified(&p);
+    // Once, for every element, and not among the classes of any.
+    let base = &p.files["src/styles/base.css"];
     assert!(
-        p.classes[&0].contains("motion-reduce:"),
-        "{}",
-        p.classes[&0]
+        base.contains("@media (prefers-reduced-motion: reduce)"),
+        "{base}"
     );
+    assert!(
+        base.contains("animation-duration: 0.01ms !important"),
+        "{base}"
+    );
+    assert_eq!(p.classes[&0], "");
+    assert!(
+        !p.classes[&2].contains("motion-reduce:"),
+        "{}",
+        p.classes[&2]
+    );
+}
+
+#[test]
+fn rules_for_kinds_of_elements_are_written_once_and_classes_say_what_differs() {
+    let p = run(
+        &[
+            (Some(1), "a", ""),
+            (Some(1), "a", "quiet"),
+            (Some(1), "p", "note"),
+        ],
+        FONT,
+        &[
+            "@layer reset, site;",
+            "@layer site { a { color: red } }",
+            "@layer reset { a, p { color: blue; margin: 0 } }",
+            "@media (min-width: 600px) { a:hover { opacity: 0.5 } }",
+            ".quiet { color: green }",
+            ".note a { color: gray }",
+        ],
+    );
+    verified(&p);
+    let base = &p.files["src/styles/base.css"];
+    // In the order of the site's layers, whatever the order of the source.
+    let (reset, site) = (base.find("blue").unwrap(), base.find("red").unwrap());
+    assert!(reset < site, "{base}");
+    assert!(base.contains("a,\n  p {"), "{base}");
+    assert!(base.contains("@media (min-width: 600px)"), "{base}");
+    assert!(!base.contains("gray") && !base.contains("green"), "{base}");
+    assert_eq!(p.classes[&2], "");
+    assert!(
+        p.classes[&3].contains("green") && p.classes[&3].split(' ').count() == 1,
+        "{}",
+        p.classes[&3]
+    );
+    assert_eq!(p.classes[&4], "");
+}
+
+#[test]
+fn an_important_general_rule_stays_with_the_elements_when_another_one_beats_it() {
+    let p = run(
+        &[(Some(1), "a", ""), (Some(1), "a", "loud")],
+        FONT,
+        &[
+            "a { color: red !important; opacity: 0.5 !important }",
+            ".loud { color: green !important }",
+        ],
+    );
+    verified(&p);
+    let base = &p.files["src/styles/base.css"];
+    assert!(base.contains("opacity: 0.5 !important"), "{base}");
+    assert!(!base.contains("red"), "{base}");
+    assert!(p.classes[&2].contains("red"), "{}", p.classes[&2]);
+    assert!(p.classes[&3].contains("green"), "{}", p.classes[&3]);
+}
+
+#[test]
+fn a_class_takes_back_what_the_base_layer_gives() {
+    let p = run(
+        &[(Some(1), "a", "plain"), (Some(1), "a", "")],
+        FONT,
+        &[
+            "a { color: red; padding: 4px }",
+            ".plain { all: revert; margin: 1px }",
+        ],
+    );
+    verified(&p);
+    let own = format!("{} {}", p.classes[&2], p.files["src/styles/recipes.css"]);
+    assert!(own.contains("revert"), "{own}");
+    assert_eq!(p.classes[&3], "");
 }
 
 #[test]
@@ -759,7 +1072,7 @@ fn motion_reduce_is_restated_where_a_wider_plain_utility_would_beat_it() {
 }
 
 #[test]
-fn a_recipe_block_is_rewritten_when_overlapping_declarations_swap_precedence() {
+fn a_shorthand_at_another_width_takes_its_longhand_away() {
     let p = run(
         &[(Some(1), "div", "x")],
         FONT,
@@ -770,16 +1083,15 @@ fn a_recipe_block_is_rewritten_when_overlapping_declarations_swap_precedence() {
         ],
     );
     verified(&p);
-    let css = &p.files["src/styles/recipes.css"];
-    let wide = css.split("@media (width >= 768px)").nth(1).expect(css);
-    assert!(
-        wide.contains("background: url(a.png)") && wide.contains("background-color"),
-        "{css}"
-    );
+    let classes = &p.classes[&2];
+    // The shorthand takes the color away again.
+    assert!(classes.contains("bg-[red]"), "{classes}");
+    assert!(classes.contains("min-[768px]:bg-transparent"), "{classes}");
+    assert_eq!(classes.matches("url(a.png)").count(), 1, "{classes}");
 }
 
 #[test]
-fn siblings_one_capture_has_more_of_are_not_paired_by_order() {
+fn siblings_that_one_capture_has_fewer_of_show_as_it_has_them() {
     let three: NodeList = &[
         (None, "html", ""),
         (Some(0), "body", ""),
@@ -795,20 +1107,23 @@ fn siblings_one_capture_has_more_of_are_not_paired_by_order() {
         (Some(2), "li", "slide slide--b"),
         (Some(2), "li", "slide"),
     ];
-    let p = translate_views(
-        &[(1440, three), (375, two)],
-        &[
-            ".slide { color: red } .slide--b { color: blue }",
-            "@media (min-width: 600px) { .slide { margin-top: 1px } }",
-        ],
-    );
+    let css = [
+        ".slide { color: red } .slide--b { color: blue }",
+        "@media (min-width: 600px) { .slide { margin-top: 1px } }",
+    ];
+    let p = translate_views(&[(1440, three), (375, two)], &css);
     verified(&p);
-    // The three slides are not paired with two: nothing of the narrow capture is applied to them.
+    // The narrow page is a blue slide and a red one, and no third.
+    let has = |node: usize, part: &str| p.classes[&node].contains(part);
+    assert!(has(3, "blue") && !has(4, "blue") && !has(5, "blue"));
+    assert!(!has(3, "hidden") && !has(4, "hidden") && has(5, "hidden"));
+
+    // Which of three slides the two of a page are nobody can say.
+    let p = translate_views(&[(1440, two), (375, three)], &css);
+    verified(&p);
     let o = &p.report.untranslated.viewport_overlays;
     assert!(o[0].aligned_elements <= 3, "{o:?}");
-    for node in [3, 4, 5] {
-        assert!(!p.classes[&node].contains("blue"), "{}", p.classes[&node]);
-    }
+    assert!(!p.classes[&4].contains("blue"), "{}", p.classes[&4]);
 }
 
 #[test]
@@ -910,6 +1225,46 @@ fn emitted(p: &StylePlan, node: usize) -> String {
     format!("{} {}", p.classes[&node], p.files["src/styles/recipes.css"])
 }
 
+/// The browser makes these without `content`, and the capture has no styles of them. They are
+/// written for the elements that have them.
+#[test]
+fn what_the_browser_itself_draws_around_an_element_is_translated() {
+    let nodes: Vec<RawNode> = vec![
+        (None, "html", vec![]),
+        (Some(0), "body", vec![]),
+        (Some(1), "dialog", vec![("class", "box")]),
+        (
+            Some(1),
+            "input",
+            vec![("class", "box"), ("placeholder", "Email")],
+        ),
+        (Some(1), "summary", vec![("class", "box")]),
+        (Some(1), "div", vec![("class", "box")]),
+    ];
+    let p = translate_raw(
+        &nodes,
+        FONT,
+        &[
+            ".box::backdrop { background-color: gray }",
+            ".box::placeholder { color: silver }",
+            ".box::marker { content: \"\" }",
+            ".box::selection { color: red }",
+        ],
+        json!({}),
+    );
+    verified(&p);
+    let css = &p.files["src/styles/recipes.css"];
+    assert_eq!(p.classes[&2], "backdrop:bg-[gray]");
+    assert_eq!(p.classes[&3], "placeholder:text-[silver]");
+    // Tailwind's `marker:` is for the elements inside as well.
+    let hook = format!(".{}::marker {{", p.classes[&4]);
+    assert!(css.contains(&hook), "no `{hook}` in {css}");
+    assert_eq!(p.classes[&5], "");
+    assert_eq!(css.matches("::").count(), 1, "{css}");
+    let left = &p.report.untranslated.other_pseudo_element_examples;
+    assert_eq!(left, &[".box::selection"]);
+}
+
 #[test]
 fn elements_the_capture_lists_with_an_animation_keep_their_end_state() {
     // Computed opacity 1 is the end value of the hero's entrance animation (`animation_states`).
@@ -980,10 +1335,7 @@ fn once_only_reveals_are_shown_but_toggles_panels_and_click_targets_are_not() {
     );
     let s = &p.report.untranslated;
     assert_eq!(s.reveal_pre_state_elements, 3, "{s:?}");
-    let shown = |node: usize| {
-        let all = p.classes[&node].clone();
-        all.contains("opacity-100") || all.contains("opacity:1")
-    };
+    let shown = |node: usize| !p.classes[&node].contains("opacity-0");
     for node in [2, 3, 10] {
         assert!(shown(node), "{node}: {}", p.classes[&node]);
     }
@@ -995,11 +1347,7 @@ fn once_only_reveals_are_shown_but_toggles_panels_and_click_targets_are_not() {
         );
     }
     // The reveal rule's own end value clears the offset; a named fade-in with no end value keeps its centering.
-    assert!(
-        p.classes[&3].contains("translate:none") || p.classes[&3].contains("translate-none"),
-        "{}",
-        p.classes[&3]
-    );
+    assert!(!p.classes[&3].contains("translate"), "{}", p.classes[&3]);
     assert!(p.classes[&10].contains("-50%"), "{}", p.classes[&10]);
 }
 
@@ -1138,8 +1486,7 @@ fn reveal_rules_apply_only_where_their_whole_selector_could_match() {
         ],
         json!({}),
     );
-    let shown =
-        |n: usize| p.classes[&n].contains("opacity-100") || p.classes[&n].contains("opacity:1");
+    let shown = |n: usize| !p.classes[&n].contains("opacity-0");
     // Only the logo under `.logos` is a once-only reveal, with the rule's own end value.
     assert!(shown(3), "{}", p.classes[&3]);
     assert!(
@@ -1162,11 +1509,11 @@ fn reveal_rules_apply_only_where_their_whole_selector_could_match() {
 
 // ----- Sourcery review of PR #12: each of these failed before its fix --------------------------
 
-/// A base-state `opacity: 1` (`motion-reduce:opacity-100` and `hover:...` variants do not count).
+/// Is it seen in the base state (`motion-reduce:` and `hover:` do not count)?
 fn opacity_shown(p: &StylePlan, node: usize) -> bool {
     p.classes[&node]
         .split_whitespace()
-        .any(|c| c == "opacity-100" || c == "[opacity:1]")
+        .all(|c| !c.starts_with("opacity-"))
 }
 
 fn reveal_page(
@@ -1203,10 +1550,7 @@ fn the_reveal_end_value_comes_from_the_cascade_winner_not_the_last_rule_scanned(
     );
     assert!(opacity_shown(&p, 2), "{}", p.classes[&2]);
     let c = &p.classes[&2];
-    assert!(
-        c.contains("translate:none") || c.contains("translate-none"),
-        "{c}"
-    );
+    assert!(!c.contains("translate"), "{c}");
 }
 
 #[test]
@@ -1340,10 +1684,7 @@ fn a_reveal_is_applied_only_at_widths_where_its_rule_is_active() {
     let c = &p.classes[&2];
     let css = &p.files["src/styles/recipes.css"];
     let all = format!("{c} {css}");
-    assert!(
-        all.contains("opacity-100") || all.contains("opacity: 1") || all.contains("opacity:1"),
-        "{all}"
-    );
+    assert!(opacity_shown(&p, 2), "{all}");
     assert!(
         all.contains("min-[1101px]:opacity-0")
             || all.contains("opacity: 0")
@@ -1413,10 +1754,7 @@ fn the_later_declaration_inside_one_reveal_rule_wins() {
     );
     let c = &p.classes[&2];
     assert!(opacity_shown(&p, 2), "{c}");
-    assert!(
-        c.contains("translate:none") || c.contains("translate-none"),
-        "{c}"
-    );
+    assert!(!c.contains("translate"), "{c}");
 }
 
 #[test]
@@ -1494,10 +1832,7 @@ fn the_measured_scrolled_state_is_written_for_what_it_shows_and_nothing_else() {
     );
     let all = |n: usize| emitted(&p, n);
     let card = all(2);
-    assert!(
-        card.contains("opacity-100") || card.contains("opacity:1"),
-        "{card}"
-    );
+    assert!(!card.contains("opacity"), "{card}");
     assert!(
         card.contains("visibility:visible") || card.contains("visible"),
         "{card}"
@@ -1549,10 +1884,7 @@ fn only_elements_shown_at_the_end_of_the_scroll_start_in_their_measured_state() 
     );
     for n in [2, 3] {
         let c = emitted(&p, n);
-        assert!(
-            c.contains("opacity-100") || c.contains("opacity:1"),
-            "{n}: {c}"
-        );
+        assert!(!c.contains("opacity"), "{n}: {c}");
     }
     let c = p.classes[&4].clone();
     assert!(c.contains("opacity-0") || c.contains("opacity:0"), "{c}");
@@ -1630,7 +1962,7 @@ fn a_measured_end_state_is_applied_only_at_widths_that_activate_the_captured_rul
     );
     let c = &p.classes[&2];
     let has = |class: &str| c.split_whitespace().any(|x| x == class);
-    assert!(has("opacity-100"), "{c}");
+    assert!(opacity_shown(&p, 2), "{c}");
     assert!(
         has("min-[1101px]:opacity-0"),
         "wider widths stay hidden: {c}"
@@ -1705,12 +2037,12 @@ fn a_measured_end_state_keeps_the_values_hover_declares() {
     assert!(opacity_shown(&p, 2), "{x}");
     assert!(x.contains("hover:opacity-50"), "{x}");
     let y = emitted(&p, 3);
-    assert!(y.contains("[transform:none]"), "{y}");
-    assert!(y.contains("hover:[transform:translateY(-4px)]"), "{y}");
+    assert!(y.contains("hover:transform-[translateY(-4px)]"), "{y}");
+    assert!(!y.contains("20"), "{y}");
     assert!(!p.classes[&4].contains("opacity"), "{}", p.classes[&4]);
     let w = emitted(&p, 5);
     assert!(opacity_shown(&p, 5), "{w}");
-    assert!(w.contains("hover:[color:red]"), "{w}");
+    assert!(w.contains("hover:text-[red]"), "{w}");
     assert!(!w.contains("hover:opacity-0"), "{w}");
     let u = &p.report.untranslated;
     assert_eq!(u.scrolled_end_state_elements, 3, "{u:?}");
@@ -1741,11 +2073,11 @@ fn another_captured_viewport_brings_its_own_measured_end_state() {
     let p = reveal_page(&nodes, &computed, &rules, narrow("0"));
     let c = &p.classes[&2];
     let has = |class: &str| c.split_whitespace().any(|x| x == class);
-    assert!(has("opacity-100"), "{c}");
+    assert!(opacity_shown(&p, 2), "{c}");
     assert!(has("min-[600px]:opacity-0"), "{c}");
     // `:hover` declares no opacity, so below 600px it is shown on hover as well.
     assert!(
-        has("hover:[color:red]") && !c.contains("hover:opacity-0"),
+        has("hover:text-[red]") && !c.contains("hover:opacity-0"),
         "{c}"
     );
     let o = &p.report.untranslated.viewport_overlays;
@@ -1782,7 +2114,7 @@ fn a_transform_captured_within_rounding_of_identity_has_settled() {
             json!({}),
         );
         let c = &p.classes[&2];
-        assert_eq!(c.contains("[transform:none]"), settled, "{computed}: {c}");
+        assert_eq!(!c.contains("transform"), settled, "{computed}: {c}");
         let u = &p.report.untranslated;
         assert_eq!(
             u.settled_from_computed.contains_key("transform"),

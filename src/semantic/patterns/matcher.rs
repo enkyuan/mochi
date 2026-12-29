@@ -1,7 +1,7 @@
 //! Candidate generation, scoring against the rule table, claiming, and the
 //! inventory of controls no rule accepted.
 use super::rules::{Candidate, Check, CheckKind, Ctx, RootSel, Rule, eval};
-use super::{Evidence, Primitive, Recognition, Unrecognized, bind};
+use super::{Evidence, Primitive, Recognition, Unrecognized, bind, linked, recorded, turns};
 use crate::semantic::ir::{Doc, NodeId, is_interactive_role};
 use crate::semantic::js::JsFacts;
 use crate::semantic::patterns::{Links, RULES};
@@ -37,10 +37,19 @@ fn owned(doc: &Doc, root: NodeId, owner_role: &str, roles: &[&str]) -> Vec<NodeI
         .collect()
 }
 
-/// The panel of a disclosure trigger: `aria-controls` (not an ancestor), a region
-/// that names the trigger via `aria-labelledby`, else the adjacent sibling of the
-/// trigger (or of its heading wrapper).
+/// The panel of a disclosure trigger: what operating it was seen to show, `aria-controls` (not
+/// an ancestor), a region that names the trigger via `aria-labelledby`, else the adjacent
+/// sibling of the trigger (or of its heading wrapper).
 fn disclosure_panel(doc: &Doc, trigger: NodeId) -> Option<(NodeId, &'static str)> {
+    if let Some(p) = recorded::opens(doc, trigger) {
+        return Some((p, "recorded"));
+    }
+    let named = named_panel(doc, trigger);
+    named.filter(|(panel, _)| !recorded::leaves_alone(doc, trigger, *panel))
+}
+
+/// The panel that the page itself says belongs to a trigger, by an attribute or by its place.
+fn named_panel(doc: &Doc, trigger: NodeId) -> Option<(NodeId, &'static str)> {
     if let Some(p) = doc
         .controlled(trigger)
         .into_iter()
@@ -74,9 +83,8 @@ fn disclosure_panel(doc: &Doc, trigger: NodeId) -> Option<(NodeId, &'static str)
 }
 
 fn is_popup_trigger(doc: &Doc, n: NodeId) -> bool {
-    doc.node(n)
-        .attr("aria-haspopup")
-        .is_some_and(|v| v != "false")
+    let haspopup = doc.node(n).attr("aria-haspopup");
+    haspopup.is_some_and(|v| v != "false") && !recorded::by_the_browser(doc, n)
 }
 
 /// Item wrapper of a disclosure: lowest ancestor holding both trigger and panel.
@@ -84,90 +92,154 @@ fn item_of(doc: &Doc, trigger: NodeId, panel: NodeId) -> Option<NodeId> {
     doc.lowest_common_ancestor(&[trigger, panel])
 }
 
-fn disclosure_candidates(doc: &Doc, claimed: &BTreeSet<NodeId>) -> Vec<Candidate> {
-    struct Item {
-        trigger: NodeId,
-        panel: NodeId,
-        via: &'static str,
-        item: NodeId,
-    }
-    let mut items: Vec<Item> = Vec::new();
-    for n in &doc.nodes {
-        if !n.is_element() || claimed.contains(&n.id) {
-            continue;
-        }
-        if n.aria_bool("aria-expanded").is_none() || is_popup_trigger(doc, n.id) {
-            continue;
-        }
-        if matches!(n.role(), Some("combobox" | "tab" | "treeitem" | "row")) {
-            continue;
-        }
-        let Some((panel, via)) = disclosure_panel(doc, n.id) else {
-            continue;
-        };
-        let Some(item) = item_of(doc, n.id, panel) else {
-            continue;
-        };
-        items.push(Item {
-            trigger: n.id,
+/// One question with its answer.
+#[derive(Clone, Copy)]
+struct Item {
+    trigger: NodeId,
+    panel: NodeId,
+    via: &'static str,
+    /// The lowest element around both.
+    root: NodeId,
+}
+
+fn disclosures(doc: &Doc, claimed: &BTreeSet<NodeId>) -> Vec<Item> {
+    let of = |trigger: NodeId, (panel, via): (NodeId, &'static str)| {
+        let root = item_of(doc, trigger, panel)?;
+        // The whole page belongs to no control.
+        let page = matches!(doc.node(root).tag.as_str(), "html" | "body");
+        Some(Item {
+            trigger,
             panel,
             via,
-            item,
+            root: if page { trigger } else { root },
+        })
+    };
+    let can = |n: NodeId| {
+        let role = doc.node(n).role();
+        !claimed.contains(&n)
+            && !is_popup_trigger(doc, n)
+            && !recorded::by_the_browser(doc, n)
+            && !matches!(role, Some("combobox" | "tab" | "treeitem" | "row"))
+    };
+    let elements = doc.nodes.iter().filter(|n| n.is_element() && can(n.id));
+    // One that was seen to show something needs no ARIA to say so.
+    let told = |n: NodeId| {
+        let says = doc.node(n).aria_bool("aria-expanded").is_some();
+        says || recorded::opens(doc, n).is_some()
+    };
+    let items = elements.clone().filter(|n| told(n.id));
+    let items = items.filter_map(|n| of(n.id, disclosure_panel(doc, n.id)?));
+    let mut items: Vec<Item> = items.collect();
+    // Nor does one whose answer is out while those of the others like it are not.
+    let seen = items.iter().filter(|i| i.via == "recorded");
+    let seen: Vec<(NodeId, NodeId)> = seen.map(|i| (i.trigger, i.panel)).collect();
+    if !seen.is_empty() {
+        let rest = elements.filter(|n| n.role() == Some("button") && !told(n.id));
+        let out = rest.filter_map(|n| {
+            let panel = turns::shown_at_rest(doc, n.id, &seen)?;
+            of(n.id, (panel, "recorded"))
         });
+        items.extend(out.collect::<Vec<Item>>());
+        items.sort_by_key(|i| i.trigger);
+    }
+    items
+}
+
+/// More nodes than this around a trigger and its panel are the page, not an item.
+const MAX_ITEM: usize = 400;
+
+/// Which children of an element a question and its answer in it are, from the first to after the
+/// last; an answer that is only there while it is out may stand behind the last one.
+pub fn places_in(
+    doc: &Doc,
+    list: NodeId,
+    trigger: NodeId,
+    panel: NodeId,
+) -> Option<(usize, usize)> {
+    let children = &doc.node(list).children;
+    let place = |node: NodeId| {
+        let top = std::iter::once(node).chain(doc.ancestors(node));
+        let top = top.take_while(|n| *n != list).last()?;
+        children.iter().position(|c| *c == top)
+    };
+    let from = place(trigger)?;
+    let to = place(panel).map(|at| at + 1).or_else(|| {
+        let state = &doc.states()[doc.added_by(panel)?];
+        let added = state.added.iter().find(|a| a.node == panel)?;
+        let mut next = added.before;
+        while let Some(more) = state.added.iter().find(|a| Some(a.node) == next) {
+            next = more.before;
+        }
+        next.map_or(Some(children.len()), place)
+    })?;
+    (from < to).then_some((from, to))
+}
+
+/// Do questions and answers stand in one element, one pair after the other?
+fn take_turns(doc: &Doc, list: NodeId, items: &[Item]) -> bool {
+    // A table holds rows and nothing around them.
+    if matches!(
+        doc.node(list).tag.as_str(),
+        "table" | "thead" | "tbody" | "tfoot" | "tr"
+    ) {
+        return false;
+    }
+    let mut end = 0;
+    items.iter().all(|i| {
+        let Some((from, to)) = places_in(doc, list, i.trigger, i.panel) else {
+            return false;
+        };
+        let after = from >= end;
+        end = to;
+        let children = &doc.node(list).children[from..to];
+        let size: usize = children.iter().map(|c| doc.descendants(*c).len() + 1).sum();
+        after && size <= MAX_ITEM
+    })
+}
+
+fn disclosure_candidates(doc: &Doc, claimed: &BTreeSet<NodeId>) -> Vec<Candidate> {
+    let candidate = |root: NodeId, items: &[Item]| Candidate {
+        root,
+        members: items.iter().map(|i| i.trigger).collect(),
+        panels: items.iter().map(|i| Some(i.panel)).collect(),
+        panel_via: items.iter().map(|i| i.via).collect(),
+        keys: Vec::new(),
+    };
+    let mut out = Vec::new();
+    let mut by_root: BTreeMap<NodeId, Vec<Item>> = BTreeMap::new();
+    for item in disclosures(doc, claimed) {
+        by_root.entry(item.root).or_default().push(item);
     }
     // Items sharing a parent form a group; a lone item is a collapsible.
-    let mut groups: BTreeMap<NodeId, Vec<usize>> = BTreeMap::new();
-    for (i, it) in items.iter().enumerate() {
-        // An item must stay small: a remote panel makes the LCA the page.
-        let size = doc.descendants(it.item).len();
-        let key = if size > 400 {
-            it.trigger
-        } else {
-            doc.node(it.item).parent.unwrap_or(it.item)
-        };
-        groups.entry(key).or_default().push(i);
-    }
-    let mut out = Vec::new();
-    for (root, idxs) in groups {
-        // Split a group whose members' items overlap.
-        let ok = idxs.iter().all(|a| {
-            idxs.iter().filter(|b| *a != **b).all(|b| {
-                !doc.is_ancestor(items[*a].item, items[*b].item) && items[*a].item != items[*b].item
-            })
-        });
-        if !ok {
-            for i in idxs {
-                let it = &items[i];
-                out.push(Candidate {
-                    root: it.item,
-                    members: vec![it.trigger],
-                    panels: vec![Some(it.panel)],
-                    panel_via: vec![it.via],
-                    keys: Vec::new(),
-                });
+    let mut groups: BTreeMap<NodeId, Vec<Item>> = BTreeMap::new();
+    for (root, items) in by_root {
+        let [item] = items[..] else {
+            // Several in one element: an accordion whose items are no elements. In another
+            // order no component has them all, and each stays a button of its own.
+            if take_turns(doc, root, &items) {
+                out.push(candidate(root, &items));
             }
             continue;
-        }
-        // A lone disclosure is a Collapsible whose root is its own item, not the shared parent.
-        let root = if idxs.len() == 1 {
-            let it = &items[idxs[0]];
-            // A remote panel makes the shared ancestor huge: keep the trigger as the root then.
-            if doc.descendants(it.item).len() > 400 {
-                it.trigger
-            } else {
-                it.item
-            }
-        } else {
-            root
         };
-        out.push(Candidate {
-            root,
-            members: idxs.iter().map(|i| items[*i].trigger).collect(),
-            panels: idxs.iter().map(|i| Some(items[*i].panel)).collect(),
-            panel_via: idxs.iter().map(|i| items[*i].via).collect(),
-            keys: Vec::new(),
+        // An item must stay small: a remote panel makes the element around both the page, or the
+        // trigger is all that is known of it.
+        let remote = root == item.trigger || doc.descendants(root).len() > MAX_ITEM;
+        let key = match remote {
+            true => item.trigger,
+            false => doc.node(root).parent.unwrap_or(root),
+        };
+        groups.entry(key).or_default().push(item);
+    }
+    for (parent, items) in groups {
+        out.push(match items[..] {
+            // Its root is the item itself, not the shared parent; far from its panel only the
+            // trigger is left for that.
+            [one] if parent == one.trigger => candidate(one.trigger, &items),
+            [one] => candidate(one.root, &items),
+            _ => candidate(parent, &items),
         });
     }
+    out.sort_by_key(|c| c.root);
     out
 }
 
@@ -181,6 +253,7 @@ fn candidates(rule: &Rule, cx: &Ctx<'_>, claimed: &BTreeSet<NodeId>) -> Vec<Cand
             .filter(|n| {
                 n.is_element() && n.role().is_some_and(|r| roles.contains(&r)) && free(n.id)
             })
+            .filter(|n| !recorded::is_opened_by_the_browser(doc, n.id))
             .map(|n| Candidate {
                 root: n.id,
                 members: owned(
@@ -438,11 +511,29 @@ pub fn recognize(doc: &Doc, js: &[JsFacts]) -> Recognition {
         js,
         links: &links,
     };
-    let mut claimed: BTreeSet<NodeId> = BTreeSet::new();
+    // Nobody operates what only speaks for another control.
+    let all = doc.nodes.iter().filter(|n| n.is_element());
+    let mut claimed: BTreeSet<NodeId> = all.filter_map(|n| bind::spokesman(doc, n.id)).collect();
     let mut out = Recognition {
         ambiguous_links: links.ambiguous,
         ..Default::default()
     };
+    // The keys and the state of hover menus come from the bundle where it has them.
+    let told: BTreeSet<NodeId> = (RULES.iter())
+        .filter(|rule| matches!(rule.root, RootSel::HoverMenu))
+        .flat_map(|rule| candidates(rule, &cx, &claimed))
+        .filter(|cand| cand.members.len() > 1)
+        .flat_map(|cand| cand.members)
+        .flat_map(|item| doc.descendants(item).into_iter().chain([item]))
+        .collect();
+    let (seen, tips) = recorded::bind(&cx, &told, &mut claimed);
+    out.matches = seen;
+    let turns = turns::bind(doc, &mut claimed);
+    out.matches.extend(turns);
+    out.matches.sort_by_key(|m| m.root);
+    for (id, m) in out.matches.iter_mut().enumerate() {
+        m.id = id;
+    }
     let mut near: BTreeMap<NodeId, Vec<(String, String)>> = BTreeMap::new();
     for rule in RULES {
         for cand in candidates(rule, &cx, &claimed) {
@@ -474,6 +565,9 @@ pub fn recognize(doc: &Doc, js: &[JsFacts]) -> Recognition {
             }
         }
     }
+    recorded::attach(doc, &mut out.matches, tips);
+    recorded::hand_out(doc, &mut out.matches);
+    linked::link(doc, &mut out.matches);
     inventory(doc, &claimed, &near, &mut out);
     out
 }

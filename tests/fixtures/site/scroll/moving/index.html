@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Moving</title>
+    <link rel="icon" href="data:," />
+    <style>
+      body { margin: 0; font: 18px/1.5 sans-serif; color: #111; background: #fff }
+      main { max-width: 640px; margin: 0 auto; padding: 0 20px }
+      h1 { margin: 0; padding: 120px 0 700px }
+      p { margin: 0; padding: 60px 0 }
+      svg { display: block; width: 240px; height: 240px }
+      .both { display: flex; gap: 10px }
+      .both .wanders { width: 80px }
+      .ray { fill: none; stroke: #111; stroke-width: 1.5 }
+      .tip { fill: #111 }
+      .runner { fill: #c2410c }
+      .end { height: 600px }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Things that move</h1>
+      <p>Rays that turn, with a dot on each, and a dot that never comes back to where it was.</p>
+      <div class="both">
+        <svg class="rays" viewBox="0 0 300 300" aria-hidden="true"></svg>
+        <svg class="wanders" viewBox="0 0 300 300" aria-hidden="true"><circle class="tip" cx="10" cy="150" r="4" /></svg>
+      </div>
+      <p>Dots that run along two lines.</p>
+      <svg class="lines" viewBox="0 0 300 300" aria-hidden="true">
+        <path class="ray" d="M 20 60 H 280" />
+        <path class="ray" d="M 20 200 H 160" />
+      </svg>
+      <p class="end">The end.</p>
+    </main>
+    <script src="/scroll/moving/moving.js"></script>
+  </body>
+</html>

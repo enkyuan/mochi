@@ -41,17 +41,17 @@
     },
     {
       "reason": "referenced by an emitted file but no file is present under public/",
-      "referenced_by": "src/pages/models-x.tsx",
+      "referenced_by": "src/components/models-x/team.tsx",
       "url": "/ana.png"
     },
     {
       "reason": "referenced by an emitted file but no file is present under public/",
-      "referenced_by": "src/pages/models-x.tsx",
+      "referenced_by": "src/components/models-x/team.tsx",
       "url": "/bo.png"
     },
     {
       "reason": "referenced by an emitted file but no file is present under public/",
-      "referenced_by": "src/pages/models-x.tsx",
+      "referenced_by": "src/components/models-x/team.tsx",
       "url": "/cy.png"
     }
   ]

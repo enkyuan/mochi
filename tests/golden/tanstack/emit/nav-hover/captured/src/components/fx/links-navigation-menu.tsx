@@ -15,7 +15,7 @@ export function LinksNavigationMenu({ dropdowns, ...props }: Props) {
   return (
     <NavigationMenuRoot render={<div />} className="contents" {...props}>
       <NavigationMenuList render={<nav />} className="links">
-        <NavigationMenuItem value='products' render={<div />}>
+        <NavigationMenuItem value="products" render={<div />}>
           <NavigationMenuTrigger className="nav-link">
             Products
           </NavigationMenuTrigger>
@@ -23,7 +23,7 @@ export function LinksNavigationMenu({ dropdowns, ...props }: Props) {
             {dropdowns.products}
           </NavigationMenuContent>
         </NavigationMenuItem>
-        <NavigationMenuItem value='features' render={<div />}>
+        <NavigationMenuItem value="features" render={<div />}>
           <NavigationMenuTrigger className="nav-link">
             Features
           </NavigationMenuTrigger>

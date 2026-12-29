@@ -10,7 +10,7 @@ export type ViewToggleGroupValue = (typeof viewToggleGroupValues)[number]
 type Props = Omit<ComponentProps<typeof ToggleGroup>, 'children' | 'multiple'>
 
 /** Single selection (the original had exactly one pressed button). */
-export function ViewToggleGroup({ defaultValue = ["grid"], ...props }: Props) {
+export function ViewToggleGroup({ defaultValue = ['grid'], ...props }: Props) {
   return (
     <ToggleGroup
       className="tw-div"
@@ -19,10 +19,10 @@ export function ViewToggleGroup({ defaultValue = ["grid"], ...props }: Props) {
       defaultValue={defaultValue}
       {...props}
     >
-      <Toggle value='grid' className="tw-button">
+      <Toggle value="grid" className="tw-button">
         Grid
       </Toggle>
-      <Toggle value='list' className="tw-button">
+      <Toggle value="list" className="tw-button">
         List
       </Toggle>
     </ToggleGroup>

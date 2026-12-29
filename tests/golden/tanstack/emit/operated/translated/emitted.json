@@ -1,0 +1,244 @@
+{
+  "components": [
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/main-navigation-menu.tsx",
+      "gaps": [],
+      "match_id": 0,
+      "name": "MainNavigationMenu",
+      "name_source": "accessible name `Main`",
+      "primitive": "navigation-menu"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/sort-by-select.tsx",
+      "gaps": [
+        "what choosing an option changes on the page was not recorded: bind it through `onValueChange`"
+      ],
+      "match_id": 1,
+      "name": "SortBySelect",
+      "name_source": "accessible name `Sort by`",
+      "primitive": "select"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/actions-menu.tsx",
+      "gaps": [],
+      "match_id": 2,
+      "name": "ActionsMenu",
+      "name_source": "accessible name `Actions`",
+      "primitive": "menu"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/what-is-this-popover.tsx",
+      "gaps": [],
+      "match_id": 3,
+      "name": "WhatIsThisPopover",
+      "name_source": "accessible name `What is this?`",
+      "primitive": "popover"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/help-tooltip.tsx",
+      "gaps": [],
+      "match_id": 4,
+      "name": "HelpTooltip",
+      "name_source": "accessible name `Help`",
+      "primitive": "tooltip"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/document-menubar.tsx",
+      "gaps": [],
+      "match_id": 5,
+      "name": "DocumentMenubar",
+      "name_source": "accessible name `Document`",
+      "primitive": "menubar"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/country-combobox.tsx",
+      "gaps": [
+        "what choosing an option changes on the page was not recorded: bind it through `onValueChange`"
+      ],
+      "match_id": 6,
+      "name": "CountryCombobox",
+      "name_source": "accessible name `Country`",
+      "primitive": "combobox"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/edit-profile-dialog.tsx",
+      "gaps": [],
+      "match_id": 7,
+      "name": "EditProfileDialog",
+      "name_source": "accessible name `Edit profile`",
+      "primitive": "dialog"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/delete-account-alert-dialog.tsx",
+      "gaps": [],
+      "match_id": 8,
+      "name": "DeleteAccountAlertDialog",
+      "name_source": "accessible name `Delete account`",
+      "primitive": "alert-dialog"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/newsletter-dialog.tsx",
+      "gaps": [
+        "no backdrop element in the captured DOM; Dialog.Backdrop is not emitted"
+      ],
+      "match_id": 9,
+      "name": "NewsletterDialog",
+      "name_source": "accessible name `Newsletter`",
+      "primitive": "dialog"
+    },
+    {
+      "also_matches": [],
+      "data_file": "src/data/fx/framework-tabs.ts",
+      "file": "src/components/fx/framework-tabs.tsx",
+      "gaps": [],
+      "match_id": 10,
+      "name": "FrameworkTabs",
+      "name_source": "accessible name `Framework`",
+      "primitive": "tabs"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/filter-menu.tsx",
+      "gaps": [],
+      "match_id": 11,
+      "name": "FilterMenu",
+      "name_source": "panel id `filter-menu`",
+      "primitive": "menu"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/i-accept-the-terms-checkbox.tsx",
+      "gaps": [],
+      "match_id": 12,
+      "name": "IAcceptTheTermsCheckbox",
+      "name_source": "accessible name `I accept the terms`",
+      "primitive": "checkbox"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/view-radio-group.tsx",
+      "gaps": [],
+      "match_id": 13,
+      "name": "ViewRadioGroup",
+      "name_source": "accessible name `View`",
+      "primitive": "radio-group"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/email-field.tsx",
+      "gaps": [],
+      "match_id": 14,
+      "name": "EmailField",
+      "name_source": "accessible name `Email`",
+      "primitive": "field"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/copy-to-clipboard-button.tsx",
+      "gaps": [
+        "operating it also takes the <p> at node 86 from or gives it to a screen reader (`aria-hidden` or `inert`), and that stands outside the component: not written"
+      ],
+      "match_id": 15,
+      "name": "CopyToClipboardButton",
+      "name_source": "accessible name `Copy to clipboard`",
+      "primitive": "button"
+    }
+  ],
+  "custom_attributes": 0,
+  "custom_elements": [],
+  "group_components": [],
+  "inline_style_attributes_dropped": 0,
+  "page": {
+    "covered_elements": 53,
+    "elements": 60,
+    "elements_dropped": {},
+    "hooks": [],
+    "imports": [
+      "import { ActionsMenu } from '@/components/fx/actions-menu'",
+      "import { CountryCombobox } from '@/components/fx/country-combobox'",
+      "import { DeleteAccountAlertDialog } from '@/components/fx/delete-account-alert-dialog'",
+      "import { DocumentMenubar } from '@/components/fx/document-menubar'",
+      "import { EditProfileDialog } from '@/components/fx/edit-profile-dialog'",
+      "import { EmailField } from '@/components/fx/email-field'",
+      "import { FilterMenu } from '@/components/fx/filter-menu'",
+      "import { FrameworkTabs } from '@/components/fx/framework-tabs'",
+      "import { HelpTooltip } from '@/components/fx/help-tooltip'",
+      "import { IAcceptTheTermsCheckbox } from '@/components/fx/i-accept-the-terms-checkbox'",
+      "import { MainNavigationMenu } from '@/components/fx/main-navigation-menu'",
+      "import { NewsletterDialog } from '@/components/fx/newsletter-dialog'",
+      "import { SortBySelect } from '@/components/fx/sort-by-select'",
+      "import { ViewRadioGroup } from '@/components/fx/view-radio-group'",
+      "import { WhatIsThisPopover } from '@/components/fx/what-is-this-popover'"
+    ],
+    "placed": [
+      "ActionsMenu",
+      "CountryCombobox",
+      "DeleteAccountAlertDialog",
+      "DocumentMenubar",
+      "EditProfileDialog",
+      "EmailField",
+      "FilterMenu",
+      "FrameworkTabs",
+      "HelpTooltip",
+      "IAcceptTheTermsCheckbox",
+      "MainNavigationMenu",
+      "NewsletterDialog",
+      "SortBySelect",
+      "ViewRadioGroup",
+      "WhatIsThisPopover"
+    ],
+    "raw_elements": 7,
+    "scripts_omitted": 0,
+    "unplaced": []
+  },
+  "skipped": [
+    {
+      "match_id": 16,
+      "primitive": "button",
+      "reason": "a plain button: it needs no component of its own"
+    }
+  ],
+  "skipped_groups": [],
+  "state_classes_dropped": [],
+  "svg_subtrees": 0,
+  "ui_primitives": [
+    "alert-dialog",
+    "checkbox",
+    "combobox",
+    "dialog",
+    "field",
+    "menu",
+    "menubar",
+    "navigation-menu",
+    "popover",
+    "radio-group",
+    "select",
+    "tabs",
+    "tooltip"
+  ]
+}

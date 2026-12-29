@@ -1,0 +1,17 @@
+<body id="page">
+<main>
+<div class="row" id="row">
+<div class="holder"><button type="button" id="language" aria-haspopup="listbox" aria-expanded="false" aria-label="Language"><span>English</span></button><ul role="listbox" class="languages" id="languages" aria-label="Language" css="position: absolute; opacity: 0"><li role="option" aria-selected="true">English</li><li role="option" aria-selected="false">Suomi</li></ul></div>
+<button type="button" id="join" aria-haspopup="dialog">Newsletter</button>
+<button type="button" id="settings">Settings</button>
+<button type="button" id="terms">Terms</button>
+<button type="button" id="noting" popovertarget="note">Note</button><div popover="auto" id="note" css="display: none; position: fixed"><p>Shown by the browser alone.</p></div>
+<button type="button" id="iban" aria-describedby="iban-tip">IBAN</button><span role="tooltip" class="tip" id="iban-tip" css="opacity: 0">The number of a bank account</span>
+</div>
+<div class="summary" id="summary"><p id="teaser">In short, it works.</p><button type="button" id="more" aria-expanded="false">Read more</button></div>
+</main>
+<div class="shade" id="shade" css="position: fixed; opacity: 0" box="0 0 1000 800"></div>
+<div role="dialog" aria-modal="true" aria-labelledby="news-title" class="news" id="news" inert css="position: fixed; opacity: 0" box="350 160 300 200"><h2 id="news-title">Once a month</h2><p>What is new, in one letter.</p><button type="button" id="news-close">Not now</button></div>
+<dialog aria-label="Settings" class="settings" id="settings-box" css="display: none"><p>Nothing to set.</p><button type="button" id="settings-close">Done</button></dialog>
+<dialog aria-label="Terms of use" ref="terms-box" css="display: none"><p>Be kind.</p><button type="button" id="terms-close">Agreed</button></dialog>
+</body>

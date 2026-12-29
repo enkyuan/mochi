@@ -66,8 +66,10 @@ get a size and SHA-256 hash. This proves which local bytes were read, not that a
 uniquely produced those bytes. The mirror may already have localized CSS or removed trackers.
 No original JavaScript bundle is selected as the runtime of a reconstructed application.
 
-Mirror paths omit URL queries, so query-bearing URLs and URLs sharing one path remain
-`ambiguous_mirror_path` even when a file exists. Explicit `src`/`poster`, stylesheet URLs,
+The mirror records which file holds the answer of which address, query included
+(`site/.mochi-responses/index.json`). Mirror paths omit URL queries, so without that record
+query-bearing URLs and URLs sharing one path remain `ambiguous_mirror_path` even when a file
+exists. Explicit `src`/`poster`, stylesheet URLs,
 resource timing and the mirror's conservative CSS URL discovery populate the registry.
 This is not a complete CSS/srcset parser; untouched declarations and attributes remain in
 observations for later emitter handling. Font declarations do not prove valid font binaries.

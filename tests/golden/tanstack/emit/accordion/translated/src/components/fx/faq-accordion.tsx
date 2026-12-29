@@ -18,7 +18,7 @@ export function FaqAccordion({ defaultValue = ['billing'], ...props }: Props) {
       {...props}
     >
       <AccordionItem
-        value='billing'
+        value="billing"
         render={<li />}
         className="tw-li tw-faq__row"
       >
@@ -35,7 +35,7 @@ export function FaqAccordion({ defaultValue = ['billing'], ...props }: Props) {
         </AccordionPanel>
       </AccordionItem>
       <AccordionItem
-        value='security'
+        value="security"
         render={<li />}
         className="tw-li tw-faq__row"
       >
@@ -52,7 +52,7 @@ export function FaqAccordion({ defaultValue = ['billing'], ...props }: Props) {
         </AccordionPanel>
       </AccordionItem>
       <AccordionItem
-        value='support'
+        value="support"
         render={<li />}
         className="tw-li tw-faq__row"
       >

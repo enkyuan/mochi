@@ -196,8 +196,9 @@ Passive local candidate image/font files are copied by content hash after checki
 recorded bytes/hash. URLs in supported CSS and JSX attributes are resolved against the
 recorded base URL and localized where a candidate is available. SVG namespaces and common
 namespaced attributes are preserved. Original scripts and API responses are not copied into
-the new application's runtime. Ambiguous query-based mirror assets and external/unavailable
-resources remain explicit diagnostics and may still require the original host.
+the new application's runtime. Query-based assets that the mirror has no record of and
+external/unavailable resources remain explicit diagnostics and may still require the original
+host.
 
 This backend emits ordinary CSS, even if the deployed website originally used StyleX,
 Tailwind or CSS-in-JS. It does not recover those source APIs. Font availability and pixel

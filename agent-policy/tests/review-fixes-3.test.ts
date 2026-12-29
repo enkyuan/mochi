@@ -222,11 +222,46 @@ describe("reconcile only touches entries that really are unknown", () => {
         await first;
         expect(charges).toBe(1);
     });
-    test("an in-flight entry past its TTL can be reconciled by the operator", async () => {
+    const done = { status: "ok", receiptId: "rcpt-9" };
+    test("an in-flight entry past its TTL can be reconciled by the operator, but not freed while its attempt runs", async () => {
         const s = new InMemoryIdempotencyStore();
         await s.begin("k", "f", NOW, 1000);
-        expect(await s.reconcile("k", "f", "not-executed", NOW + 500)).toBe(false);
+        expect(await s.reconcile("k", "f", done, NOW + 500)).toBe(false);
+        expect(await s.reconcile("k", "f", "not-executed", NOW + 1000)).toBe(false);
+        await s.markUnknown("k", "f"); // it ended
         expect(await s.reconcile("k", "f", "not-executed", NOW + 1000)).toBe(true);
+        await s.begin("k", "f", NOW, 1000);
+        expect(await s.reconcile("k", "f", done, NOW + 1000)).toBe(true);
+    });
+    test("what the operator recorded is kept for the TTL from then on", async () => {
+        const s = new InMemoryIdempotencyStore();
+        await runWithIdempotency(o(s), async () => { throw new Error("lost"); });
+        expect(await s.reconcile("idem-key-0001", "f", done, NOW + 120_000)).toBe(true);
+        const begin = (at: number) => s.begin("idem-key-0001", "f", NOW + at, 60_000);
+        for (const at of [120_000, 179_999]) expect(await begin(at)).toEqual({ state: "completed", result: done });
+        expect(await begin(180_000)).toEqual({ state: "new" });
+        // Recorded early, or with a clock that was set back, it is not kept for less.
+        const early = new InMemoryIdempotencyStore();
+        await early.begin("k", "f", NOW, 1000);
+        await early.complete("k", "f", done, NOW - 5000);
+        expect(await early.begin("k", "f", NOW + 999, 1000)).toEqual({ state: "completed", result: done });
+    });
+    test("there is never a second attempt while the first one still runs", async () => {
+        for (const how of ["complete", "release", "markUnknown"] as const) {
+            const s = new InMemoryIdempotencyStore();
+            const begin = (at: number) => s.begin("k", "f", NOW + at, 1000);
+            await begin(0);
+            expect(await begin(5000)).toEqual({ state: "unknown-outcome" });
+            expect(await s.reconcile("k", "f", "not-executed", NOW + 5000)).toBe(false);
+            expect(await begin(5000)).toEqual({ state: "unknown-outcome" });
+            // Recorded as done, it stays so until the attempt has ended, also after the TTL.
+            expect(await s.reconcile("k", "f", done, NOW + 5000)).toBe(true);
+            expect(await begin(9000)).toEqual({ state: "completed", result: done });
+            if (how === "complete") await s.complete("k", "f", done, NOW + 5000);
+            else await s[how]("k", "f");
+            expect(await begin(5500)).toEqual({ state: "completed", result: done });
+            expect(await begin(9000), how).toEqual({ state: "new" });
+        }
     });
 });
 

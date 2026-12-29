@@ -2,9 +2,18 @@
 //! compositions import those wrappers, carry typed props and data modules, and
 //! keep behavior the original implemented by hand and Base UI does not provide
 //! (route-change close, media-query close, accordion reset) as explicit app code.
+mod calls;
+mod choice;
+mod disclosure;
+mod draft;
+mod effects;
+mod items;
 mod jsx;
 mod naming;
 mod patterns;
+mod plan;
+mod popup;
+mod region;
 mod ts;
 mod ui;
 
@@ -14,11 +23,15 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use jsx::{
-    OriginalClasses, P_CLOSERS, StyleBridge, element_props, inline_style_props, is_script_hook,
-    paragraph_holds_block, ts_string as ts_string_lit,
+    OriginalClasses, P_CLOSERS, StyleBridge, attr_value, element_props, inline_style_props,
+    is_script_hook, jsx_text, paragraph_holds_block, prop_key, style_key,
+    ts_string as ts_string_lit,
 };
-pub use patterns::supported;
-pub use ui::wrapper_name;
+pub use ts::kebab;
+pub use ui::{is_wrapper_name as is_wrapper, wrapper_name};
+
+/// The attribute of a button that does something itself while that lasts.
+pub(crate) use choice::flag_attribute;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EmittedComponent {
@@ -137,6 +150,20 @@ pub struct Emitted {
     pub custom_elements: BTreeSet<String>,
     pub custom_attributes: usize,
     pub page: Option<PageBody>,
+    /// Matches the project renders as components: in the page, or inside another component. The
+    /// markup of every other match is plain, in the state the capture shows.
+    #[serde(skip)]
+    pub placed_matches: BTreeSet<usize>,
+    /// Windows of the browser's own, which buttons of the page tell it to open.
+    #[serde(skip)]
+    pub native: BTreeSet<usize>,
+    /// The element that says which member of such a component is on, by match, and the attribute
+    /// it says it in: something outside the members looks different with each.
+    #[serde(skip)]
+    pub signs: BTreeMap<usize, (crate::semantic::ir::NodeId, &'static str)>,
+    /// What a component puts at the end of the page although the page has it somewhere else.
+    #[serde(skip)]
+    pub portaled: BTreeSet<crate::semantic::ir::NodeId>,
 }
 
 pub struct EmitOptions<'a> {
@@ -148,6 +175,10 @@ pub struct EmitOptions<'a> {
     /// Maps an asset URL as written in the capture (`src`, `srcset`, `poster`) to the path the
     /// assembled project serves it from; `None` keeps the value.
     pub urls: Option<jsx::UrlMap<'a>>,
+    /// The number of the page, when the project's sources are laid out afterwards
+    /// (`project::outline`): every element says which captured one it is, and blocks that the
+    /// page repeats are written out.
+    pub marks: Option<usize>,
 }
 
 impl Default for EmitOptions<'_> {
@@ -157,6 +188,7 @@ impl Default for EmitOptions<'_> {
             namespace: "",
             page: false,
             urls: None,
+            marks: None,
         }
     }
 }

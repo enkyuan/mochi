@@ -113,7 +113,7 @@ describe("4: idempotency protection does not lapse", () => {
         await store.begin("k", "f", NOW, 1000);
         expect(await store.begin("k", "f", NOW + 5000, 1000)).toEqual({ state: "unknown-outcome" });
         await store.begin("c", "f", NOW, 1000);
-        await store.complete("c", "f", { status: "ok", receiptId: "r" });
+        await store.complete("c", "f", { status: "ok", receiptId: "r" }, NOW);
         expect(await store.begin("c", "f", NOW + 5000, 1000)).toEqual({ state: "new" });
     });
 });

@@ -4,40 +4,58 @@
 use super::super::capture::{Corpus, Snapshot};
 use super::super::cascade::{Cascade, SheetInput};
 use super::super::css::{self, Item, Node, Sheet};
+use super::super::eval::Metrics;
 use super::super::inventory::semantic_class;
 use super::super::pipeline::{self, Output};
 use super::super::plan::{Options, TokenSet};
-use super::super::selector::Simple;
+use super::super::selector::{Dom, Simple};
 use super::super::verify::{environment, theme_as_root_sheet, theme_definitions};
 use super::align;
-use super::classes::Theme;
-use super::emit::{apply_css, pseudo_css, recipe_css, render_classes};
+use super::attribute;
+use super::base::{Base, Floor, PageSheets};
+use super::classes::{Speller, Theme};
+use super::closing::Closing;
+use super::compose::{Looks, classes_of, floor_of};
+use super::contained::{self, Containers, InContainer, Queried, When};
+use super::emit::{LookLayers, pseudo_css, recipe_css};
+use super::inherited::{self, inherited};
 use super::layers::{
-    ElementLayers, ForcedDom, Layer, Overlay, Settle, State, layer_for, layer_of, place,
-    reveal_plan, scrolled_plan, settle_plan, width_breakpoints,
+    AtWidth, ElementLayers, ForcedDom, Layer, Overlay, Settle, State, Widths, layer_for, layer_of,
+    place, place_look, reveal_plan, scrolled_plan, settle_plan, undecided_plan, width_breakpoints,
 };
+use super::normal::{Normal, Vars};
 use super::par;
+use super::switches::{
+    Controls, EditedDom, NodeGate, Overrides, Slot, SwitchPlan, hides, native_details, shown_value,
+};
 use super::tailwind;
-use super::verify::{RevealRanges, StyleCheck, check, unreachable_state_rules};
+use super::verify::{Expected, RevealRanges, StyleCheck, check, unreachable_state_rules};
+use crate::evidence::operated::Recorded;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Default)]
 pub struct StyleOptions {
     pub tokens: Options,
     /// A Tailwind package directory; `None` locates one (see [`tailwind::locate`]).
     pub tailwind_dir: Option<PathBuf>,
-    /// A group of elements with identical utilities becomes a named recipe from this size on.
-    pub min_share: usize,
     /// Recipe names already in use by other pages of the same project: this page's recipes take
     /// other names, so one stylesheet can carry the recipes of several pages.
     pub reserved_names: BTreeSet<String>,
+    /// The recipes of these pages ([`StylePlan::recipes`]): one that says the same keeps its name.
+    pub known_recipes: BTreeMap<String, String>,
     /// Also use the other captured viewports of the same page (`page-00000-375x812.json` next to
     /// `page-00000-1440x900.json`): where an element's styles at a narrower captured width differ
     /// from what the primary snapshot gives there, that width interval follows the capture.
     pub viewport_overlays: bool,
+    /// The controls the project rebuilds, with the attribute each part carries at run time: their
+    /// open and selected looks become variants on those attributes. `<details>` needs no entry.
+    pub controls: Controls,
+    /// What operating the controls of the page showed: the switches say which state is theirs.
+    pub recorded: Arc<Recorded>,
 }
 
 impl StyleOptions {
@@ -45,9 +63,11 @@ impl StyleOptions {
         StyleOptions {
             tokens: Options::default(),
             tailwind_dir: None,
-            min_share: 2,
             reserved_names: BTreeSet::new(),
+            known_recipes: BTreeMap::new(),
             viewport_overlays: true,
+            controls: Controls::default(),
+            recorded: Arc::default(),
         }
     }
 }
@@ -66,8 +86,40 @@ pub struct StyleReport {
     pub utilities: UtilityStats,
     pub recipes: RecipeStats,
     pub check: StyleCheck,
+    pub switches: SwitchStats,
     pub untranslated: Untranslated,
     pub gaps: Vec<String>,
+}
+
+/// What the translation found out about the controls of the page.
+#[derive(Debug, Default, Serialize)]
+pub struct SwitchStats {
+    /// Members of controls (an accordion item, a tab), and how many the capture shows on.
+    pub members: usize,
+    pub captured_on: usize,
+    /// Changes the original makes to its markup when one is operated, by kind of slot.
+    pub edits: BTreeMap<String, usize>,
+    /// Elements inside a control, and those that look different while it is on.
+    pub elements: usize,
+    pub elements_that_change: usize,
+    /// Members whose stylesheets have no look for the other state.
+    pub without_a_second_look: Vec<String>,
+    /// Elements something still hid with their control on, at every width: the declaration that
+    /// hides them is dropped. An assumption, not a translation.
+    pub shown_by_assumption: Vec<String>,
+    /// Closed panels that no rule takes out of sight (the page hides them with an attribute the
+    /// rebuilt part does not have, or only what is around them clips them): they get what hides
+    /// the other closed panels of the control, else `display: none`. An assumption as well.
+    pub closed_by_assumption: Vec<String>,
+    /// Controls for which that is not possible: the closed panels hold the open one in its place.
+    pub closed_in_place: Vec<String>,
+    /// Elements that look different in the capture because a control they are not part of is on
+    /// (`.switch[aria-checked="true"] ~ .price`), or another member of theirs
+    /// (`.list:has(.item.is-open) .item`). Such effects are not translated: the first keep the
+    /// captured look, the second look as if the others were off.
+    pub changed_by_another_member: usize,
+    /// Controls that were seen to change something elsewhere on the page that is not written.
+    pub left_out_elsewhere: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -83,19 +135,20 @@ pub struct UtilityStats {
 
 #[derive(Debug, Default, Serialize)]
 pub struct RecipeStats {
-    pub shared: usize,
     pub fallback_hooks: usize,
     pub pseudo_element_hooks: usize,
-    pub elements_with_recipe: usize,
     /// Recipes named `styled-<tag>` because no component class identifies them.
     pub nameless_recipes: usize,
     /// Recipes whose name needed a numeric suffix to stay unique (last resort).
     pub numbered_names: usize,
     pub overlap_examples: Vec<String>,
+    /// What kept elements out of utilities: pairs of properties that write to the same
+    /// longhand, and how many elements have them.
+    pub overlaps: BTreeMap<String, usize>,
 }
 
 /// `f` on the cascade of each width, computed once per group of widths with the same rules.
-fn per_width<T: Clone>(
+pub fn per_width<T: Clone>(
     rep_of: &[usize],
     cascades: &[Cascade],
     f: impl Fn(usize, &Cascade) -> T,
@@ -288,7 +341,9 @@ impl Untranslated {
 
 #[derive(Debug, Default, Serialize)]
 pub struct Untranslated {
-    /// Property -> elements where an undecidable condition (container query, unknown pseudo-class) hides it.
+    /// Property -> elements for which a rule behind an undecidable condition (the height of a
+    /// container, an unknown pseudo-class) sets it. The output has what holds without that rule,
+    /// or, where the capture shows that it applied, its value.
     pub undecidable_properties: BTreeMap<String, usize>,
     pub important_flattened_elements: usize,
     /// Property -> elements where the capture holds an empty value (a `var()` shorthand artifact).
@@ -347,13 +402,23 @@ pub struct Untranslated {
 pub struct StylePlan {
     /// Class string per element (capture node index).
     pub classes: HashMap<usize, String>,
+    /// What an element keeps in its `style` attribute: values of its own.
+    pub styles: HashMap<usize, String>,
+    /// The names there are for values, with those that Tailwind brings.
+    pub theme: Theme,
     /// Relative path -> content: the token files plus `src/styles/recipes.css`,
     /// `src/styles/at-rules.css`, the class map and the report.
     pub files: BTreeMap<String, String>,
     pub report: StyleReport,
     pub tokens: TokenSet,
-    /// Names of the recipes `recipes.css` defines.
+    /// Names of the recipes `recipes.css` defines, and of the controls that classes ask for: no
+    /// other look may take them.
     pub recipe_names: BTreeSet<String>,
+    /// The plain CSS of each recipe, with [`HOOK`] for its name, and that name.
+    pub recipes: BTreeMap<String, String>,
+    /// The elements around the members of a control that have to say which one is on: a look
+    /// asks for it.
+    pub signs: BTreeSet<usize>,
 }
 
 const SKIPPED_TAGS: &[&str] = &[
@@ -503,8 +568,257 @@ fn at_rules(sheets: &[&Sheet]) -> (String, BTreeMap<String, usize>) {
     (Sheet { nodes }.to_css(), counts)
 }
 
-/// Layers per width interval and per forced state, for plain-CSS recipes.
+/// Layers per width interval and per forced state.
 type Layers = (Vec<Layer>, BTreeMap<State, Vec<Layer>>);
+
+/// One element's cascade at every width, at rest and in every forced state.
+struct Resolver<'a> {
+    snap: &'a Snapshot,
+    cascades: &'a [Cascade],
+    /// The same under reduced motion; empty when no rule asks for it.
+    reduced: &'a [Cascade],
+    /// First width interval with the same active rules, per interval.
+    rep_of: &'a [usize],
+    states: &'a BTreeSet<State>,
+    /// The classes the elements have instead of their own, and of their inline styles.
+    classes: Option<&'a HashMap<usize, String>>,
+}
+
+impl Resolver<'_> {
+    /// `container`: what the queries over the element ask, and the size to look at.
+    fn layers(
+        &self,
+        overrides: &Overrides,
+        node: usize,
+        container: Option<(&Queried, usize)>,
+    ) -> Layers {
+        let recover = self.snap.computed(node);
+        let edited = EditedDom {
+            inner: self.snap,
+            overrides,
+        };
+        let plain = ForcedDom {
+            inner: &edited,
+            forced: None,
+            classes: self.classes,
+            styles: None,
+        };
+        fn sized<'a, D: Dom + ?Sized>(
+            inner: &'a D,
+            node: usize,
+            container: Option<(&'a Queried, usize)>,
+            width: usize,
+        ) -> InContainer<'a, D> {
+            InContainer {
+                inner,
+                node,
+                queried: container.map(|(q, _)| q),
+                width,
+                size: container.map_or(0, |(_, size)| size),
+            }
+        }
+        let t_rest = std::time::Instant::now();
+        let rest: Vec<Layer> = per_width(self.rep_of, self.cascades, |i, c| {
+            layer_of(c, &sized(&plain, node, container, i), node, recover)
+        });
+        tick(&T_REST, t_rest);
+        let t_states = std::time::Instant::now();
+        let mut states: BTreeMap<State, Vec<Layer>> = BTreeMap::new();
+        for &state in self.states {
+            if state == State::ReducedMotion {
+                // The environment, not the element, changes: resolve under reduced motion
+                // wherever that activates a different set of rules.
+                let layers: Vec<Layer> = per_width(self.rep_of, self.cascades, |i, c| {
+                    if self.reduced[i].fingerprint() == c.fingerprint() {
+                        rest[i].clone()
+                    } else {
+                        layer_of(
+                            &self.reduced[i],
+                            &sized(&plain, node, container, i),
+                            node,
+                            recover,
+                        )
+                    }
+                });
+                states.insert(state, layers);
+                continue;
+            }
+            let dom = ForcedDom {
+                inner: &edited,
+                forced: Some((node, state)),
+                classes: self.classes,
+                styles: None,
+            };
+            // A state no rule can react to on this element leaves its layer as it rests.
+            let layers: Vec<Layer> = per_width(self.rep_of, self.cascades, |i, c| {
+                if c.state_matters(&dom, node) {
+                    layer_of(c, &sized(&dom, node, container, i), node, recover)
+                } else {
+                    rest[i].clone()
+                }
+            });
+            states.insert(state, layers);
+        }
+        tick(&T_STATES, t_states);
+        (rest, states)
+    }
+}
+
+/// To compare declared values of an element with its computed style.
+fn metrics(snap: &Snapshot, width: u32, computed: &BTreeMap<String, String>) -> Metrics {
+    let px = |v: &String| v.strip_suffix("px")?.parse().ok();
+    let root = snap.root_font_size_px().unwrap_or(16.0);
+    Metrics {
+        font_size: computed.get("font-size").and_then(px).unwrap_or(root),
+        root_font_size: root,
+        vw: f64::from(width),
+        vh: f64::from(snap.height),
+        layout_rounding: false,
+    }
+}
+
+/// The animation an element declares: one that comes with a control's look runs when the control
+/// is operated, so its end state is not the resting style.
+fn animation(l: &Layer) -> Vec<(&String, &String)> {
+    l.decls
+        .iter()
+        .filter(|(p, _)| p.starts_with("animation"))
+        .collect()
+}
+
+/// The looks that end up the way the capture shows the element (`at_capture`): the captured one, if
+/// it is one of them, and those with the same animation. For a part that exists to be shown
+/// (`shows`) only the captured one: what a script did to it belongs to that state. None when the
+/// captured look brings an animation the others lack: it runs when the control is operated.
+fn settled_looks<'a>(
+    looks: impl Iterator<Item = &'a Layer>,
+    at_capture: &Layer,
+    captured: Option<usize>,
+    shows: bool,
+) -> Vec<usize> {
+    let animated = animation(at_capture);
+    let alike: Vec<bool> = looks.map(|l| animation(l) == animated).collect();
+    if !animated.is_empty() && !alike.iter().all(|a| *a) {
+        return Vec::new();
+    }
+    (0..alike.len())
+        .filter(|&i| Some(i) == captured || (!shows && alike[i]))
+        .collect()
+}
+
+/// The first few of a list, for a sentence.
+/// Pseudo-elements that the browser makes by itself.
+const MADE_BY_THE_BROWSER: [&str; 3] = ["backdrop", "marker", "placeholder"];
+
+/// Does the browser make this pseudo-element for an element?
+fn has_pseudo(snap: &Snapshot, node: usize, pseudo: &str) -> bool {
+    let tag = snap.tag(node);
+    match pseudo {
+        "backdrop" => tag == "dialog" || snap.attr(node, "popover").is_some(),
+        "placeholder" => {
+            matches!(tag, "input" | "textarea") && snap.attr(node, "placeholder").is_some()
+        }
+        "marker" => {
+            let display = snap.computed(node).and_then(|c| c.get("display"));
+            matches!(tag, "li" | "summary") || display.is_some_and(|d| d.contains("list-item"))
+        }
+        _ => false,
+    }
+}
+
+fn some_of(list: &[String]) -> String {
+    let distinct: BTreeSet<&str> = list.iter().map(String::as_str).collect();
+    let mut out: Vec<&str> = distinct.iter().take(6).copied().collect();
+    if distinct.len() > out.len() {
+        out.push("...");
+    }
+    out.join("; ")
+}
+
+/// Do two sets of layers declare the same thing at every width and in every state?
+fn same_look(a: &Layers, b: &Layers) -> bool {
+    let same = |x: &[Layer], y: &[Layer]| {
+        x.iter()
+            .zip(y)
+            .all(|(p, q)| p.decls == q.decls && (p.conflicts.is_empty() || p.order == q.order))
+    };
+    same(&a.0, &b.0) && (a.1.iter()).all(|(s, l)| b.1.get(s).is_some_and(|m| same(l, m)))
+}
+
+/// The looks of an element beside the one at rest in the narrowest container, as far as they
+/// differ, and the gates it needs. `looks` has for every size of the container the one at rest
+/// and the one behind each gate.
+fn other_looks(
+    looks: &[Layers],
+    gates: &[NodeGate],
+    queried: Option<&Queried>,
+) -> (Vec<LookLayers>, BTreeSet<usize>) {
+    let sizes: Vec<&[Layers]> = looks.chunks(gates.len() + 1).collect();
+    let mut out = Vec::new();
+    let mut add = |size: usize, look: usize| {
+        let (rest, states) = &sizes[size][look];
+        out.push(LookLayers {
+            when: When {
+                within: queried.and_then(|q| q.within(size)),
+                gate: look.checked_sub(1).map(|at| gates[at].gate.clone()),
+            },
+            rest: rest.clone(),
+            states: states.clone(),
+        });
+    };
+    if sizes.iter().any(|s| !same_look(&s[0], &sizes[0][0])) {
+        (1..sizes.len()).for_each(|size| add(size, 0));
+    }
+    let mut used = BTreeSet::new();
+    for at in 0..gates.len() {
+        if sizes.iter().any(|s| !same_look(&s[0], &s[at + 1])) {
+            (0..sizes.len()).for_each(|size| add(size, at + 1));
+            used.insert(at);
+        }
+    }
+    (out, used)
+}
+
+/// What still hides a part while its control is on, when that is so at every width: the original
+/// shows it in a way the capture does not tell (a size its script measures, a style it sets), so
+/// the declaration that hides it is dropped.
+fn show_plan(on: &[Layer], off: &[Layer]) -> Vec<Settle> {
+    let mut out: Vec<Settle> = Vec::new();
+    for (l, other) in on.iter().zip(off) {
+        let clips = ["overflow", "overflow-y"].iter().any(|p| {
+            l.decls
+                .get(*p)
+                .is_some_and(|v| v.contains("hidden") || v.contains("clip"))
+        });
+        let animated = animation(l) != animation(other);
+        let hiding: Vec<(&String, &String)> = l
+            .decls
+            .iter()
+            .filter(|(p, v)| {
+                hides(p, v)
+                    && match p.as_str() {
+                        "opacity" | "visibility" => !animated,
+                        "height" | "max-height" | "block-size" | "max-block-size" => clips,
+                        _ => true,
+                    }
+            })
+            .collect();
+        if hiding.is_empty() {
+            return Vec::new();
+        }
+        for (prop, author) in hiding {
+            let settle = Settle {
+                prop: prop.clone(),
+                author: author.clone(),
+                value: shown_value(prop).unwrap_or(super::layers::REVERT).into(),
+            };
+            if !out.contains(&settle) {
+                out.push(settle);
+            }
+        }
+    }
+    out
+}
 
 static T_REST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static T_STATES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -518,29 +832,48 @@ fn tick(counter: &std::sync::atomic::AtomicU64, since: std::time::Instant) {
     );
 }
 
+/// Stands for the name of a recipe until it has one.
+pub const HOOK: &str = "recipe-to-be-named";
+
 struct NodeOut {
     part: Parts,
     /// `(from, to, plan)`: the reveal of the width intervals `from..to` (0 = unbounded).
     reveal_ranges: RevealRanges,
     visual: Visual,
-    settle: Vec<Settle>,
+    settle: (Vec<usize>, Vec<Settle>),
+    shown: (usize, Vec<Settle>),
+    /// The element's gates that change it.
+    used_gates: BTreeSet<usize>,
+    changed_by_another_member: bool,
     sensitive: bool,
     untranslated: Untranslated,
     overlap_example: Option<String>,
+    overlaps: BTreeSet<String>,
 }
 
 struct Parts {
     node: usize,
     utilities: Vec<String>,
-    /// Layers for a plain-CSS recipe when the declarations cannot be ordered as utilities.
-    fallback: Option<Layers>,
-    pseudo: Vec<(String, Vec<Layer>)>,
+    /// The declarations that stay in the `style` attribute.
+    style: String,
+    /// Plain CSS for [`HOOK`] when the declarations cannot be ordered as utilities.
+    fallback: Option<String>,
+    /// The pseudo-elements that have classes or plain CSS.
+    pseudo: Vec<String>,
+    /// The plain CSS of [`HOOK`] for pseudo-elements that no class can style.
+    pseudo_css: String,
     semantic: Option<String>,
 }
 
 impl Parts {
-    fn key(&self) -> String {
-        format!("{:?}|{:?}|{:?}", self.utilities, self.fallback, self.pseudo)
+    /// What the element needs a name of its own for.
+    fn hook(&self) -> Option<String> {
+        let css = format!(
+            "{}{}",
+            self.fallback.as_deref().unwrap_or(""),
+            self.pseudo_css
+        );
+        (!css.is_empty()).then_some(css)
     }
 }
 
@@ -553,7 +886,94 @@ fn valid_recipe_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// A capture with its styles tokenized: what the translations of its pages start from.
+pub struct Source {
+    out: Output,
+    corpus: Corpus,
+    /// Tokenized sheets by corpus index, and the central file as a `:root` rule.
+    rewritten: Vec<Sheet>,
+    tokens_plain: Sheet,
+    central_text: String,
+    central_sheet: Sheet,
+}
+
+impl Source {
+    pub fn load(capture_dir: &Path, options: &Options) -> Result<Source> {
+        let out = pipeline::run(capture_dir, options)?;
+        let corpus = Corpus::load(capture_dir)?;
+        let central_text = out
+            .files
+            .get("src/styles/tokens.css")
+            .context("tokens.css missing")?
+            .clone();
+        let central_sheet = css::parse_sheet(&central_text);
+        let mut rewritten: Vec<Sheet> = vec![Sheet::default(); corpus.sheets.len()];
+        for (index, sheet) in &out.styles_input {
+            rewritten[*index] = sheet.clone();
+        }
+        Ok(Source {
+            tokens_plain: theme_as_root_sheet(&central_sheet),
+            out,
+            corpus,
+            rewritten,
+            central_text,
+            central_sheet,
+        })
+    }
+
+    fn position(&self, page: &Path) -> Result<usize> {
+        let file_name = page.file_name().context("page path has no file name")?;
+        (self.corpus.snapshots.iter())
+            .position(|s| s.file.file_name() == Some(file_name))
+            .with_context(|| format!("no snapshot {} in the capture", page.display()))
+    }
+
+    /// The stylesheets of a snapshot in cascade order, the tokens first.
+    fn inputs(&self, snap: &Snapshot) -> Vec<SheetInput<'_>> {
+        let tokens = SheetInput {
+            sheet: &self.tokens_plain,
+            index: usize::MAX,
+            media: "",
+        };
+        let own = (snap.sheets.iter())
+            .filter(|s| !s.disabled)
+            .map(|s| SheetInput {
+                sheet: &self.rewritten[s.sheet],
+                index: s.sheet,
+                media: "",
+            });
+        std::iter::once(tokens).chain(own).collect()
+    }
+
+    /// The base layer that these pages share.
+    pub fn base(&self, pages: &[&Path]) -> Result<Base> {
+        let mut snapshots = Vec::new();
+        for page in pages {
+            let snapshot = &self.corpus.snapshots[self.position(page)?];
+            snapshots.push((snapshot, self.inputs(snapshot)));
+        }
+        let pages = snapshots.iter().map(|(snapshot, inputs)| PageSheets {
+            snapshot,
+            inputs: inputs.as_slice(),
+        });
+        Ok(Base::of(&pages.collect::<Vec<_>>()))
+    }
+}
+
+/// Translate one page on its own.
 pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result<StylePlan> {
+    let mut source = Source::load(capture_dir, &opts.tokens)?;
+    let base = source.base(&[page])?;
+    translate_page(&mut source, &base, page, opts)
+}
+
+/// Translate one page of a project whose pages share a base layer.
+pub fn translate_page(
+    source: &mut Source,
+    base: &Base,
+    page: &Path,
+    opts: &StyleOptions,
+) -> Result<StylePlan> {
     let t0 = std::time::Instant::now();
     for t in [&T_REST, &T_STATES, &T_PLACE, &T_PSEUDO] {
         t.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -563,46 +983,41 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             eprintln!("[{:>7.2}s] {what}", t0.elapsed().as_secs_f64());
         }
     };
-    let out: Output = pipeline::run(capture_dir, &opts.tokens)?;
-    let corpus = Corpus::load(capture_dir)?;
-    let file_name = page.file_name().context("page path has no file name")?;
-    let snap: &Snapshot = corpus
-        .snapshots
-        .iter()
-        .find(|s| s.file.file_name() == Some(file_name))
-        .with_context(|| format!("no snapshot {} in the capture", page.display()))?;
-
-    let central_text = out
-        .files
-        .get("src/styles/tokens.css")
-        .context("tokens.css missing")?;
-    let central_sheet = css::parse_sheet(central_text);
-    let tokens_plain = theme_as_root_sheet(&central_sheet);
-    let definitions = theme_definitions(&central_sheet);
-    let mut rewritten: Vec<Sheet> = vec![Sheet::default(); corpus.sheets.len()];
-    for (index, sheet) in &out.styles_input {
-        rewritten[*index] = sheet.clone();
-    }
-    let mut inputs: Vec<SheetInput<'_>> = vec![SheetInput {
-        sheet: &tokens_plain,
-        index: usize::MAX,
+    let at = source.position(page)?;
+    source.corpus.snapshots[at].attach_recorded(opts.recorded.clone());
+    let source: &Source = source;
+    let Source {
+        out,
+        corpus,
+        central_text,
+        central_sheet,
+        ..
+    } = source;
+    let snap: &Snapshot = &corpus.snapshots[at];
+    let definitions = theme_definitions(central_sheet);
+    let inputs = source.inputs(snap);
+    let base_sheet = base.sheet();
+    let bare: HashMap<usize, String> = HashMap::new();
+    let base_input = [SheetInput {
+        sheet: &base_sheet,
+        index: 0,
         media: "",
     }];
-    inputs.extend(
-        snap.sheets
-            .iter()
-            .filter(|s| !s.disabled)
-            .map(|s| SheetInput {
-                sheet: &rewritten[s.sheet],
-                index: s.sheet,
-                media: "",
-            }),
-    );
     let sheet_refs: Vec<&Sheet> = inputs.iter().map(|i| i.sheet).collect();
 
-    let theme = Theme::from_definitions(
-        definitions.keys(),
-        out.tokens.spacing.as_ref().map(|s| s.base_px),
+    let root_px = snap.root_font_size_px().unwrap_or(16.0);
+    let unit = out.tokens.spacing.as_ref().map(|s| s.base_px);
+    let theme = Theme::new(&definitions, unit).with_spacing(root_px);
+    let inline = || (snap.elements()).filter_map(|n| snap.attr(n, "style"));
+    let own = || inputs.iter().skip(1).map(|i| i.sheet);
+    let speller = Speller::new(
+        theme.clone(),
+        Normal::new(
+            Vars::new(theme.definitions(), own(), inline()),
+            root_px,
+            own(),
+            inline(),
+        ),
     );
 
     // Width intervals between every media threshold in the sheets.
@@ -665,25 +1080,84 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             .collect()
     };
 
+    let named_pseudo: BTreeSet<String> = (cascades.iter().flat_map(|c| &c.rules))
+        .filter_map(|r| r.complex.pseudo_element().map(str::to_owned))
+        .collect();
     lap("cascades built");
     // Per-element layers.
-    let plain = ForcedDom {
-        inner: snap,
-        forced: None,
-        classes: None,
-    };
-    let nodes: Vec<usize> = snap
-        .elements()
-        .filter(|&n| !SKIPPED_TAGS.contains(&snap.element(n).map_or("", |e| e.tag.as_str())))
-        .collect();
     let mut parts: Vec<Parts> = Vec::new();
     let mut state_sensitive: BTreeSet<usize> = BTreeSet::new();
     let mut untranslated = Untranslated::default();
     let mut recipes = RecipeStats::default();
     let mut arbitrary_by_property: BTreeMap<String, usize> = BTreeMap::new();
-    let captured_ix = bounds.iter().rposition(|&b| b <= snap.width).unwrap_or(0);
-    let mut settle_map: HashMap<usize, Vec<Settle>> = HashMap::new();
+    let interval = |width: u32| bounds.iter().rposition(|&b| b <= width).unwrap_or(0);
+    let captured_ix = interval(snap.width);
+    // The controls of the page: what the original changes when one is operated, and the page's
+    // DOM in every combination an element has to be resolved in.
+    let switch_plan = {
+        let mut controls = opts.controls.clone();
+        let numbers = controls.switches.iter().map(|s| s.control + 1);
+        let next = numbers.max().unwrap_or(0);
+        controls.switches.extend(native_details(snap, next));
+        controls.name(snap, &opts.reserved_names);
+        SwitchPlan::new(snap, &cascades[0], controls)
+    };
+    let nodes: Vec<usize> = snap
+        .elements()
+        .filter(|&n| !SKIPPED_TAGS.contains(&snap.element(n).map_or("", |e| e.tag.as_str())))
+        .filter(|&n| switch_plan.has(n))
+        .collect();
+    let shown_on = switch_plan.shown();
+    let pages = switch_plan.pages(snap, &shown_on, Some);
+    let alone = switch_plan.alone(snap, &shown_on);
+    let mut switch_stats = SwitchStats {
+        members: switch_plan.switches.len(),
+        captured_on: shown_on.iter().filter(|on| **on).count(),
+        left_out_elsewhere: (switch_plan.left_out.iter())
+            .map(|(label, why)| format!("{label}: {why}"))
+            .collect(),
+        ..Default::default()
+    };
+    for edit in switch_plan.edits.iter().flatten() {
+        let kind = match edit.slot {
+            Slot::Class(_) => "classes",
+            Slot::Attr(_) => "attributes",
+            Slot::Style(_) => "inline styles",
+        };
+        *switch_stats.edits.entry(kind.into()).or_default() += 1;
+    }
+    let closing = Closing::new(
+        snap,
+        (&cascades, &rep_of),
+        captured_ix,
+        &switch_plan,
+        &pages,
+    );
+    switch_stats.closed_by_assumption = closing.assumed;
+    switch_stats.closed_in_place = closing.in_place;
+    let closed_map = closing.closed;
+    // What the elements look like depends on the size of their containers.
+    let queried: HashMap<usize, Queried> = {
+        let page = contained::Page {
+            snap,
+            cascades: &cascades,
+            rep_of: &rep_of,
+        };
+        let mut containers = Containers::default();
+        let mut of = |node: usize| {
+            let on = switch_plan.looks(node);
+            let on = on.iter().map(|(_, on)| pages.at(&switch_plan, node, on));
+            containers.queried(page, node, &on.collect::<Vec<_>>(), captured_ix, None)
+        };
+        match cascades.iter().any(|c| c.has_queries) {
+            true => (nodes.iter()).filter_map(|&n| Some((n, of(n)?))).collect(),
+            false => HashMap::new(),
+        }
+    };
+    let mut settle_map: HashMap<usize, (Vec<usize>, Vec<Settle>)> = HashMap::new();
+    let mut shown_map: HashMap<usize, (usize, Vec<Settle>)> = HashMap::new();
     let mut reveal_map: HashMap<usize, RevealRanges> = HashMap::new();
+    lap("controls");
 
     // Other captured viewports: each paired element's own layer at that viewport's width.
     let mut overlays: Vec<Overlay> = Vec::new();
@@ -693,7 +1167,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     let mut overlay_report_of: Vec<usize> = Vec::new();
     let siblings =
         if opts.viewport_overlays && std::env::var_os("MOCHI_TOKENS_NO_OVERLAYS").is_none() {
-            sibling_snapshots(&corpus, snap)
+            sibling_snapshots(corpus, snap)
         } else {
             Vec::new()
         };
@@ -721,29 +1195,18 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         let clash = (lo_i..=hi_i).contains(&captured_ix)
             || overlays.iter().any(|o| o.lo < end(to) && from < end(o.hi));
         if clash {
-            report.skipped = Some(
-                "this width activates the same rules as the primary capture (or another overlay): the primary's styles are kept"
-                    .into(),
-            );
+            let gone = align::align(snap, other, true).gone.len();
+            let shown = match gone {
+                0 => String::new(),
+                n => format!(", and {n} element(s) that the page does not have there are shown"),
+            };
+            report.skipped = Some(format!(
+                "this width activates the same rules as the primary capture (or another overlay): the primary's styles are kept{shown}"
+            ));
             overlay_reports.push(report);
             continue;
         }
-        let mut inputs_other: Vec<SheetInput<'_>> = vec![SheetInput {
-            sheet: &tokens_plain,
-            index: usize::MAX,
-            media: "",
-        }];
-        inputs_other.extend(
-            other
-                .sheets
-                .iter()
-                .filter(|s| !s.disabled)
-                .map(|s| SheetInput {
-                    sheet: &rewritten[s.sheet],
-                    index: s.sheet,
-                    media: "",
-                }),
-        );
+        let inputs_other = source.inputs(other);
         let other_points = width_breakpoints(
             &inputs_other
                 .iter()
@@ -758,19 +1221,53 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             overlay_reports.push(report);
             continue;
         }
-        let pairs = align::align(snap, other);
+        let align::Aligned { pairs, gone } = align::align(snap, other, true);
         let other_elements = other.elements().count();
         report.aligned_elements = pairs.len();
         report.primary_only = nodes.iter().filter(|n| !pairs.contains_key(n)).count();
         report.other_only = other_elements.saturating_sub(pairs.len());
         let mut items: Vec<(usize, usize)> = pairs.into_iter().collect();
         items.sort_unstable();
-        let plain_other = ForcedDom {
-            inner: other,
-            forced: None,
-            classes: None,
-        };
+        // The same controls in this capture, whatever state it shows them in.
+        let place: HashMap<usize, usize> = items.iter().copied().collect();
+        let shown_other = switch_plan.shown_in(other, |n| place.get(&n).copied());
+        let pages_other = switch_plan.pages(other, &shown_other, |n| place.get(&n).copied());
         let states_wanted: Vec<State> = states_in_play.iter().copied().collect();
+        let partly = switch_plan.partly(snap, |n| place.get(&n).copied());
+        let of_primary = || -> [Vec<Cascade>; 2] {
+            let mut env = environment(snap);
+            env.width = f64::from(reps[ix]);
+            [false, true].map(|reduced| {
+                env.reduced_motion = reduced;
+                let wanted = !reduced || states_in_play.contains(&State::ReducedMotion);
+                wanted
+                    .then(|| Cascade::build(&inputs, &env))
+                    .into_iter()
+                    .collect()
+            })
+        };
+        let captured_other = [Cascade::build(&inputs_other, &{
+            let mut env = environment(other);
+            env.width = f64::from(other.width);
+            env
+        })];
+        let queried_other: HashMap<usize, Queried> = {
+            let page = contained::Page {
+                snap: other,
+                cascades: &captured_other,
+                rep_of: &[0],
+            };
+            let mut containers = Containers::default();
+            let mut of = |w: usize, o: usize| {
+                let here = queried.get(&w)?;
+                let on = switch_plan.looks(w);
+                let on = on.iter().map(|(_, on)| pages_other.at(&switch_plan, w, on));
+                let there = containers.queried(page, o, &on.collect::<Vec<_>>(), 0, Some(here))?;
+                there.in_sizes_of(here)
+            };
+            let all = items.iter().filter_map(|&(w, o)| Some((w, of(w, o)?)));
+            all.collect()
+        };
         let layers = par::map_with(
             &items,
             || {
@@ -781,67 +1278,152 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 let reduced = states_wanted
                     .contains(&State::ReducedMotion)
                     .then(|| Cascade::build(&inputs_other, &env));
-                (normal, reduced)
+                (normal, reduced, None)
             },
-            |(cascade, reduced), &(w, o)| {
+            |(cascade, reduced, primary), &(w, o)| {
                 let recover = other.computed(o);
                 // The paired element resolved on its own DOM and cascade: at rest, in every forced
                 // state and under reduced motion (never guessed from the primary's layers).
-                let toggles = cascade.opacity_toggles(&plain_other, o);
-                let plan = |l: &Layer, states: &BTreeMap<State, &Layer>| match recover {
-                    Some(c) => {
-                        let mut plan = settle_plan(l, c, other.animated.contains(&o));
-                        // (stale measured properties, written in the measured end state)
-                        let mut scrolled = (0, 0);
-                        if let Some(entries) = other.scrolled.get(&o) {
-                            let (measured, stale) = scrolled_plan(l, entries, c);
-                            scrolled = (stale, usize::from(!measured.is_empty()));
-                            plan.retain(|x| !measured.iter().any(|m| m.prop == x.prop));
-                            plan.extend(measured);
+                let mut resolve = |overrides: &Overrides, size: usize| -> AtWidth {
+                    let edited = EditedDom {
+                        inner: other,
+                        overrides,
+                    };
+                    let dom = InContainer {
+                        inner: &edited,
+                        node: o,
+                        queried: queried_other.get(&w),
+                        width: 0,
+                        size,
+                    };
+                    let layer = layer_of(cascade, &dom, o, recover);
+                    let mut states: BTreeMap<State, Layer> = BTreeMap::new();
+                    for &state in &states_wanted {
+                        let l = if state == State::ReducedMotion {
+                            match reduced {
+                                Some(r) => layer_of(r, &dom, o, recover),
+                                None => layer.clone(),
+                            }
+                        } else {
+                            let forced = ForcedDom {
+                                inner: &dom,
+                                forced: Some((o, state)),
+                                classes: None,
+                                styles: None,
+                            };
+                            if cascade.state_matters(&forced, o) {
+                                layer_of(cascade, &forced, o, recover)
+                            } else {
+                                layer.clone()
+                            }
+                        };
+                        states.insert(state, l);
+                    }
+                    (layer, states)
+                };
+                let on = switch_plan.looks(w);
+                let sizes = queried.get(&w).map_or(1, Queried::sizes);
+                let mut looks: Vec<AtWidth> = (0..sizes)
+                    .flat_map(|size| on.iter().map(move |(_, on)| (on, size)))
+                    .map(|(on, size)| resolve(pages_other.at(&switch_plan, w, on), size))
+                    .collect();
+                // What a control adds to the page is not in this capture, nor what it does to
+                // the rest: the primary shows what looks different then.
+                for at in 0..looks.len() {
+                    let (size, gated) = (at / on.len(), at % on.len());
+                    if gated == 0 {
+                        continue;
+                    }
+                    let resting = size * on.len();
+                    let decls = |(layer, states): &AtWidth| -> Vec<BTreeMap<String, String>> {
+                        let all = std::iter::once(layer).chain(states.values());
+                        all.map(|l| l.decls.clone()).collect()
+                    };
+                    if !partly[switch_plan.gates(w)[gated - 1].switch]
+                        || decls(&looks[at]) != decls(&looks[resting])
+                    {
+                        continue;
+                    }
+                    let [cascades, reduced] = primary.get_or_insert_with(of_primary);
+                    let resolver = Resolver {
+                        snap,
+                        cascades,
+                        reduced,
+                        rep_of: &[0],
+                        states: &states_in_play,
+                        classes: None,
+                    };
+                    // One width of the page has all of these.
+                    let container = queried.get(&w).map(|q| q.at_width(ix));
+                    let layers = |on: &[usize]| {
+                        let overrides = pages.at(&switch_plan, w, on);
+                        resolver.layers(overrides, w, container.as_ref().map(|q| (q, size)))
+                    };
+                    let (from, to) = (layers(&on[0].1), layers(&on[gated].1));
+                    let (rest, states) = &looks[resting];
+                    let states = states.iter().map(|(state, layer)| {
+                        let changed = layer.changed_as(&from.1[state][0], &to.1[state][0]);
+                        (*state, changed)
+                    });
+                    looks[at] = (rest.changed_as(&from.0[0], &to.0[0]), states.collect());
+                }
+                let size = queried_other.get(&w).map_or(0, Queried::captured);
+                let captured = switch_plan.captured_look(w, &shown_other);
+                let captured = captured.map(|look| size * on.len() + look.index());
+                let shows = switch_plan.shown_by.contains_key(&w);
+                let animated = other.animated.contains(&o);
+                let mut at_capture = match captured {
+                    Some(i) => looks[i].0.clone(),
+                    None => layer_of(cascade, other, o, recover),
+                };
+                if let Some(c) = recover.filter(|_| !at_capture.undecided.is_empty()) {
+                    let plan = undecided_plan(&at_capture, c, &metrics(other, other.width, c));
+                    at_capture.apply_undecided(&plan);
+                    for (layer, states) in &mut looks {
+                        for l in std::iter::once(layer).chain(states.values_mut()) {
+                            l.apply_undecided(&plan);
                         }
+                    }
+                }
+                let rests = looks.iter().map(|(l, _)| l);
+                let settles = settled_looks(rests, &at_capture, captured, shows);
+                let mut settle = Vec::new();
+                let mut reveal = Vec::new();
+                // (stale measured properties, written in the measured end state)
+                let mut scrolled = (0, 0);
+                if let Some(c) = recover {
+                    if !settles.is_empty() {
+                        settle = settle_plan(&at_capture, c, animated, other.is_displayed(o));
+                    }
+                    if let (Some(entries), false) = (other.scrolled.get(&o), shows) {
+                        let (measured, stale) = scrolled_plan(&at_capture, entries, c);
+                        scrolled = (stale, usize::from(!measured.is_empty()));
+                        settle.retain(|x| !measured.iter().any(|m| m.prop == x.prop));
+                        reveal = measured;
+                    }
+                    let opacity = |i: usize| looks[i].0.decls.get("opacity");
+                    if !animated && !shows && (1..looks.len()).all(|i| opacity(i) == opacity(0)) {
                         let attributes = other
                             .element(o)
                             .map_or(&[][..], |e| e.attributes.as_slice());
-                        if !other.animated.contains(&o) {
-                            for r in reveal_plan(attributes, l, states, c, &toggles) {
-                                if !plan.iter().any(|x| x.prop == r.prop) {
-                                    plan.push(r);
-                                }
+                        let toggles = cascade.opacity_toggles(other, o);
+                        let states = looks[0].1.iter().map(|(s, l)| (*s, l)).collect();
+                        for r in reveal_plan(attributes, &looks[0].0, &states, c, &toggles) {
+                            if !settle.iter().chain(&reveal).any(|x| x.prop == r.prop) {
+                                reveal.push(r);
                             }
                         }
-                        (plan, scrolled)
                     }
-                    _ => (Vec::new(), (0, 0)),
-                };
-                let mut layer = layer_of(cascade, &plain_other, o, recover);
-                let mut states: BTreeMap<State, Layer> = BTreeMap::new();
-                for &state in &states_wanted {
-                    let l = if state == State::ReducedMotion {
-                        match reduced {
-                            Some(r) => layer_of(r, &plain_other, o, recover),
-                            None => layer.clone(),
-                        }
-                    } else {
-                        let dom = ForcedDom {
-                            inner: other,
-                            forced: Some((o, state)),
-                            classes: None,
-                        };
-                        if cascade.state_matters(&dom, o) {
-                            layer_of(cascade, &dom, o, recover)
-                        } else {
-                            layer.clone()
-                        }
-                    };
-                    states.insert(state, l);
                 }
-                let (settle, scrolled) =
-                    plan(&layer, &states.iter().map(|(s, l)| (*s, l)).collect());
-                layer.apply_settle(&settle);
-                for l in states.values_mut() {
-                    l.apply_settle(&settle);
+                for (i, (layer, states)) in looks.iter_mut().enumerate() {
+                    for l in std::iter::once(layer).chain(states.values_mut()) {
+                        if settles.contains(&i) {
+                            l.apply_settle(&settle);
+                        }
+                        l.apply_settle(&reveal);
+                    }
                 }
-                (w, layer, states, scrolled)
+                (w, looks, scrolled)
             },
         );
         for (.., (stale, written)) in &layers {
@@ -857,99 +1439,199 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             width: other.width,
             lo: from,
             hi: to,
-            layers: layers.iter().map(|(w, l, ..)| (*w, l.clone())).collect(),
-            states: layers.into_iter().map(|(w, _, s, _)| (w, s)).collect(),
+            gone,
+            layers: layers
+                .iter()
+                .map(|(w, looks, _)| (*w, looks[0].0.clone()))
+                .collect(),
+            states: layers
+                .iter()
+                .map(|(w, looks, _)| (*w, looks[0].1.clone()))
+                .collect(),
+            others: layers
+                .into_iter()
+                .filter(|(_, looks, _)| looks.len() > 1)
+                .map(|(w, mut looks, _)| {
+                    looks.remove(0);
+                    (w, looks)
+                })
+                .collect(),
         });
         overlay_reports.push(report);
     }
     lap("viewport overlays");
+    let said_again = {
+        let build = |w: u32| {
+            let mut env = environment(snap);
+            env.width = f64::from(w);
+            Cascade::build(&base_input, &env)
+        };
+        let base_cascades: Vec<Cascade> = reps.iter().map(|&w| build(w)).collect();
+        let (at_rules, _) = at_rules(&sheet_refs);
+        let resolver = Resolver {
+            snap,
+            cascades: &cascades,
+            reduced: &reduced_main,
+            rep_of: &rep_of,
+            states: &states_in_play,
+            classes: None,
+        };
+        let looks = |node: usize| -> inherited::InLooks {
+            let looks = switch_plan.looks(node);
+            let all = looks.iter().map(|(look, on)| {
+                let overrides = pages.at(&switch_plan, node, on);
+                let (mut rest, mut states) = resolver.layers(overrides, node, None);
+                // Other sizes of the page say it with their own DOM.
+                for o in &overlays {
+                    rest.extend(o.layer(node, look.index(), None).cloned());
+                    for (state, layers) in &mut states {
+                        layers.extend(o.layer(node, look.index(), Some(*state)).cloned());
+                    }
+                }
+                (rest, states)
+            });
+            all.collect()
+        };
+        let page = inherited::Page {
+            parent: &|node| snap.element(node).and_then(|e| e.parent),
+            captured: &|node| {
+                let looks = switch_plan.looks(node);
+                let all = looks.iter().map(|(_, on)| {
+                    let dom = EditedDom {
+                        inner: snap,
+                        overrides: pages.at(&switch_plan, node, on),
+                    };
+                    layer_of(&cascades[captured_ix], &dom, node, None)
+                });
+                all.collect()
+            },
+            looks: &looks,
+            floor: &|node| {
+                let dom = ForcedDom {
+                    inner: snap,
+                    forced: None,
+                    classes: Some(&bare),
+                    styles: None,
+                };
+                per_width(&rep_of, &base_cascades, |_, c| {
+                    layer_of(c, &dom, node, None)
+                })
+            },
+            inline: &|node| {
+                let style = snap.attr(node, "style").unwrap_or_default();
+                let all = style.split(';').filter_map(|d| d.split_once(':'));
+                all.map(|(p, _)| p.trim().to_owned()).collect()
+            },
+            switches: &switch_plan,
+            at_rules: &at_rules,
+        };
+        inherited(&page, &nodes)
+    };
+    lap("custom properties said again");
     let outs: Vec<NodeOut> = par::map_with(
         &nodes,
         || {
-            let build = |reduced: bool| -> Vec<Cascade> {
+            let build = |inputs: &[SheetInput<'_>], reduced: bool| -> Vec<Cascade> {
                 reps.iter()
                     .map(|&w| {
                         let mut env = environment(snap);
                         env.width = f64::from(w);
                         env.reduced_motion = reduced;
-                        Cascade::build(&inputs, &env)
+                        Cascade::build(inputs, &env)
                     })
                     .collect()
             };
-            let reduced = if states_in_play.contains(&State::ReducedMotion) {
-                build(true)
-            } else {
-                Vec::new()
+            let both = |inputs: &[SheetInput<'_>]| {
+                let reduced = match states_in_play.contains(&State::ReducedMotion) {
+                    true => build(inputs, true),
+                    false => Vec::new(),
+                };
+                (build(inputs, false), reduced)
             };
-            (build(false), reduced)
+            (both(&inputs), both(&base_input))
         },
-        |(cascades, reduced), &node| {
+        |((cascades, reduced), (base_cascades, base_reduced)), &node| {
             let mut untranslated = Untranslated::default();
             let element = snap.element(node).expect("element");
             if element.tag == "canvas" {
                 untranslated.canvas_elements += 1;
             }
             let recover = snap.computed(node);
-            let t_rest = std::time::Instant::now();
-            let mut rest: Vec<Layer> =
-                per_width(&rep_of, cascades, |_, c| layer_of(c, &plain, node, recover));
-            let mut states: BTreeMap<State, Vec<Layer>> = BTreeMap::new();
-            tick(&T_REST, t_rest);
-            let t_states = std::time::Instant::now();
-            for &state in &states_in_play {
-                if state == State::ReducedMotion {
-                    // The environment, not the element, changes: resolve under reduced motion
-                    // wherever that activates a different set of rules.
-                    let layers: Vec<Layer> = per_width(&rep_of, cascades, |i, c| {
-                        if reduced[i].fingerprint() == c.fingerprint() {
-                            rest[i].clone()
-                        } else {
-                            layer_of(&reduced[i], &plain, node, recover)
-                        }
-                    });
-                    states.insert(state, layers);
-                    continue;
-                }
-                let dom = ForcedDom {
-                    inner: snap,
-                    forced: Some((node, state)),
-                    classes: None,
-                };
-                // A state no rule can react to on this element leaves its layer as it rests.
-                let layers: Vec<Layer> = per_width(&rep_of, cascades, |i, c| {
-                    if c.state_matters(&dom, node) {
-                        layer_of(c, &dom, node, recover)
-                    } else {
-                        rest[i].clone()
-                    }
-                });
-                states.insert(state, layers);
-            }
+            // What a control showed may have been seen at another width.
+            let seen_at = snap.seen_at(node);
+            let captured_ix = interval(seen_at);
+            let resolver = Resolver {
+                snap,
+                cascades,
+                reduced,
+                rep_of: &rep_of,
+                states: &states_in_play,
+                classes: None,
+            };
+            // The element at rest, then as it looks behind each of its gates.
+            // The same follows for every wider size of its container.
+            let gates = switch_plan.gates(node);
+            let queried = queried.get(&node);
+            let sizes = queried.map_or(1, Queried::sizes);
+            let on = switch_plan.looks(node);
+            let mut looks: Vec<(usize, &Overrides, Layers)> = (0..sizes)
+                .flat_map(|size| on.iter().map(move |(_, on)| (on, size)))
+                .enumerate()
+                .map(|(at, (on, size))| {
+                    let overrides = pages.at(&switch_plan, node, on);
+                    let layers = resolver.layers(overrides, node, queried.map(|q| (q, size)));
+                    (at, overrides, layers)
+                })
+                .collect();
+            let captured = switch_plan
+                .captured_look(node, &shown_on)
+                .map(|look| queried.map_or(0, Queried::captured) * on.len() + look.index());
+            let shows = switch_plan.shown_by.get(&node).copied();
+            let animated = snap.animated.contains(&node);
             // End states reached by the original's script (reveals): see `settle_plan`.
-            tick(&T_STATES, t_states);
             // Elements the capture lists with an animation (`animation_states`) carry the end values
             // of that animation as their computed style, which is the state to keep.
-            let settle: Vec<Settle> = match (recover, rest.get(captured_ix)) {
-                (Some(c), Some(at)) => settle_plan(at, c, snap.animated.contains(&node)),
+            let mut at_capture = match captured {
+                Some(i) => looks[i].2.0[captured_ix].clone(),
+                None => layer_of(&cascades[captured_ix], snap, node, recover),
+            };
+            if let Some(c) = recover.filter(|_| !at_capture.undecided.is_empty()) {
+                let plan = undecided_plan(&at_capture, c, &metrics(snap, seen_at, c));
+                at_capture.apply_undecided(&plan);
+                for (.., (rest, states)) in &mut looks {
+                    for l in rest.iter_mut().chain(states.values_mut().flatten()) {
+                        l.apply_undecided(&plan);
+                    }
+                }
+            }
+            let rests = looks.iter().map(|(.., (rest, _))| &rest[captured_ix]);
+            let settles = settled_looks(rests, &at_capture, captured, shows.is_some());
+            let settle: Vec<Settle> = match recover {
+                Some(c) if !settles.is_empty() => {
+                    settle_plan(&at_capture, c, animated, snap.is_displayed(node))
+                }
                 _ => Vec::new(),
             };
+            at_capture.apply_settle(&settle);
             // Reveals are decided per group of widths that activate the same rules (the reveal
             // rule can be inactive at some widths), and not for elements the capture lists with an
-            // animation: it owns their opacity and may not have finished.
+            // animation: it owns their opacity and may not have finished. Nor where a control
+            // changes the opacity: hidden is then one of its states.
             let mut reveals: Vec<(usize, Vec<Settle>)> = Vec::new();
             if let Some(c) = recover
-                && !snap.animated.contains(&node)
+                && !animated
+                && shows.is_none()
             {
-                let attributes = snap
-                    .element(node)
-                    .map_or(&[][..], |e| e.attributes.as_slice());
+                let attributes = element.attributes.as_slice();
+                let (rest, states) = &looks[0].2;
                 for r in 0..rest.len() {
-                    if rep_of[r] != r {
+                    let opacity = |i: usize| looks[i].2.0[r].decls.get("opacity");
+                    if rep_of[r] != r || (1..looks.len()).any(|i| opacity(i) != opacity(0)) {
                         continue;
                     }
                     let at_states: BTreeMap<State, &Layer> =
                         states.iter().map(|(s, v)| (*s, &v[r])).collect();
-                    let toggles = cascades[r].opacity_toggles(&plain, node);
+                    let toggles = cascades[r].opacity_toggles(snap, node);
                     let plan = reveal_plan(attributes, &rest[r], &at_states, c, &toggles);
                     if !plan.is_empty() {
                         reveals.push((r, plan));
@@ -960,8 +1642,11 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 }
             }
             if !settle.is_empty() {
-                for l in rest.iter_mut().chain(states.values_mut().flatten()) {
-                    l.apply_settle(&settle);
+                for &i in &settles {
+                    let (rest, states) = &mut looks[i].2;
+                    for l in rest.iter_mut().chain(states.values_mut().flatten()) {
+                        l.apply_settle(&settle);
+                    }
                 }
                 for sp in &settle {
                     *untranslated
@@ -976,10 +1661,8 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             // rules: elsewhere the page's own rules decide (they may not show the element at all).
             // It replaces the captured width's declaration after the settle list (a capture
             // taken mid-fade), so state layers that declare their own value keep it.
-            if let (Some(c), Some(entries), Some(at)) =
-                (recover, snap.scrolled.get(&node), rest.get(captured_ix))
-            {
-                let (plan, stale) = scrolled_plan(at, entries, c);
+            if let (Some(c), Some(entries), None) = (recover, snap.scrolled.get(&node), shows) {
+                let (plan, stale) = scrolled_plan(&at_capture, entries, c);
                 untranslated.scrolled_stale_properties += stale;
                 if !plan.is_empty() {
                     untranslated.scrolled_end_state_elements += 1;
@@ -993,7 +1676,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                     }
                 }
             }
-            let reveal_ranges: RevealRanges = (0..rest.len())
+            let reveal_ranges: RevealRanges = (0..bounds.len())
                 .filter_map(|i| {
                     reveals
                         .iter()
@@ -1008,16 +1691,19 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 })
                 .collect();
             for (r, plan) in &reveals {
-                for i in 0..rest.len() {
-                    if rep_of[i] != *r {
-                        continue;
-                    }
-                    rest[i].apply_settle(plan);
-                    for layers in states.values_mut() {
-                        layers[i].apply_settle(plan);
+                for (.., (rest, states)) in &mut looks {
+                    for i in 0..rest.len() {
+                        if rep_of[i] != *r {
+                            continue;
+                        }
+                        rest[i].apply_settle(plan);
+                        for layers in states.values_mut() {
+                            layers[i].apply_settle(plan);
+                        }
                     }
                 }
                 if *r == rep_of[captured_ix] {
+                    at_capture.apply_settle(plan);
                     // A property the settle list already counted is counted once.
                     for sp in plan
                         .iter()
@@ -1032,60 +1718,141 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             }
             // Another captured viewport's own styles for this element (see `Overlay`).
             for (oi, o) in overlays.iter().enumerate() {
+                if o.gone.contains(&node) {
+                    let (from, to) = overlay_range[oi];
+                    for (_, _, (rest, states)) in &mut looks {
+                        for layers in std::iter::once(rest).chain(states.values_mut()) {
+                            layers[from..=to].iter_mut().for_each(Layer::hide);
+                        }
+                    }
+                    continue;
+                }
                 let Some(target) = o.layers.get(&node) else {
                     continue;
                 };
-                let ix = overlay_ix[oi];
-                let base = rest[ix].clone();
-                for (p, _) in base
-                    .decls
-                    .iter()
-                    .filter(|(p, v)| target.decls.get(*p) != Some(*v))
+                let base = &looks[0].2.0[overlay_ix[oi]];
+                let differ = |a: &Layer, b: &Layer, any: bool| -> Vec<String> {
+                    a.decls
+                        .iter()
+                        .filter(|(p, v)| match b.decls.get(*p) {
+                            Some(w) => any && w != *v,
+                            None => true,
+                        })
+                        .map(|(p, _)| p.clone())
+                        .collect()
+                };
+                for p in differ(base, target, true)
+                    .into_iter()
+                    .chain(differ(target, base, false))
                 {
-                    *untranslated
-                        .viewport_overridden
-                        .entry((oi, p.clone()))
-                        .or_default() += 1;
-                }
-                for (p, _) in target
-                    .decls
-                    .iter()
-                    .filter(|(p, _)| !base.decls.contains_key(*p))
-                {
-                    *untranslated
-                        .viewport_overridden
-                        .entry((oi, p.clone()))
-                        .or_default() += 1;
+                    *untranslated.viewport_overridden.entry((oi, p)).or_default() += 1;
                 }
                 let (from, to) = overlay_range[oi];
-                for (state, layers) in states.iter_mut() {
-                    let own = o
-                        .states
-                        .get(&node)
-                        .and_then(|m| m.get(state))
-                        .unwrap_or(target);
-                    for layer in &mut layers[from..=to] {
-                        *layer = own.clone();
+                for (look, _, (rest, states)) in &mut looks {
+                    for (state, layers) in states.iter_mut() {
+                        let own = o.layer(node, *look, Some(*state)).unwrap_or(target);
+                        layers[from..=to].fill(own.clone());
+                    }
+                    let own = o.layer(node, *look, None).unwrap_or(target);
+                    rest[from..=to].fill(own.clone());
+                }
+            }
+            // A part that is there to be shown and that every rule still hides while its control
+            // is on.
+            let mut shown = (0, Vec::new());
+            if let Some(at) = shows {
+                let (on, off) = match gates[at].inverted {
+                    true => (0, at + 1),
+                    false => (at + 1, 0),
+                };
+                let plan = show_plan(&looks[on].2.0, &looks[off].2.0);
+                if !plan.is_empty() {
+                    for size in 0..sizes {
+                        let (rest, states) = &mut looks[size * (gates.len() + 1) + on].2;
+                        for l in rest.iter_mut().chain(states.values_mut().flatten()) {
+                            l.apply_settle(&plan);
+                        }
+                    }
+                    shown = (on, plan);
+                }
+            }
+            // A panel its closed look leaves in sight.
+            if let Some((switch, decls)) = closed_map.get(&node) {
+                for at in 0..looks.len() {
+                    if on[at % on.len()].1.contains(switch) {
+                        continue;
+                    }
+                    let (rest, states) = &mut looks[at].2;
+                    for layers in std::iter::once(rest).chain(states.values_mut()) {
+                        for (l, decls) in layers.iter_mut().zip(decls) {
+                            l.declare(decls);
+                        }
                     }
                 }
-                for layer in &mut rest[from..=to] {
-                    *layer = target.clone();
+            }
+            if let Some(props) = said_again.get(&node) {
+                for (.., (rest, states)) in &mut looks {
+                    for l in rest.iter_mut().chain(states.values_mut().flatten()) {
+                        l.leave_out(props);
+                    }
                 }
             }
-            let mut sensitive = false;
-            if states
-                .values()
-                .any(|layers| layers.iter().zip(&rest).any(|(s, r)| s.decls != r.decls))
-            {
-                sensitive = true;
-            }
+            // What a control does to an element that is not part of it, or a member to the others
+            // (`.list:has(.item.is-open) .item`): the look cannot follow it.
+            let resting = snap.added_by(node).is_none();
+            let changed_by_another_member = resting && shown_on.contains(&true) && {
+                let c = &cascades[captured_ix];
+                let own = EditedDom {
+                    inner: snap,
+                    overrides: &alone[&switch_plan.captured(node, &shown_on)],
+                };
+                layer_of(c, snap, node, recover).decls != layer_of(c, &own, node, recover).decls
+            };
+            let sensitive = looks.iter().any(|(.., (rest, states))| {
+                states
+                    .values()
+                    .any(|layers| layers.iter().zip(rest).any(|(s, r)| s.decls != r.decls))
+            });
             let t_place = std::time::Instant::now();
-            let placed: ElementLayers = place(&bounds, &rest, &states);
+            // What it has without any class.
+            let floor = {
+                let resolver = Resolver {
+                    snap,
+                    cascades: base_cascades,
+                    reduced: base_reduced,
+                    rep_of: &rep_of,
+                    states: &states_in_play,
+                    classes: Some(&bare),
+                };
+                let (rest, states) = resolver.layers(looks[0].1, node, None);
+                Floor { rest, states }
+            };
+            // From here on in normal form, which is what classes are chosen from.
+            let tag = element.tag.as_str();
+            let floor = match element.parent.and_then(|p| snap.element(p)) {
+                None => with_theme(floor, &definitions, &looks[0].2.0),
+                Some(_) => floor,
+            };
+            let floor = floor_of(&floor, &speller, tag);
+            let normal = |layers: &[Layer]| speller.normal.layers(layers, tag);
+            type Normal = (Vec<Layer>, BTreeMap<State, Vec<Layer>>);
+            let normal_looks: Vec<Normal> = (looks.iter())
+                .map(|(.., (rest, states))| {
+                    let states = states.iter().map(|(s, l)| (*s, normal(l)));
+                    (normal(rest), states.collect())
+                })
+                .collect();
+            let (rest, states) = &normal_looks[0];
+            let mut placed: ElementLayers = place(&bounds, &floor, rest, states);
+            let (others, mut used_gates) = other_looks(&normal_looks, gates, queried);
+            for l in &others {
+                place_look(&bounds, &mut placed, &l.when, &floor, &l.rest, &l.states);
+            }
             tick(&T_PLACE, t_place);
-            for p in &rest
+            for p in looks
                 .iter()
-                .flat_map(|l| l.uncertain.iter())
-                .cloned()
+                .flat_map(|(.., (rest, states))| rest.iter().chain(states.values().flatten()))
+                .flat_map(|l| &l.uncertain)
                 .collect::<BTreeSet<_>>()
             {
                 *untranslated
@@ -1096,8 +1863,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             if placed.important > 0 {
                 untranslated.important_flattened_elements += 1;
             }
-            for p in rest
-                .iter()
+            for p in (looks[0].2.0.iter())
                 .flat_map(|l| l.recovered.iter())
                 .collect::<BTreeSet<_>>()
             {
@@ -1106,9 +1872,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                     .entry(p.clone())
                     .or_default() += 1;
             }
-            for p in states
-                .values()
-                .flatten()
+            for p in (looks[0].2.1.values().flatten())
                 .flat_map(|l| l.recovered.iter())
                 .collect::<BTreeSet<_>>()
             {
@@ -1135,20 +1899,36 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             let tokens: Vec<&str> = classes_attr.split_ascii_whitespace().collect();
             let semantic = semantic_class(&tokens);
 
-            let uncertain = &placed.uncertain;
-            let usable: Vec<_> = placed
-                .placed
-                .iter()
-                .filter(|p| !uncertain.contains(&p.prop))
-                .cloned()
-                .collect();
             let rendered = if placed.overlapping.is_empty() {
-                render_classes(&usable, &theme)
+                let looks = Looks {
+                    tag,
+                    bounds: &bounds,
+                    rest,
+                    states,
+                    others: &others,
+                };
+                classes_of(&placed.placed, &looks, &speller)
             } else {
                 None
             };
+            let mut style = String::new();
+            let kept = (snap.attr(node, "style")).zip(rendered.as_ref());
+            let rendered = match kept {
+                Some((inline, utilities)) => {
+                    let all = normal_looks
+                        .iter()
+                        .flat_map(|(rest, states)| rest.iter().chain(states.values().flatten()));
+                    let all: Vec<&Layer> = all.collect();
+                    let (rest, own) = attribute::keep(inline, utilities, &all, &speller);
+                    style = own;
+                    Some(rest)
+                }
+                None => rendered,
+            };
             let mut overlap_example: Option<String> = None;
-            let (utilities, fallback) = match rendered {
+            let pairs = placed.overlapping.iter();
+            let overlaps: BTreeSet<String> = pairs.map(|(a, b)| format!("{a} {b}")).collect();
+            let (mut utilities, fallback) = match rendered {
                 Some(u) => (u, None),
                 None => {
                     let why = placed.overlapping.first().map_or(
@@ -1156,10 +1936,13 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                         |(a, b)| format!("{a} and {b} in one variant"),
                     );
                     overlap_example = Some(format!("node {node} ({}): {why}", element.tag));
-                    (Vec::new(), Some((rest.clone(), states.clone())))
+                    {
+                        let css = recipe_css(HOOK, &bounds, &floor, rest, states, &others);
+                        (Vec::new(), Some(css))
+                    }
                 }
             };
-            for pl in &usable {
+            for pl in &placed.placed {
                 if pl.prop.starts_with("animation") || pl.prop.starts_with("transition") {
                     *untranslated
                         .animation_properties
@@ -1178,44 +1961,149 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             }
             let t_pseudo = std::time::Instant::now();
             let mut pseudo = Vec::new();
-            for (key, style) in &element.pseudo {
-                let pseudo_style = Some(&snap.styles[*style]);
-                let layers: Vec<Layer> = per_width(&rep_of, cascades, |_, c| {
-                    layer_for(c, &plain, node, Some(key), pseudo_style)
+            let mut plain = String::new();
+            let mut keys: BTreeSet<&str> = element.pseudo.keys().map(String::as_str).collect();
+            // The capture lacks those that are only there while a control is on, or at another
+            // width.
+            keys.extend(["before", "after"].into_iter().filter(|pseudo| {
+                let widths = rep_of.iter().enumerate().filter(|(i, rep)| i == *rep);
+                let mut cascades = widths.map(|(i, _)| &cascades[i]);
+                !gates.is_empty() || cascades.any(|c| c.makes(snap, node, pseudo))
+            }));
+            // The capture has no styles of these, and they show without any content of their own.
+            let made = MADE_BY_THE_BROWSER.into_iter();
+            keys.extend(made.filter(|p| named_pseudo.contains(*p) && has_pseudo(snap, node, p)));
+            for key in keys {
+                let pseudo_style = element.pseudo.get(key).map(|s| &snap.styles[*s]);
+                let layers = looks.iter().map(|(at, overrides, _)| {
+                    let edited = EditedDom {
+                        inner: snap,
+                        overrides,
+                    };
+                    let layers = per_width(&rep_of, cascades, |width, c| {
+                        let dom = InContainer {
+                            inner: &edited,
+                            node,
+                            queried,
+                            width,
+                            size: at / (gates.len() + 1),
+                        };
+                        layer_for(c, &dom, node, Some(key), pseudo_style)
+                    });
+                    (layers, BTreeMap::new())
                 });
-                if layers.iter().any(|l| !l.decls.is_empty()) {
-                    pseudo.push((key.clone(), layers));
+                let looks: Vec<Layers> = layers.collect();
+                let floor = Floor {
+                    rest: per_width(&rep_of, base_cascades, |_, c| {
+                        layer_for(c, snap, node, Some(key), None)
+                    }),
+                    states: BTreeMap::new(),
+                };
+                let generated = |l: &Layer| {
+                    l.decls
+                        .get("content")
+                        .is_some_and(|v| !matches!(v.trim(), "none" | "normal"))
+                };
+                if pseudo_style.is_none()
+                    && matches!(key, "before" | "after")
+                    && !looks.iter().flat_map(|(rest, _)| rest).any(generated)
+                {
+                    continue;
                 }
+                let tag = format!("::{key}");
+                let normal = |layers: &[Layer]| speller.normal.layers(layers, &tag);
+                let floor = floor_of(&floor, &speller, &tag);
+                let looks: Vec<Layers> = (looks.iter())
+                    .map(|(rest, _)| (normal(rest), BTreeMap::new()))
+                    .collect();
+                let (others, used) = other_looks(&looks, gates, queried);
+                let (rest, none) = &looks[0];
+                let mut placed = place(&bounds, &floor, rest, none);
+                for l in &others {
+                    place_look(&bounds, &mut placed, &l.when, &floor, &l.rest, none);
+                }
+                let looks = Looks {
+                    tag: &tag,
+                    bounds: &bounds,
+                    rest,
+                    states: none,
+                    others: &others,
+                };
+                // Tailwind's `marker:` is for the markers of the elements inside as well.
+                let sayable = placed.overlapping.is_empty() && key != "marker";
+                let classes = sayable.then(|| classes_of(&placed.placed, &looks, &speller));
+                match classes.flatten() {
+                    Some(classes) if classes.is_empty() => continue,
+                    Some(classes) => utilities.extend(classes),
+                    None => {
+                        let css = pseudo_css(HOOK, key, &bounds, &floor, rest, &others);
+                        if css.is_empty() {
+                            continue;
+                        }
+                        plain.push_str(&css);
+                    }
+                }
+                used_gates.extend(used);
+                pseudo.push(key.to_string());
             }
             tick(&T_PSEUDO, t_pseudo);
+            let at_capture = captured.map_or(&at_capture, |i| &looks[i].2.0[captured_ix]);
             NodeOut {
                 reveal_ranges,
-                visual: visual_of(&rest[captured_ix], recover),
+                visual: visual_of(at_capture, recover),
                 part: Parts {
                     node,
                     utilities,
+                    style,
                     fallback,
                     pseudo,
+                    pseudo_css: plain,
                     semantic,
                 },
-                settle,
+                settle: (settles.iter().map(|&i| looks[i].0).collect(), settle),
+                shown,
+                used_gates,
+                changed_by_another_member,
                 sensitive,
                 untranslated,
                 overlap_example,
+                overlaps,
             }
         },
     );
     let mut visuals: HashMap<usize, Visual> = HashMap::new();
+    let mut used_gates: Vec<(usize, usize)> = Vec::new();
     for out in outs {
-        visuals.insert(out.part.node, out.visual);
-        if !out.settle.is_empty() {
-            settle_map.insert(out.part.node, out.settle.clone());
+        let node = out.part.node;
+        visuals.insert(node, out.visual);
+        if !out.settle.1.is_empty() {
+            settle_map.insert(node, out.settle);
         }
+        if !out.shown.1.is_empty() {
+            let props: Vec<&str> = out.shown.1.iter().map(|s| s.prop.as_str()).collect();
+            let label = switch_plan
+                .shown_by
+                .get(&node)
+                .map(|&at| &switch_plan.switches[switch_plan.gates(node)[at].switch].label);
+            switch_stats.shown_by_assumption.push(format!(
+                "{}: {} (node {node})",
+                label.map_or("", String::as_str),
+                props.join(", ")
+            ));
+            shown_map.insert(node, out.shown);
+        }
+        switch_stats.elements += usize::from(!switch_plan.gates(node).is_empty());
+        switch_stats.elements_that_change += usize::from(!out.used_gates.is_empty());
+        switch_stats.changed_by_another_member += usize::from(out.changed_by_another_member);
+        used_gates.extend(out.used_gates.into_iter().map(|at| (node, at)));
         if !out.reveal_ranges.is_empty() {
             reveal_map.insert(out.part.node, out.reveal_ranges.clone());
         }
         if out.sensitive {
             state_sensitive.insert(out.part.node);
+        }
+        for pair in out.overlaps {
+            *recipes.overlaps.entry(pair).or_default() += 1;
         }
         if let Some(example) = out.overlap_example
             && recipes.overlap_examples.len() < 8
@@ -1224,6 +2112,20 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         }
         untranslated.absorb(out.untranslated);
         parts.push(out.part);
+    }
+    {
+        let changing: BTreeSet<usize> = used_gates
+            .iter()
+            .map(|&(node, at)| switch_plan.gates(node)[at].switch)
+            .collect();
+        // The browser opens a `<details>` by itself: it needs no rule of its own.
+        switch_stats.without_a_second_look = switch_plan
+            .switches
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| !changing.contains(i) && s.holders.iter().any(|h| h.attr != "open"))
+            .map(|(_, s)| s.label.clone())
+            .collect();
     }
     for ((oi, prop), n) in std::mem::take(&mut untranslated.viewport_overridden) {
         *overlay_reports[overlay_report_of[oi]]
@@ -1241,10 +2143,12 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         T_PLACE.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6,
         T_PSEUDO.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6
     ));
-    // Names: shared recipes, plain-CSS recipes and pseudo-element hooks.
+    // Names for what needs plain CSS.
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, p) in parts.iter().enumerate() {
-        groups.entry(p.key()).or_default().push(i);
+        if let Some(key) = p.hook() {
+            groups.entry(key).or_default().push(i);
+        }
     }
     // Phase 1: which groups become recipes, and the names each could take.
     struct Pending {
@@ -1256,11 +2160,6 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     let mut pending: Vec<Pending> = Vec::new();
     for (key, members) in &groups {
         let first = &parts[members[0]];
-        let needs_hook = first.fallback.is_some() || !first.pseudo.is_empty();
-        let shared = members.len() >= opts.min_share.max(2) && first.utilities.len() >= 3;
-        if !needs_hook && !shared {
-            continue;
-        }
         let mut freq: BTreeMap<&str, usize> = BTreeMap::new();
         for &m in members {
             if let Some(s) = &parts[m].semantic {
@@ -1273,7 +2172,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             .map(|(n, c)| ((*n).to_string(), *c));
         let base = match best {
             Some((name, count)) if count * 2 >= members.len() && valid_recipe_name(&name) => name,
-            _ if needs_hook => {
+            _ => {
                 let tag: String = snap
                     .element(first.node)
                     .map_or("element", |e| e.tag.as_str())
@@ -1283,7 +2182,6 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
                 recipes.nameless_recipes += 1;
                 format!("styled-{}", if tag.is_empty() { "element" } else { &tag })
             }
-            _ => continue, // shared but nameless: keep the utilities inline
         };
         // Separate clashing names by what the element is and where it sits before resorting to
         // a number: `<tag>-<name>`, `<parent>-<name>`, `<grandparent>-<parent>-<name>`.
@@ -1321,23 +2219,30 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
 
     // Phase 2: names Tailwind itself generates CSS for (`collapse`, `list-item`, ...) would be
     // styled twice by the project; refuse them. Asked of the real Tailwind when present.
-    // Numbered fallbacks (`order-2`) are names too: at most one per pending recipe plus the clash
-    // candidates can be taken before a free one is found.
-    let mut per_base: HashMap<&str, usize> = HashMap::new();
-    for p in &pending {
-        *per_base.entry(p.base.as_str()).or_default() += 1;
-    }
-    let universe: Vec<String> = pending
+    // Numbered fallbacks (`card-2`) are names too: as many of them as others can have taken.
+    let numbers: HashMap<&str, usize> = pending
         .iter()
-        .flat_map(|p| {
-            let numbers = (2..=per_base[p.base.as_str()] + 4).map(|n| format!("{}-{n}", p.base));
-            p.candidates
-                .iter()
-                .cloned()
-                .chain(std::iter::once(p.base.clone()))
-                .chain(numbers)
-                .collect::<Vec<_>>()
+        .map(|p| {
+            let number = |name: &&String| {
+                let rest = name.strip_prefix(p.base.as_str());
+                let number = rest.and_then(|rest| rest.strip_prefix('-'));
+                number.is_some_and(|n| n.parse::<u32>().is_ok())
+            };
+            let candidates = pending.iter().flat_map(|p| &p.candidates);
+            let others = candidates.chain(&opts.reserved_names).filter(number);
+            let same = pending.iter().filter(|other| other.base == p.base);
+            (p.base.as_str(), others.count() + same.count() + 2)
         })
+        .collect();
+    let numbered = |stem: &str, up_to: usize| -> Vec<String> {
+        let all = (2..=up_to).map(|n| format!("{stem}-{n}"));
+        all.collect()
+    };
+    let candidates = pending.iter().flat_map(|p| p.candidates.iter().cloned());
+    let universe: Vec<String> = numbers
+        .iter()
+        .flat_map(|(base, up_to)| numbered(base, *up_to))
+        .chain(candidates)
         .filter(|n| valid_recipe_name(n))
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -1353,89 +2258,85 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             Err(e) => bail!("could not ask Tailwind which recipe names it generates CSS for: {e}"),
         }
     }
+    // A class that only names a control must not bring a look with it.
+    forbidden.extend(switch_plan.called(&used_gates).into_values());
     let mut taken: BTreeSet<String> = opts.reserved_names.clone();
     let mut recipe_of: HashMap<String, String> = HashMap::new();
-    for p in pending {
-        let mut name = p
-            .candidates
-            .iter()
-            .find(|c| !taken.contains(*c) && !forbidden.contains(*c))
-            .cloned()
-            .unwrap_or_else(|| p.base.clone());
-        if taken.contains(&name) || forbidden.contains(&name) || !valid_recipe_name(&name) {
-            recipes.numbered_names += 1;
-            let mut n = 2;
-            loop {
-                name = format!("{}-{n}", p.base);
-                if valid_recipe_name(&name) && !taken.contains(&name) && !forbidden.contains(&name)
-                {
-                    break;
-                }
-                n += 1;
-                if n > 100_000 {
-                    bail!("no free recipe name for {}", p.base);
-                }
-            }
+    for p in &pending {
+        if let Some(known) = opts.known_recipes.get(&p.key) {
+            recipe_of.insert(p.key.clone(), known.clone());
+            continue;
         }
+        let free = |name: &String| !taken.contains(name) && !forbidden.contains(name);
+        let name = match p.candidates.iter().find(|c| free(c)) {
+            Some(name) => name.clone(),
+            None => {
+                recipes.numbered_names += 1;
+                // Where Tailwind makes something of one number (`col-2`), it does of any other.
+                let mut own = numbered(&p.base, numbers[p.base.as_str()]);
+                if own.iter().any(|name| forbidden.contains(name)) {
+                    own.clear();
+                }
+                let stem = format!("styled-{}", p.base);
+                let more = (2..).map(|n| format!("{stem}-{n}"));
+                let mut names = own.into_iter().chain(more);
+                names.find(free).context("no free recipe name")?
+            }
+        };
         taken.insert(name.clone());
-        recipe_of.insert(p.key, name);
+        recipe_of.insert(p.key.clone(), name);
     }
 
     lap("names");
     // CSS of the recipes and the final class strings.
     let mut recipes_css = String::new();
     let mut classes: HashMap<usize, String> = HashMap::new();
+    let mut styles: HashMap<usize, String> = HashMap::new();
     let mut inline: BTreeSet<String> = BTreeSet::new();
-    let mut apply_uses: Vec<(String, String)> = Vec::new();
-    let mut plain_recipe_css = String::new();
-    let mut done: BTreeSet<&String> = BTreeSet::new();
+    for part in &parts {
+        inline.extend(part.utilities.iter().cloned());
+        classes.insert(part.node, part.utilities.join(" "));
+        if !part.style.is_empty() {
+            styles.insert(part.node, part.style.clone());
+        }
+    }
     for (key, members) in &groups {
+        let name = &recipe_of[key];
+        recipes_css.push_str(&key.replace(HOOK, name));
         let first = &parts[members[0]];
-        match recipe_of.get(key) {
-            Some(name) => {
-                if done.insert(key) {
-                    if !first.utilities.is_empty() {
-                        recipes_css.push_str(&apply_css(name, &first.utilities));
-                        for u in &first.utilities {
-                            apply_uses.push((format!(".{name}"), u.clone()));
-                        }
-                    }
-                    let mut plain_part = String::new();
-                    if let Some((rest, states)) = &first.fallback {
-                        plain_part.push_str(&recipe_css(name, &bounds, rest, states));
-                        recipes.fallback_hooks += 1;
-                    } else if members.len() >= opts.min_share.max(2) && first.pseudo.is_empty() {
-                        recipes.shared += 1;
-                    }
-                    for (pseudo, layers) in &first.pseudo {
-                        plain_part.push_str(&pseudo_css(name, pseudo, &bounds, layers));
-                        recipes.pseudo_element_hooks += 1;
-                    }
-                    recipes_css.push_str(&plain_part);
-                    plain_recipe_css.push_str(&plain_part);
-                }
-                for &m in members {
-                    classes.insert(parts[m].node, name.clone());
-                    recipes.elements_with_recipe += 1;
-                }
-            }
-            None => {
-                for &m in members {
-                    classes.insert(parts[m].node, parts[m].utilities.join(" "));
-                    inline.extend(parts[m].utilities.iter().cloned());
-                }
-            }
+        recipes.fallback_hooks += usize::from(first.fallback.is_some());
+        recipes.pseudo_element_hooks += usize::from(!first.pseudo_css.is_empty());
+        for &m in members {
+            let own = classes.entry(parts[m].node).or_default();
+            *own = format!("{name} {own}").trim_end().to_owned();
+        }
+    }
+
+    // The parts whose state an element inside them reads, and the controls others ask for.
+    let groups = switch_plan.marked(&used_gates).into_iter();
+    let groups = groups.map(|node| (node, format!("group/{}", switch_plan.markers[&node])));
+    for (node, marker) in groups.chain(switch_plan.called(&used_gates)) {
+        if let Some(own) = classes.get_mut(&node) {
+            *own = if own.is_empty() {
+                marker
+            } else {
+                format!("{marker} {own}")
+            };
         }
     }
 
     lap("recipes css");
     // The CSS the generated project would produce.
     let candidates: Vec<String> = inline.iter().cloned().collect();
+    let base_css = &base.css;
     let tailwind_dir =
         tailwind_dir.filter(|d| tailwind::bun_available() && d.join("dist/lib.mjs").is_file());
     let (after_sheet, oracle) = match &tailwind_dir {
         Some(dir) => {
-            let input = format!("{central_text}\n{recipes_css}\n@tailwind utilities;\n");
+            let theme_css = tailwind::default_theme();
+            let input = format!(
+                "{theme_css}\n{base_css}\n{central_text}\n{recipes_css}\n@tailwind utilities;\n"
+            );
             let compiled = tailwind::compile(dir, &input, &candidates)?;
             (
                 css::parse_sheet(&compiled),
@@ -1443,16 +2344,15 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             )
         }
         None => {
-            let mut uses: Vec<(String, String)> = candidates
+            let uses: Vec<(String, String)> = candidates
                 .iter()
                 .map(|c| (tailwind::class_selector(c), c.clone()))
                 .collect();
-            uses.extend(apply_uses);
             let model = tailwind::modelled(&uses, &theme, "")
                 .context("a class has no model expansion; install Tailwind (MOCHI_TAILWIND_DIR) to compile it")?;
             let text = format!(
-                "{}\n{model}\n{plain_recipe_css}",
-                css::parse_sheet(central_text).to_css()
+                "{base_css}\n{}\n{model}\n{recipes_css}",
+                central_sheet.to_css()
             );
             let sheet = css::parse_sheet(&text);
             (
@@ -1473,21 +2373,38 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     let pseudo_nodes: Vec<(usize, Vec<String>)> = parts
         .iter()
         .filter(|p| !p.pseudo.is_empty())
-        .map(|p| (p.node, p.pseudo.iter().map(|(k, _)| k.clone()).collect()))
+        .map(|p| (p.node, p.pseudo.clone()))
         .collect();
+    // For work on the emitters only: the check is most of the run.
+    let unchecked = std::env::var_os("MOCHI_TOKENS_NO_CHECK").is_some();
+    let (verify_nodes, pseudo_nodes) = match unchecked {
+        true => (Vec::new(), Vec::new()),
+        false => (verify_nodes, pseudo_nodes),
+    };
     let verification = check(
         snap,
         &inputs,
         &after_sheet,
         &classes,
+        &styles,
         &verify_nodes,
         &verify_widths.into_iter().collect::<Vec<_>>(),
         &states_in_play,
         &|n| state_sensitive.contains(&n),
         &pseudo_nodes,
-        &settle_map,
-        &reveal_map,
-        &overlays,
+        &Expected {
+            settle: &settle_map,
+            reveals: &reveal_map,
+            shown: &shown_map,
+            closed: &closed_map,
+            said_again: &said_again,
+            bounds: &bounds,
+            overlays: &overlays,
+            switches: &switch_plan,
+            pages: &pages,
+            queried: &queried,
+            normal: &speller.normal,
+        },
     );
 
     lap("equality check");
@@ -1495,7 +2412,10 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     let (state_rule_count, state_rule_examples) = unreachable_state_rules(&cascades[0]);
     untranslated.state_rules_on_ancestors_or_pseudo_elements = state_rule_count;
     untranslated.state_rule_examples = state_rule_examples;
-    let supported = ["before", "after"];
+    let supported: Vec<&str> = MADE_BY_THE_BROWSER
+        .into_iter()
+        .chain(["before", "after"])
+        .collect();
     let mut other_pseudo = BTreeSet::new();
     let mut other_pseudo_count = 0;
     for rule in &cascades[0].rules {
@@ -1597,23 +2517,25 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             }
             out
         }
-        let all_text: String =
-            classes.values().cloned().collect::<Vec<_>>().join(" ") + "\n" + &recipes_css;
-        let mut used = names_after(&all_text, "var(--");
+        let all_text: String = classes.values().cloned().collect::<Vec<_>>().join(" ")
+            + "\n"
+            + &recipes_css
+            + base_css;
+        let mut used = names_after(&all_text, "(--");
         let mut defined: BTreeSet<String> = definitions.keys().cloned().collect();
         // A registered property (`@property --x`, carried in at-rules.css) has its initial value
         // (or the guaranteed-invalid value for syntax `*`) in the browser: nothing to define.
         defined.extend(names_after(&at_css, "@property --"));
-        // A conditionally defined custom property (behind a condition a capture cannot decide) is
-        // dropped from the output, so reading it, even with a fallback, is a real difference.
+        // A custom property only defined behind a condition a capture cannot decide is not in the
+        // output, so reading it, even with a fallback, is a real difference.
         for name in untranslated.undecidable_properties.keys() {
             if name.starts_with("--") && all_text.contains(&format!("var({name}")) {
                 used.insert(name.clone());
             }
         }
         defined.extend(names_after(&all_text, "[--"));
-        // `--x:` inside plain-CSS recipes and `@apply`ed arbitrary properties.
-        for line in recipes_css.lines() {
+        // `--x:` inside plain-CSS recipes.
+        for line in recipes_css.lines().chain(base_css.lines()) {
             let t = line.trim_start();
             if t.starts_with("--")
                 && let Some((n, _)) = t.split_once(':')
@@ -1637,7 +2559,9 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     };
     for c in &all_classes {
         let body = tailwind::parse_class(c).map_or(c.as_str(), |p| p.body);
-        if tailwind::parse_class(c).is_some_and(|p| p.min.is_some() || p.state.is_some()) {
+        if tailwind::parse_class(c).is_some_and(|p| {
+            p.widths != Widths::default() || p.state.is_some() || p.when != When::default()
+        }) {
             stats.variant_classes += 1;
         }
         if body.starts_with('[') {
@@ -1676,12 +2600,13 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     };
 
     let mut gaps = vec![
-        "Pseudo-elements other than ::before/::after, and state selectors that sit on an ancestor (`.card:hover .title`) or on a pseudo-element, are not translated; see untranslated.".to_string(),
-        "Only hover, focus, focus-visible and active are forced, one at a time on the element itself; combinations (hover + focus) and states set by script (open, selected, aria-driven) are not captured, so their styles exist only as far as the captured state shows.".to_string(),
+        "Pseudo-elements other than ::before, ::after, ::placeholder, ::marker and ::backdrop (those a rule for every page gives are in base.css), and state selectors that sit on an ancestor (`.card:hover .title`) or on a pseudo-element, are not translated; see untranslated.".to_string(),
+        "Only hover, focus, focus-visible and active are forced, one at a time on the element itself; combinations (hover + focus) are not.".to_string(),
+        "States set by script (open, selected, pressed) are translated for the controls the project rebuilds and for `<details>` (see switches); anywhere else their styles exist only as far as the captured state shows.".to_string(),
         "Widths are sampled at a representative of every interval between the media-query thresholds, plus one pixel below each; viewport height, orientation, resolution and container queries are not varied.".to_string(),
         "`!important` is flattened: each property keeps its winning value.".to_string(),
         "Declarations are the author cascade only: UA defaults and Tailwind preflight are not emitted, so the project must not import a preflight/reset that disagrees with the captured one (the captured site's own reset is part of the author styles).".to_string(),
-        "@keyframes, @font-face and @property rules are carried verbatim in at-rules.css; animation-name, transition and animation-timeline declarations are translated as exact arbitrary properties but their behavior is not verified.".to_string(),
+        "@keyframes, @font-face and @property rules are carried verbatim in at-rules.css; animation-name, transition and animation-timeline declarations are translated but how they move is not verified.".to_string(),
         "SVG presentation attributes and canvas/WebGL drawing are not CSS and are not covered.".to_string(),
         "The equality check is static (cascade engine over the compiled output); it does not replace the browser harness.".to_string(),
     ];
@@ -1706,6 +2631,40 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
             "Text elements at the captured width: {} visible, {} hidden by opacity 0, {} by visibility: hidden, {} by display: none (of {}). {} opacity-0 elements were revealed as once-only fades; visibility/display panels (pinned story steps, carousels, responsive duplicates) stay as captured because showing them all at once would stack them.",
             t.visible, t.hidden_by_opacity, t.hidden_by_visibility, t.hidden_by_display,
             t.text_elements, untranslated.reveal_pre_state_elements
+        ));
+    }
+    if !switch_stats.shown_by_assumption.is_empty() {
+        gaps.push(format!(
+            "{} part(s) of controls are shown when the control opens because nothing in the capture says how the original shows them: the declaration that hides them is dropped in that state ({}). The original's own look there (a size its script measures, for example) is not known.",
+            switch_stats.shown_by_assumption.len(),
+            some_of(&switch_stats.shown_by_assumption)
+        ));
+    }
+    if !switch_stats.closed_by_assumption.is_empty() {
+        gaps.push(format!(
+            "{} panel(s) of controls are taken out of sight while closed by an assumption, because no rule of the page does it ({}): they get what hides the other closed panels of the control, or `display: none`.",
+            switch_stats.closed_by_assumption.len(),
+            some_of(&switch_stats.closed_by_assumption)
+        ));
+    }
+    if !switch_stats.closed_in_place.is_empty() {
+        gaps.push(format!(
+            "{} control(s) keep their closed panels in the row, clipped by what is around them as in the capture: without their boxes the open panel would move ({}). Choosing another member does not bring its panel into view.",
+            switch_stats.closed_in_place.len(),
+            some_of(&switch_stats.closed_in_place)
+        ));
+    }
+    if !switch_stats.without_a_second_look.is_empty() {
+        gaps.push(format!(
+            "{} control(s) look the same in both states: the stylesheets have no rule for the state the capture does not show ({}).",
+            switch_stats.without_a_second_look.len(),
+            some_of(&switch_stats.without_a_second_look)
+        ));
+    }
+    if switch_stats.changed_by_another_member > 0 {
+        gaps.push(format!(
+            "{} element(s) look different in the capture because a control they are not part of is on, or another member of theirs (`.switch[aria-checked=\"true\"] ~ .price`, `.list:has(.item.is-open) .item`). Such effects are not translated: outside the control the captured look stays whatever its state, and a member looks as if the others were off.",
+            switch_stats.changed_by_another_member
         ));
     }
     if untranslated.reduced_motion_with_state > 0 {
@@ -1738,7 +2697,7 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     }
     for (prop, count) in &untranslated.undecidable_properties {
         gaps.push(format!(
-            "{prop}: undecidable condition on {count} element(s); not translated."
+            "{prop}: a rule behind a condition a capture cannot decide sets it on {count} element(s); the condition is not translated, the value is the captured one or the one without that rule."
         ));
         if gaps.len() > 40 {
             break;
@@ -1751,16 +2710,16 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         // The comparison's "before" side is the tokenized sheets: if those are not proven equal to
         // the original, neither is this translation.
         "tokens_check_failed"
+    } else if verification.compared == 0 {
+        "static_check_vacuous"
     } else if !untranslated.unresolved_variables.is_empty()
         || untranslated
             .undecidable_properties
             .keys()
             .any(|p| !p.starts_with("--"))
     {
-        // Properties whose conditions a capture cannot decide are left out of the output.
+        // Rules whose conditions a capture cannot decide are left out of the output.
         "static_check_incomplete"
-    } else if verification.compared == 0 {
-        "static_check_vacuous"
     } else {
         "static_checks_only_not_browser_verified"
     };
@@ -1776,11 +2735,13 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
         utilities: stats,
         recipes,
         check: verification,
+        switches: switch_stats,
         untranslated,
         gaps,
     };
 
     let mut files = out.files.clone();
+    files.insert("src/styles/base.css".into(), base.css.clone());
     files.insert("src/styles/recipes.css".into(), recipes_css);
     files.insert("src/styles/at-rules.css".into(), at_css);
     let mut map: BTreeMap<usize, &String> = BTreeMap::new();
@@ -1798,11 +2759,37 @@ pub fn translate(capture_dir: &Path, page: &Path, opts: &StyleOptions) -> Result
     files.insert("styles.report.md".into(), markdown(&report));
     Ok(StylePlan {
         classes,
+        styles,
+        theme,
         files,
         report,
-        tokens: out.tokens,
-        recipe_names: recipe_of.into_values().collect(),
+        tokens: out.tokens.clone(),
+        signs: switch_plan.signs(&used_gates),
+        recipe_names: (recipe_of.values().cloned())
+            .chain(switch_plan.called(&used_gates).into_values())
+            .collect(),
+        recipes: recipe_of.into_iter().collect(),
     })
+}
+
+/// What the page's own variables are on its root anyway, because the theme defines them there.
+fn with_theme(
+    mut floor: Floor,
+    definitions: &BTreeMap<String, Vec<css::Component>>,
+    rest: &[Layer],
+) -> Floor {
+    let wanted = |name: &String| rest.iter().all(|l| l.decls.contains_key(name));
+    let theme: Vec<_> = definitions.iter().filter(|(n, _)| wanted(n)).collect();
+    let layers = floor.rest.iter_mut();
+    for layer in layers.chain(floor.states.values_mut().flatten()) {
+        for (name, value) in &theme {
+            if !layer.decls.contains_key(*name) {
+                layer.order.insert(0, (*name).clone());
+                layer.decls.insert((*name).clone(), css::to_css(value));
+            }
+        }
+    }
+    floor
 }
 
 fn theme_backed(body: &str, theme: &Theme) -> bool {
@@ -1812,7 +2799,7 @@ fn theme_backed(body: &str, theme: &Theme) -> bool {
 fn markdown(r: &StyleReport) -> String {
     let u = &r.utilities;
     let mut out = format!(
-        "# Style translation report\n\nPage `{}`, status `{}`, checked against {}.\n\n{} elements translated into {} distinct classes ({} named utilities, {} arbitrary properties, {} with width/state variants, {} backed by tokens), {:.1} classes per element on average. {} shared recipes, {} plain-CSS recipes, {} pseudo-element hooks.\n\n",
+        "# Style translation report\n\nPage `{}`, status `{}`, checked against {}.\n\n{} elements translated into {} distinct classes ({} named utilities, {} arbitrary properties, {} with width/state variants, {} backed by tokens), {:.1} classes per element on average. {} plain-CSS recipes, {} of them with rules for pseudo-elements.\n\n",
         r.page,
         r.status,
         r.oracle,
@@ -1823,7 +2810,6 @@ fn markdown(r: &StyleReport) -> String {
         u.variant_classes,
         u.token_backed,
         u.average_per_element,
-        r.recipes.shared,
         r.recipes.fallback_hooks,
         r.recipes.pseudo_element_hooks
     );
@@ -1836,6 +2822,13 @@ fn markdown(r: &StyleReport) -> String {
         out.push_str(&format!(
             "- w{} {:?} {} {}: `{}` -> `{}`\n",
             d.width, d.state, d.element, d.property, d.before, d.after
+        ));
+    }
+    let w = &r.switches;
+    if w.members > 0 {
+        out.push_str(&format!(
+            "\n## Controls\n\n{} members of controls ({} on in the capture); what operating them changes in the original's markup: {:?}. {} elements belong to one, {} look different while it is on.\n",
+            w.members, w.captured_on, w.edits, w.elements, w.elements_that_change
         ));
     }
     out.push_str("\n## Most used arbitrary properties (no utility fits)\n\n");
@@ -1858,6 +2851,7 @@ fn markdown(r: &StyleReport) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::switches::Pages;
     use super::*;
     use serde_json::json;
 
@@ -1927,40 +2921,24 @@ mod tests {
             "{}",
             r.status
         );
-        // The two cards share one utility set: one named recipe with @apply, from the component class.
-        let recipes = &p.files["src/styles/recipes.css"];
-        assert!(recipes.contains(".tile {\n  @apply"), "{recipes}");
-        assert_eq!(
-            (&p.classes[&4], &p.classes[&5]),
-            (&"tile".to_string(), &"tile".to_string())
-        );
-        assert_eq!(p.classes[&2], "card");
-        assert_eq!(
-            p.classes[&3], "card",
-            "the transient is-open class is not part of the identity"
-        );
-        assert!(recipes.contains("min-[600px]:"), "{recipes}");
-        // Pseudo-elements become plain CSS on a hook class.
-        assert!(recipes.contains(".card::before"), "{recipes}");
-        // A shorthand and its longhand cannot be ordered as utilities: exact plain CSS recipe.
-        assert!(r.recipes.fallback_hooks >= 1, "{:?}", r.recipes);
-        assert!(
-            recipes.contains("background: red;") && recipes.contains("background-color: blue;"),
-            "{recipes}"
-        );
+        assert_eq!(p.classes[&4], "grid gap-2 p-1 text-neutral-800");
+        assert_eq!(p.classes[&4], p.classes[&5]);
+        // The pseudo-element is said on its element, the width in a variant.
+        let card = "relative mt-2 flex items-center p-4 text-(--brand) \
+                    before:block before:content-['x'] min-[600px]:p-8";
+        let sorted = |c: &str| c.split(' ').map(str::to_owned).collect::<BTreeSet<_>>();
+        assert_eq!(sorted(&p.classes[&2]), sorted(card), "{}", p.classes[&2]);
+        assert_eq!(p.classes[&2], p.classes[&3]);
+        // Of a shorthand and its longhand, what comes last.
+        assert_eq!(p.classes[&7], "z-3 bg-[blue]");
+        assert_eq!(p.files["src/styles/recipes.css"], "");
         // Hover becomes a variant class on the button.
         let btn = &p.classes[&6];
         assert!(btn.contains("hover:"), "{btn}");
         assert!(btn.contains("cursor-pointer"), "{btn}");
         // The bridge hands the classes to the emitter and counts what it did not cover.
         let bridge = p.bridge();
-        let doc = crate::semantic::ir::Doc {
-            url: String::new(),
-            title: String::new(),
-            viewport: None,
-            nodes: vec![],
-            by_id: Default::default(),
-        };
+        let doc = crate::semantic::ir::Doc::from_html("");
         use crate::semantic::emit::StyleBridge;
         assert_eq!(bridge.class_name(&doc, 6, &["btn".into()]), *btn);
         assert_eq!(
@@ -1992,14 +2970,25 @@ mod tests {
             &inputs,
             &after,
             &classes,
+            &HashMap::new(),
             &[6],
             &[1000],
             &BTreeSet::new(),
             &|_| true,
             &[],
-            &HashMap::new(),
-            &HashMap::new(),
-            &[],
+            &Expected {
+                settle: &HashMap::new(),
+                reveals: &HashMap::new(),
+                shown: &HashMap::new(),
+                closed: &HashMap::new(),
+                said_again: &HashMap::new(),
+                bounds: &[0],
+                overlays: &[],
+                switches: &SwitchPlan::default(),
+                pages: &Pages::default(),
+                queried: &HashMap::new(),
+                normal: &super::super::classes::tests::speller("", None).normal,
+            },
         );
         assert!(check.different > 0, "{check:?}");
     }

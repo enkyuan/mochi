@@ -28,6 +28,19 @@ impl StyleBridge for TailwindBridge<'_> {
         true
     }
 
+    fn inline_style(&self, node: NodeId) -> Option<String> {
+        self.plan.styles.get(&node).cloned()
+    }
+
+    /// Every control the project rebuilds is resolved in both of its states (`styles::switches`).
+    fn translates_states(&self) -> bool {
+        true
+    }
+
+    fn asks_which(&self, node: NodeId) -> bool {
+        self.plan.signs.contains(&node)
+    }
+
     fn class_name(&self, _doc: &Doc, node: NodeId, original: &[String]) -> String {
         match self.plan.classes.get(&node) {
             Some(classes) => classes.clone(),

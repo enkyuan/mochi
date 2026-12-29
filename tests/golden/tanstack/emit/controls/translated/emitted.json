@@ -3,15 +3,44 @@
     {
       "also_matches": [],
       "data_file": null,
-      "file": "src/components/fx/dark-mode-switch.tsx",
+      "file": "src/components/fx/search-combobox.tsx",
       "gaps": [
-        "Switch.Thumb is a styling element absent from the captured DOM; emitted as part of the composition",
-        "native <input> is replaced by the primitive's own hidden input; name/value/form attributes carry over"
+        "option source (static list vs async suggestions) is not observable in the capture"
       ],
-      "match_id": 3,
-      "name": "DarkModeSwitch",
-      "name_source": "accessible name `Dark mode`",
+      "match_id": 0,
+      "name": "SearchCombobox",
+      "name_source": "accessible name `Search`",
+      "primitive": "combobox"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/actions-menu.tsx",
+      "gaps": [],
+      "match_id": 2,
+      "name": "ActionsMenu",
+      "name_source": "accessible name `Actions`",
+      "primitive": "menu"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/notify-switch.tsx",
+      "gaps": [],
+      "match_id": 4,
+      "name": "NotifySwitch",
+      "name_source": "root class `notify`",
       "primitive": "switch"
+    },
+    {
+      "also_matches": [],
+      "data_file": null,
+      "file": "src/components/fx/plan-radio-group.tsx",
+      "gaps": [],
+      "match_id": 6,
+      "name": "PlanRadioGroup",
+      "name_source": "accessible name `Plan`",
+      "primitive": "radio-group"
     },
     {
       "also_matches": [],
@@ -21,7 +50,7 @@
         "ToggleGroup keeps the original aria-pressed semantics; when the buttons switch which content is visible, Tabs would be the more accurate role, but the DOM does not say so",
         "the state used by the original to switch the visible content is not part of this component; bind it through value/onValueChange"
       ],
-      "match_id": 7,
+      "match_id": 8,
       "name": "ViewToggleGroup",
       "name_source": "accessible name `View`",
       "primitive": "toggle-group"
@@ -32,73 +61,72 @@
   "group_components": [],
   "inline_style_attributes_dropped": 0,
   "page": {
-    "covered_elements": 4,
-    "elements": 27,
+    "covered_elements": 15,
+    "elements": 29,
     "elements_dropped": {},
     "hooks": [],
     "imports": [
-      "import { DarkModeSwitch } from '@/components/fx/dark-mode-switch'",
+      "import { ActionsMenu } from '@/components/fx/actions-menu'",
+      "import { NotifySwitch } from '@/components/fx/notify-switch'",
+      "import { PlanRadioGroup } from '@/components/fx/plan-radio-group'",
+      "import { SearchCombobox } from '@/components/fx/search-combobox'",
       "import { ViewToggleGroup } from '@/components/fx/view-toggle-group'"
     ],
     "placed": [
-      "DarkModeSwitch",
+      "ActionsMenu",
+      "NotifySwitch",
+      "PlanRadioGroup",
+      "SearchCombobox",
       "ViewToggleGroup"
     ],
-    "raw_elements": 23,
+    "raw_elements": 14,
     "scripts_omitted": 0,
     "unplaced": []
   },
   "skipped": [
     {
-      "match_id": 0,
-      "primitive": "combobox",
-      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
-    },
-    {
       "match_id": 1,
       "primitive": "select",
-      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
+      "reason": "a native control works without a component and stays one"
     },
     {
-      "match_id": 2,
-      "primitive": "menu",
-      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
-    },
-    {
-      "match_id": 4,
-      "primitive": "checkbox",
-      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
+      "match_id": 3,
+      "primitive": "switch",
+      "reason": "a native control works without a component and stays one"
     },
     {
       "match_id": 5,
-      "primitive": "radio-group",
-      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
+      "primitive": "checkbox",
+      "reason": "a native control works without a component and stays one"
     },
     {
-      "match_id": 6,
+      "match_id": 7,
       "primitive": "tooltip",
-      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
-    },
-    {
-      "match_id": 8,
-      "primitive": "field",
-      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
+      "reason": "nobody saw it open: the page shows it by its styles, if at all"
     },
     {
       "match_id": 9,
       "primitive": "field",
-      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
+      "reason": "no label stands beside it"
     },
     {
       "match_id": 10,
+      "primitive": "field",
+      "reason": "no label stands beside it"
+    },
+    {
+      "match_id": 11,
       "primitive": "button",
-      "reason": "no composition emitter for this primitive yet (recognized and reported; no ui wrapper or component is generated)"
+      "reason": "a plain button: it needs no component of its own"
     }
   ],
   "skipped_groups": [],
   "state_classes_dropped": [],
   "svg_subtrees": 0,
   "ui_primitives": [
+    "combobox",
+    "menu",
+    "radio-group",
     "switch",
     "toggle",
     "toggle-group"

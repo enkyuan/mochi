@@ -1,9 +1,13 @@
 //! Render a captured subtree as TSX. Pattern parts never come through here:
 //! callers pass `overrides` that replace a node with component JSX. What this
 //! drops or rewrites is counted in [`Stats`] and surfaced in the report.
-use crate::semantic::ir::{Doc, NodeId};
+use crate::references::{map_css, parse_srcset};
+use crate::semantic::ir::{Doc, NodeId, Whitespace, ascii_ws, collapse_ws, is_blank};
+use crate::semantic::motion::shapes::is_drawn;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 use std::rc::Rc;
 
 /// Maps a captured element to the `className` string of the emitted element.
@@ -14,6 +18,21 @@ pub trait StyleBridge {
     /// Does the class string already carry what the element's inline `style` declares? (A
     /// translation of computed styles does; captured class names do not.)
     fn translates_inline_styles(&self) -> bool {
+        false
+    }
+    /// What stays in the `style` attribute where the class string carries the rest.
+    fn inline_style(&self, _node: NodeId) -> Option<String> {
+        None
+    }
+    /// Does the class string of a part, and of anything inside one, hold the looks of all the
+    /// part's states, told apart by the attributes Base UI sets? (Captured class names show the
+    /// one state the capture was in.)
+    fn translates_states(&self) -> bool {
+        false
+    }
+    /// Does the look of something else depend on which member of a control is on, as this element
+    /// around the members can say?
+    fn asks_which(&self, _node: NodeId) -> bool {
         false
     }
 }
@@ -44,13 +63,70 @@ pub struct Stats {
     pub custom_elements: BTreeSet<String>,
     /// Non-standard attributes carried through an object spread.
     pub custom_attributes: usize,
+    /// Buttons tell the browser what to do, in attributes that need a type declaration.
+    pub commands: bool,
 }
 
+/// What stands between the children of an element besides them.
+#[derive(Debug, Clone)]
+pub enum Insert {
+    Markup(String),
+    /// A node that the page at rest does not have.
+    Node(NodeId),
+    /// A node that the page at rest does not have, while an expression is true.
+    While(String, NodeId),
+}
+
+/// When a node of the page is there. It is written where it stands, with everything that was put
+/// in its place or inside it until then.
+#[derive(Debug, Clone)]
+pub struct AtTimes {
+    /// True while it is there, and true while it is not.
+    pub there: String,
+    pub gone: String,
+    /// What stands in its place while it is not.
+    pub instead: Option<NodeId>,
+}
+
+/// How an attribute is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prop {
+    /// What React calls it.
+    pub name: String,
+    /// Can it be written as an attribute? React's types do not know every one, and a page can give
+    /// one a name that is none in TypeScript.
+    typed: bool,
+}
+
+impl Prop {
+    fn typed(name: String) -> Prop {
+        Prop { name, typed: true }
+    }
+
+    fn untyped(name: &str) -> Prop {
+        Prop {
+            name: name.to_owned(),
+            typed: false,
+        }
+    }
+
+    /// The attribute with an expression for its value.
+    pub fn with(&self, value: &str) -> String {
+        match self.typed {
+            true => format!("{}={{{value}}}", self.name),
+            false => format!("{{...({{ {}: {value} }} as object)}}", prop_key(&self.name)),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct Jsx<'a> {
     pub doc: &'a Doc,
     pub style: &'a dyn StyleBridge,
     /// Rewrites asset URLs in `src`, `srcset` and `poster`.
     pub urls: Option<UrlMap<'a>>,
+    /// Say in an attribute which node of this page an element is.
+    pub marks: Option<usize>,
     /// Replace the whole node with this JSX.
     pub overrides: HashMap<NodeId, String>,
     /// Component name behind an override that is a component call.
@@ -59,8 +135,19 @@ pub struct Jsx<'a> {
     pub extra_attrs: HashMap<NodeId, Vec<String>>,
     /// Text nodes replaced by an expression (`{title}`) in a component body.
     pub text_slots: HashMap<NodeId, String>,
-    /// Attributes replaced by an expression: `(node, attribute name) -> full JSX attribute`.
+    /// Attributes replaced by an expression: `(node, attribute name) -> full JSX attribute`, an
+    /// empty one to leave the attribute out.
     pub attr_slots: HashMap<(NodeId, String), String>,
+    /// What stands between the children of an element, by the one it goes before (`None`: after
+    /// them all).
+    pub inserts: HashMap<(NodeId, Option<NodeId>), Vec<Insert>>,
+    /// Nodes that are not there all the time.
+    pub at_times: HashMap<NodeId, AtTimes>,
+    /// Elements that something in the project puts in their place: how they look is written, not
+    /// where they are.
+    pub placeless: BTreeSet<NodeId>,
+    /// Classes that the component knows better.
+    pub classes: HashMap<NodeId, String>,
     /// Class tokens that encode a state the primitive now owns (dropped).
     pub state_classes: BTreeSet<String>,
     pub stats: Rc<RefCell<Stats>>,
@@ -76,6 +163,187 @@ const INLINE_TAGS: &[&str] = &[
     "a", "abbr", "b", "bdi", "bdo", "button", "cite", "code", "data", "dfn", "em", "i", "img",
     "input", "kbd", "label", "mark", "q", "s", "samp", "select", "small", "span", "strong", "sub",
     "sup", "svg", "textarea", "time", "u", "var", "wbr",
+];
+
+/// The elements that React's types know. The others are declared in the project.
+const TYPED_TAGS: &[&str] = &[
+    "a",
+    "abbr",
+    "address",
+    "area",
+    "article",
+    "aside",
+    "audio",
+    "b",
+    "base",
+    "bdi",
+    "bdo",
+    "big",
+    "blockquote",
+    "body",
+    "br",
+    "button",
+    "canvas",
+    "caption",
+    "center",
+    "cite",
+    "code",
+    "col",
+    "colgroup",
+    "data",
+    "datalist",
+    "dd",
+    "del",
+    "details",
+    "dfn",
+    "dialog",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "embed",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hgroup",
+    "hr",
+    "html",
+    "i",
+    "iframe",
+    "img",
+    "input",
+    "ins",
+    "kbd",
+    "keygen",
+    "label",
+    "legend",
+    "li",
+    "link",
+    "main",
+    "map",
+    "mark",
+    "menu",
+    "menuitem",
+    "meta",
+    "meter",
+    "nav",
+    "noscript",
+    "object",
+    "ol",
+    "optgroup",
+    "option",
+    "output",
+    "p",
+    "param",
+    "picture",
+    "pre",
+    "progress",
+    "q",
+    "rp",
+    "rt",
+    "ruby",
+    "s",
+    "samp",
+    "search",
+    "slot",
+    "script",
+    "section",
+    "select",
+    "small",
+    "source",
+    "span",
+    "strong",
+    "style",
+    "sub",
+    "summary",
+    "sup",
+    "table",
+    "template",
+    "tbody",
+    "td",
+    "textarea",
+    "tfoot",
+    "th",
+    "thead",
+    "time",
+    "title",
+    "tr",
+    "track",
+    "u",
+    "ul",
+    "var",
+    "video",
+    "wbr",
+    "webview",
+    "svg",
+    "animate",
+    "animateMotion",
+    "animateTransform",
+    "circle",
+    "clipPath",
+    "defs",
+    "desc",
+    "ellipse",
+    "feBlend",
+    "feColorMatrix",
+    "feComponentTransfer",
+    "feComposite",
+    "feConvolveMatrix",
+    "feDiffuseLighting",
+    "feDisplacementMap",
+    "feDistantLight",
+    "feDropShadow",
+    "feFlood",
+    "feFuncA",
+    "feFuncB",
+    "feFuncG",
+    "feFuncR",
+    "feGaussianBlur",
+    "feImage",
+    "feMerge",
+    "feMergeNode",
+    "feMorphology",
+    "feOffset",
+    "fePointLight",
+    "feSpecularLighting",
+    "feSpotLight",
+    "feTile",
+    "feTurbulence",
+    "filter",
+    "foreignObject",
+    "g",
+    "image",
+    "line",
+    "linearGradient",
+    "marker",
+    "mask",
+    "metadata",
+    "mpath",
+    "path",
+    "pattern",
+    "polygon",
+    "polyline",
+    "radialGradient",
+    "rect",
+    "set",
+    "stop",
+    "switch",
+    "symbol",
+    "text",
+    "textPath",
+    "tspan",
+    "use",
+    "view",
 ];
 
 /// Does the `<p>` hold content the HTML parser cannot keep inside it? (Not counting what sits in a
@@ -179,6 +447,21 @@ fn is_transient_style(name: &str) -> bool {
         || name.starts_with("animation")
 }
 
+/// How a line starts that is drawn on the way: its dashes and strokes in an inline `style`
+/// attribute.
+fn dashes_of(value: &str) -> Vec<(String, String)> {
+    crate::semantic::tokens::css::parse_declarations(value)
+        .into_iter()
+        .filter(|d| is_drawn(&d.name))
+        .map(|d| {
+            (
+                d.name.clone(),
+                d.raw.clone().unwrap_or_else(|| d.value_css()),
+            )
+        })
+        .collect()
+}
+
 /// Split an inline `style` attribute into the declarations that are emitted as a typed style
 /// object (property name as written, value) and the names of the transient ones left out.
 /// Declarations the browser would ignore (empty values) and `!important` flags are not carried.
@@ -203,15 +486,22 @@ pub fn inline_style_props(value: &str) -> (Vec<(String, String)>, Vec<String>) {
     (kept, dropped)
 }
 
-/// JSX for a text node whose whitespace was collapsed into `collapsed`: a boundary space is kept
-/// as `{' '}` (it separates inline neighbours and is part of an accessible name).
-fn text_with_boundaries(raw: &str, collapsed: &str) -> String {
-    let mut s = jsx_text(collapsed);
-    if raw.starts_with(ascii_ws) {
-        s = format!("{{' '}}{s}");
+/// JSX for a text node that is not blank. A collapsed boundary space is kept as `{' '}` (it
+/// separates inline neighbours and is part of an accessible name); kept spaces and line breaks
+/// need a string expression, because JSX trims lines.
+fn text_jsx(raw: &str, whitespace: Whitespace) -> String {
+    let shown = whitespace.shown(raw);
+    if whitespace != Whitespace::Collapse && collapse_ws(&shown) != shown {
+        return format!("{{{}}}", ts_string(&shown));
     }
-    if raw.ends_with(ascii_ws) {
-        s.push_str("{' '}");
+    let mut s = jsx_text(&shown);
+    if whitespace == Whitespace::Collapse {
+        if raw.starts_with(ascii_ws) {
+            s = format!("{{' '}}{s}");
+        }
+        if raw.ends_with(ascii_ws) {
+            s.push_str("{' '}");
+        }
     }
     s
 }
@@ -267,66 +557,15 @@ pub fn ts_string(s: &str) -> String {
             '\'' => out.push_str("\\'"),
             '\n' => out.push_str("\\n"),
             '\r' => {}
+            // Nobody sees these in the source (a no-break space).
+            c if !c.is_ascii() && c.is_whitespace() => {
+                out.push_str(&format!("\\u{:04x}", u32::from(c)));
+            }
             c => out.push(c),
         }
     }
     out.push('\'');
     out
-}
-
-/// The WHATWG `srcset` candidates: a URL is a run of non-whitespace characters (so a data URI
-/// keeps its comma), trailing commas end a candidate without a descriptor, and a descriptor runs
-/// to the next comma outside parentheses.
-pub fn parse_srcset(value: &str) -> Vec<(&str, &str)> {
-    let b = value.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        while i < b.len() && (b[i] == b',' || ascii_ws(b[i] as char)) {
-            i += 1;
-        }
-        let start = i;
-        while i < b.len() && !ascii_ws(b[i] as char) {
-            i += 1;
-        }
-        if start == i {
-            break;
-        }
-        let mut url = &value[start..i];
-        let mut descriptor = "";
-        if url.ends_with(',') {
-            url = url.trim_end_matches(',');
-        } else {
-            let d0 = i;
-            let mut depth = 0usize;
-            while i < b.len() {
-                match b[i] {
-                    b'(' => depth += 1,
-                    b')' => depth = depth.saturating_sub(1),
-                    b',' if depth == 0 => break,
-                    _ => {}
-                }
-                i += 1;
-            }
-            descriptor = value[d0..i].trim_matches(|c: char| ascii_ws(c));
-        }
-        if !url.is_empty() {
-            out.push((url, descriptor));
-        }
-    }
-    out
-}
-
-fn ascii_ws(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
-}
-
-/// HTML whitespace collapsing: only ASCII whitespace separates words (a no-break space is text).
-fn collapse_ws(s: &str) -> String {
-    s.split(ascii_ws)
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// `&` followed by what would parse as a character reference (`&amp;`, `&#38;`).
@@ -338,7 +577,7 @@ fn entity_at(rest: &str) -> bool {
     end > 0 && body[end..].starts_with(';')
 }
 
-fn jsx_text(s: &str) -> String {
+pub fn jsx_text(s: &str) -> String {
     let mut out = String::new();
     for (i, c) in s.char_indices() {
         match c {
@@ -348,6 +587,11 @@ fn jsx_text(s: &str) -> String {
             '>' => out.push_str("{'>'}"),
             // A literal "&amp;" in the text must not be decoded again by JSX.
             '&' if entity_at(&s[i..]) => out.push_str("{'&'}"),
+            // Nobody sees these in the source, and compilers trim them at the end of a line.
+            '\u{a0}' => out.push_str("&nbsp;"),
+            c if !c.is_ascii() && c.is_whitespace() => {
+                out.push_str(&format!("&#x{:x};", u32::from(c)));
+            }
             c => out.push(c),
         }
     }
@@ -395,6 +639,21 @@ pub fn attr_name(name: &str) -> Option<String> {
         "formmethod" => "formMethod".into(),
         "formtarget" => "formTarget".into(),
         "frameborder" => "frameBorder".into(),
+        "enctype" => "encType".into(),
+        "autocapitalize" => "autoCapitalize".into(),
+        "charset" => "charSet".into(),
+        "accept-charset" => "acceptCharset".into(),
+        "http-equiv" => "httpEquiv".into(),
+        "autocorrect" => "autoCorrect".into(),
+        "cellpadding" => "cellPadding".into(),
+        "cellspacing" => "cellSpacing".into(),
+        "marginheight" => "marginHeight".into(),
+        "marginwidth" => "marginWidth".into(),
+        "controlslist" => "controlsList".into(),
+        "disablepictureinpicture" => "disablePictureInPicture".into(),
+        "disableremoteplayback" => "disableRemotePlayback".into(),
+        "popovertarget" => "popoverTarget".into(),
+        "popovertargetaction" => "popoverTargetAction".into(),
         n if n.starts_with("aria-") || n.starts_with("data-") => n.to_owned(),
         n if n.starts_with("xmlns") => return None,
         n if n.starts_with("xlink:") => format!("xlink{}", pascal_tail(&n[6..])),
@@ -419,13 +678,92 @@ fn camel_hyphen(s: &str) -> String {
 }
 
 pub fn attr_value(v: &str) -> String {
-    if v.contains('"') || v.contains('\n') || v.contains('{') {
+    let unseen = |c: char| !c.is_ascii() && c.is_whitespace();
+    // JSX decodes a literal "&amp;" in an attribute, too.
+    let entity = || v.match_indices('&').any(|(i, _)| entity_at(&v[i..]));
+    if v.contains(['"', '\n', '{']) || v.contains(unseen) || entity() {
         format!("{{{}}}", ts_string(v))
     } else {
         format!("\"{v}\"")
     }
 }
 
+/// An attribute with a text of the page: `value="latest"`.
+pub fn prop(name: &str, value: &str) -> String {
+    format!("{name}={}", attr_value(value))
+}
+
+/// A class without its variants. `md:[left:12px]`: one ends at a colon that is in no bracket.
+fn utility_of(token: &str) -> &str {
+    let mut depth = 0;
+    let ends = token.char_indices().filter(|(_, c)| {
+        depth += i32::from(*c == '[') - i32::from(*c == ']');
+        *c == ':' && depth == 0
+    });
+    &token[ends.last().map_or(0, |(at, _)| at + 1)..]
+}
+
+fn without_dashes(class: &str) -> String {
+    let says = |token: &&str| {
+        let utility = utility_of(token).trim_start_matches('[');
+        utility.starts_with("stroke-dash")
+    };
+    let rest: Vec<&str> = class.split(' ').filter(|c| !says(c)).collect();
+    rest.join(" ")
+}
+
+/// A class string without what says where the element is.
+fn without_place(class: &str) -> String {
+    let is_place = |token: &&str| {
+        let utility = utility_of(token)
+            .trim_start_matches(['-', '['])
+            .trim_end_matches('!');
+        let starts = |all: &[&str]| all.iter().any(|p| utility.starts_with(p));
+        matches!(utility, "fixed" | "absolute" | "min-w-max")
+            || starts(&[
+                "left-",
+                "right-",
+                "top-",
+                "bottom-",
+                "inset-",
+                "translate-",
+                "transform-",
+                "will-change-",
+                "left:",
+                "right:",
+                "top:",
+                "bottom:",
+                "inset:",
+                "translate:",
+                "transform:",
+                "position:",
+                "will-change:",
+            ])
+    };
+    let kept: Vec<&str> = class
+        .split_ascii_whitespace()
+        .filter(|t| !is_place(t))
+        .collect();
+    kept.join(" ")
+}
+
+/// The same for a declaration of an inline style.
+fn is_place(name: &str, value: &str) -> bool {
+    matches!(
+        name,
+        "position"
+            | "left"
+            | "right"
+            | "top"
+            | "bottom"
+            | "inset"
+            | "translate"
+            | "transform"
+            | "will-change"
+    ) || name == "min-width" && value == "max-content"
+}
+
+/// Attributes React types as a number.
 const NUMERIC_ATTRS: &[&str] = &[
     "tabIndex",
     "colSpan",
@@ -437,7 +775,134 @@ const NUMERIC_ATTRS: &[&str] = &[
     "cols",
     "span",
     "start",
+    "high",
+    "low",
+    "optimum",
+    "aria-colcount",
+    "aria-colindex",
+    "aria-colspan",
+    "aria-level",
+    "aria-posinset",
+    "aria-rowcount",
+    "aria-rowindex",
+    "aria-rowspan",
+    "aria-setsize",
+    "aria-valuemax",
+    "aria-valuemin",
+    "aria-valuenow",
 ];
+
+/// The words React's types accept for an attribute that does not take any string. Browsers ignore
+/// a word they do not know, so real pages hold others (`aria-haspopup=""`).
+fn accepted_words(tag: &str, js_name: &str) -> Option<&'static [&'static str]> {
+    Some(match js_name {
+        "aria-atomic"
+        | "aria-busy"
+        | "aria-disabled"
+        | "aria-expanded"
+        | "aria-grabbed"
+        | "aria-hidden"
+        | "aria-modal"
+        | "aria-multiline"
+        | "aria-multiselectable"
+        | "aria-readonly"
+        | "aria-required"
+        | "aria-selected"
+        | "autoReverse"
+        | "draggable"
+        | "externalResourcesRequired"
+        | "preserveAlpha"
+        | "spellCheck" => &["true", "false"],
+        "aria-checked" | "aria-pressed" => &["true", "false", "mixed"],
+        "focusable" => &["true", "false", "auto"],
+        "contentEditable" => &["true", "false", "inherit", "plaintext-only"],
+        "aria-autocomplete" => &["none", "inline", "list", "both"],
+        "aria-current" => &["true", "false", "page", "step", "location", "date", "time"],
+        "aria-dropeffect" => &["none", "copy", "execute", "link", "move", "popup"],
+        "aria-haspopup" => &["true", "false", "menu", "listbox", "tree", "grid", "dialog"],
+        "aria-invalid" => &["true", "false", "grammar", "spelling"],
+        "aria-live" => &["off", "assertive", "polite"],
+        "aria-orientation" => &["horizontal", "vertical"],
+        "aria-relevant" => &[
+            "all",
+            "additions",
+            "removals",
+            "text",
+            "additions removals",
+            "additions text",
+            "removals additions",
+            "removals text",
+            "text additions",
+            "text removals",
+        ],
+        "aria-sort" => &["none", "ascending", "descending", "other"],
+        "closedby" => &["any", "closerequest", "none"],
+        "crossOrigin" => &["", "anonymous", "use-credentials"],
+        "decoding" => &["async", "auto", "sync"],
+        "enterKeyHint" => &["enter", "done", "go", "next", "previous", "search", "send"],
+        "fetchPriority" => &["high", "low", "auto"],
+        "inputMode" => &[
+            "none", "text", "tel", "url", "email", "numeric", "decimal", "search",
+        ],
+        "loading" => &["eager", "lazy"],
+        "popover" => &["", "auto", "manual", "hint"],
+        "popoverTargetAction" => &["toggle", "show", "hide"],
+        "referrerPolicy" => &[
+            "",
+            "no-referrer",
+            "no-referrer-when-downgrade",
+            "origin",
+            "origin-when-cross-origin",
+            "same-origin",
+            "strict-origin",
+            "strict-origin-when-cross-origin",
+            "unsafe-url",
+        ],
+        "translate" => &["yes", "no"],
+        "unselectable" => &["on", "off"],
+        "type" if tag == "button" => &["submit", "reset", "button"],
+        "type" if tag == "ol" => &["1", "a", "A", "i", "I"],
+        // SVG
+        "accumulate" => &["none", "sum"],
+        "additive" => &["replace", "sum"],
+        "alignmentBaseline" => &[
+            "auto",
+            "baseline",
+            "before-edge",
+            "text-before-edge",
+            "middle",
+            "central",
+            "after-edge",
+            "text-after-edge",
+            "ideographic",
+            "alphabetic",
+            "hanging",
+            "mathematical",
+            "inherit",
+        ],
+        "colorInterpolationFilters" => &["auto", "sRGB", "linearRGB", "inherit"],
+        "dominantBaseline" => &[
+            "auto",
+            "use-script",
+            "no-change",
+            "reset-size",
+            "ideographic",
+            "alphabetic",
+            "hanging",
+            "mathematical",
+            "central",
+            "middle",
+            "text-after-edge",
+            "text-before-edge",
+            "inherit",
+        ],
+        "fillRule" => &["nonzero", "evenodd", "inherit"],
+        "strokeLinecap" => &["butt", "round", "square", "inherit"],
+        "strokeLinejoin" => &["miter", "round", "bevel", "inherit"],
+        "textAnchor" => &["start", "middle", "end", "inherit"],
+        _ => return None,
+    })
+}
 
 /// Whether TSX types `name` on the intrinsic element `tag`: the global attributes plus the ones
 /// the element defines. Anything else would not type-check on an intrinsic element, so the caller
@@ -447,7 +912,7 @@ pub fn is_standard_html_attr(tag: &str, name: &str) -> bool {
         return true;
     }
     let own: &[&str] = match tag {
-        "a" | "area" => &[
+        "a" => &[
             "href",
             "target",
             "rel",
@@ -456,6 +921,15 @@ pub fn is_standard_html_attr(tag: &str, name: &str) -> bool {
             "type",
             "referrerpolicy",
             "ping",
+            "media",
+        ],
+        "area" => &[
+            "href",
+            "target",
+            "rel",
+            "download",
+            "hreflang",
+            "referrerpolicy",
             "media",
             "alt",
             "coords",
@@ -488,6 +962,9 @@ pub fn is_standard_html_attr(tag: &str, name: &str) -> bool {
             "width",
             "height",
             "crossorigin",
+            "controlslist",
+            "disablepictureinpicture",
+            "disableremoteplayback",
         ],
         "audio" => &[
             "src",
@@ -543,6 +1020,9 @@ pub fn is_standard_html_attr(tag: &str, name: &str) -> bool {
             "formmethod",
             "formnovalidate",
             "formtarget",
+            // Declared by the project itself (`Stats::commands`).
+            "command",
+            "commandfor",
         ],
         "textarea" => &[
             "name",
@@ -580,6 +1060,7 @@ pub fn is_standard_html_attr(tag: &str, name: &str) -> bool {
             "target",
             "autocomplete",
             "name",
+            "accept-charset",
         ],
         "fieldset" => &["disabled", "form", "name"],
         "output" => &["for", "form", "name"],
@@ -595,18 +1076,21 @@ pub fn is_standard_html_attr(tag: &str, name: &str) -> bool {
             "referrerpolicy",
             "sandbox",
         ],
-        "embed" | "object" => &["src", "type", "width", "height", "data", "name", "form"],
+        "embed" => &["src", "type", "width", "height"],
+        "object" => &["data", "type", "width", "height", "name", "form", "usemap"],
         "td" | "th" => &["colspan", "rowspan", "headers", "scope", "abbr"],
         "col" | "colgroup" => &["span"],
         "ol" => &["start", "reversed", "type"],
         "li" => &["value"],
         "time" => &["datetime"],
-        "blockquote" | "q" | "del" | "ins" => &["cite"],
+        "blockquote" | "q" => &["cite"],
+        "del" | "ins" => &["cite", "datetime"],
         "details" | "dialog" => &["open"],
-        "progress" | "meter" => &["value", "max", "min", "low", "high", "optimum"],
+        "progress" => &["value", "max"],
+        "meter" => &["value", "max", "min", "low", "high", "optimum", "form"],
         "canvas" => &["width", "height"],
         "html" => &["xmlns"],
-        "meta" => &["name", "content", "charset", "property"],
+        "meta" => &["name", "content", "charset", "property", "http-equiv"],
         _ => &[],
     };
     own.contains(&name)
@@ -628,6 +1112,10 @@ const GLOBAL_EXTRA: &[&str] = &[
     "itemid",
     "nonce",
     "is",
+    "autocorrect",
+    "popover",
+    "popovertarget",
+    "popovertargetaction",
 ];
 
 /// SVG props React's typings accept (camelCase JSX names). Others go through the spread.
@@ -844,9 +1332,24 @@ fn is_global_attr(name: &str) -> bool {
         || name.starts_with("data-")
 }
 
+/// Can the name stand in TypeScript by itself? A page can call things whatever it likes, also so
+/// that they would be code.
+pub fn is_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The same for the name of an attribute or a tag, which can hold hyphens.
+fn is_jsx_name(name: &str) -> bool {
+    !name.starts_with('-') && is_identifier(&name.replace('-', "_"))
+}
+
 /// The key React's `style` object uses for a CSS property (`clip-path` -> `clipPath`,
 /// `-webkit-x` -> `WebkitX`, `--custom` stays quoted as written).
-fn style_key(name: &str) -> String {
+pub fn style_key(name: &str) -> String {
     if name.starts_with("--") {
         return ts_string(name);
     }
@@ -865,23 +1368,14 @@ fn style_key(name: &str) -> String {
             out.push(c);
         }
     }
-    if out.chars().all(|c| c.is_alphanumeric()) {
-        out
-    } else {
-        ts_string(&out)
-    }
+    prop_key(&out)
 }
 
-fn prop_key(name: &str) -> String {
-    if name
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_alphabetic() || c == '_')
-        && name.chars().all(|c| c.is_alphanumeric() || c == '_')
-    {
-        name.to_owned()
-    } else {
-        ts_string(name)
+/// The key of an object, in quotes where it has to be.
+pub fn prop_key(name: &str) -> String {
+    match is_identifier(name) {
+        true => name.to_owned(),
+        false => ts_string(name),
     }
 }
 
@@ -924,6 +1418,8 @@ const BOOLEAN_ATTRS: &[&str] = &[
     "reversed",
     "default",
     "formnovalidate",
+    "disablepictureinpicture",
+    "disableremoteplayback",
 ];
 
 impl<'a> Jsx<'a> {
@@ -932,11 +1428,16 @@ impl<'a> Jsx<'a> {
             doc,
             style,
             urls: None,
+            marks: None,
             overrides: HashMap::new(),
             override_component: HashMap::new(),
             extra_attrs: HashMap::new(),
             text_slots: HashMap::new(),
             attr_slots: HashMap::new(),
+            inserts: HashMap::new(),
+            at_times: HashMap::new(),
+            placeless: BTreeSet::new(),
+            classes: HashMap::new(),
             state_classes: BTreeSet::new(),
             stats: Rc::new(RefCell::new(Stats::default())),
         }
@@ -961,8 +1462,35 @@ impl<'a> Jsx<'a> {
         self.translated_class(id, &classes)
     }
 
+    /// Everything that says how an element looks.
+    pub fn look(&self, id: NodeId) -> (String, String) {
+        let style = self.style.inline_style(id).unwrap_or_default();
+        (self.class_value(id), style)
+    }
+
+    /// Do scripts of the project write how far this line is drawn? Then its dashes are of this
+    /// element alone and stay in its style.
+    fn draws(&self, id: NodeId) -> bool {
+        let node = self.doc.node(id);
+        let mut around = self.doc.ancestors(id);
+        node.has_attr("data-motion")
+            || node.has_attr("data-shapes")
+            || around.any(|a| self.doc.node(a).has_attr("data-shapes"))
+    }
+
     fn translated_class(&self, id: NodeId, classes: &[String]) -> String {
-        translate_classes(self.style, self.doc, id, classes)
+        if let Some(own) = self.classes.get(&id) {
+            return own.clone();
+        }
+        let mut class = translate_classes(self.style, self.doc, id, classes);
+        let style = self.doc.node(id).attr("style").unwrap_or_default();
+        if style.contains("stroke-dash") && self.draws(id) {
+            class = without_dashes(&class);
+        }
+        match self.placeless.contains(&id) {
+            true => without_place(&class),
+            false => class,
+        }
     }
 
     /// The value of an attribute that points at an asset, mapped to where the project serves it.
@@ -993,16 +1521,18 @@ impl<'a> Jsx<'a> {
             if rewritten.iter().all(Option::is_none) {
                 return value.to_owned();
             }
+            // A size without a file would show as a broken picture at the widths that pick it.
             return candidates
                 .iter()
                 .zip(rewritten)
-                .map(|((url, descriptor), new)| {
-                    let url = new.unwrap_or_else(|| (*url).to_owned());
-                    if descriptor.is_empty() {
+                .filter_map(|((url, descriptor), new)| {
+                    let inline = url.starts_with("data:").then(|| (*url).to_owned());
+                    let url = new.or(inline)?;
+                    Some(if descriptor.is_empty() {
                         url
                     } else {
                         format!("{url} {descriptor}")
-                    }
+                    })
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -1012,16 +1542,150 @@ impl<'a> Jsx<'a> {
 
     /// Attributes of a plain markup node as TSX attribute strings: every captured class is kept.
     pub fn attributes(&self, id: NodeId, skip: &[&str]) -> Vec<String> {
-        self.attributes_impl(id, skip, false)
+        let all = self.attributes_impl(id, skip, false);
+        all.into_iter().map(|(a, _)| a).collect()
     }
 
     /// Attributes of a part of a Base UI composition: classes that encode a state the primitive
     /// now owns (`--active`, `is-open`, script-driven modifiers) are dropped and listed.
     pub fn part_attributes(&self, id: NodeId, skip: &[&str]) -> Vec<String> {
-        self.attributes_impl(id, skip, true)
+        let all = self.attributes_impl(id, skip, true);
+        all.into_iter().map(|(a, _)| a).collect()
     }
 
-    fn attributes_impl(&self, id: NodeId, skip: &[&str], drop_state: bool) -> Vec<String> {
+    /// [`Jsx::part_attributes`] for a part that renders the captured element in place of its own:
+    /// what goes on the part, and what only the captured element takes (`src`, `action`). The
+    /// part is typed after its own element and knows none of those but the ones in `props`.
+    pub fn rendered_attributes(
+        &self,
+        id: NodeId,
+        skip: &[&str],
+        props: &[&str],
+    ) -> (Vec<String>, Vec<String>) {
+        let all = self.attributes_impl(id, skip, true);
+        let (own, part): (Vec<_>, Vec<_>) = all
+            .into_iter()
+            .partition(|(_, own)| own.is_some_and(|name| !props.contains(&name)));
+        let text = |v: Vec<(String, Option<&str>)>| v.into_iter().map(|(a, _)| a).collect();
+        (text(part), text(own))
+    }
+
+    /// The prop an attribute of an element is written as. `None` for one that is not written.
+    pub fn prop(&self, id: NodeId, name: &str) -> Option<Prop> {
+        // Script of the page (`onclick="…"`): nothing of it runs here. The others mean something
+        // of their own to React.
+        if name.starts_with("on") || matches!(name, "children" | "key" | "ref") {
+            return None;
+        }
+        let n = self.doc.node(id);
+        let in_svg = n.tag == "svg" || self.in_svg(id);
+        let known = match in_svg {
+            true => svg_attr_name(name)?,
+            false => attr_name(name)?,
+        };
+        // React hands an attribute of a custom element on by the name it has here.
+        if n.tag.contains('-') && !in_svg && !is_global_attr(name) {
+            return Some(Prop::untyped(name));
+        }
+        let typed = match in_svg {
+            true => {
+                let element = TYPED_TAGS.contains(&n.tag.as_str());
+                is_typed_svg_prop(&known) && (element || is_global_attr(name))
+            }
+            false => known.contains('-') || is_standard_html_attr(&n.tag, name),
+        };
+        Some(match (n.tag.as_str(), name) {
+            // What a field holds in the capture is what it starts with.
+            ("input", "value") => Prop::typed("defaultValue".to_owned()),
+            ("input", "checked") => Prop::typed("defaultChecked".to_owned()),
+            _ if typed && is_jsx_name(&known) => Prop::typed(known),
+            _ => Prop::untyped(&known),
+        })
+    }
+
+    /// The prop an attribute is written as when its values differ, with each of them as
+    /// TypeScript (`None`: the element does not have the attribute then). Nothing when it is not
+    /// written.
+    pub fn prop_values(
+        &self,
+        id: NodeId,
+        name: &str,
+        values: &[Option<&str>],
+    ) -> Option<(Prop, Vec<String>)> {
+        let mut prop = self.prop(id, name)?;
+        let tag = self.doc.node(id).tag.as_str();
+        let number = |v: &str| v.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+        let is_number = NUMERIC_ATTRS.contains(&prop.name.as_str());
+        let words = accepted_words(tag, &prop.name);
+        let fits = |v: &&str| match is_number {
+            true => number(v).is_some(),
+            false => words.is_none_or(|all| all.contains(v)),
+        };
+        if !values.iter().flatten().all(fits) {
+            prop.typed = false;
+        }
+        let value = |value: &Option<&str>| match *value {
+            v if prop.typed && BOOLEAN_ATTRS.contains(&name) => {
+                v.is_some_and(|v| v != "false").to_string()
+            }
+            None => "undefined".to_owned(),
+            Some(_) if BOOLEAN_ATTRS.contains(&name) => "'true'".to_owned(),
+            Some(v @ ("true" | "false")) if prop.typed && name.starts_with("aria-") => v.to_owned(),
+            Some(v) if prop.typed && is_number => number(v).unwrap_or_default().to_string(),
+            Some(v) => ts_string(&self.rewrite_url(tag, name, v)),
+        };
+        let values = values.iter().map(value).collect();
+        Some((prop, values))
+    }
+
+    /// TypeScript for a text that the text node `id` holds at times, with the space the page shows
+    /// at either end of it.
+    pub fn text_value(&self, id: NodeId, text: &str) -> String {
+        let whitespace = self.doc.whitespace(id);
+        let mut shown = whitespace.shown(text);
+        if whitespace == Whitespace::Collapse && !shown.is_empty() {
+            if text.starts_with(ascii_ws) && self.inline_neighbour(id, false) {
+                shown.insert(0, ' ');
+            }
+            if text.ends_with(ascii_ws) && self.inline_neighbour(id, true) {
+                shown.push(' ');
+            }
+        }
+        ts_string(&shown)
+    }
+
+    /// The tag `id` is written with. A `<p>` that holds block content (built by script, which
+    /// allows it) cannot be written as HTML: the parser closes it at the first block child and
+    /// hydration fails. It is a `div` instead.
+    pub fn tag(&self, id: NodeId) -> String {
+        let tag = &self.doc.node(id).tag;
+        if tag == "p" && self.holds_block(id) {
+            return "div".to_owned();
+        }
+        // A name of the page's own that would be code. What the browser does not know is as good
+        // as a `span` to it.
+        if !(is_jsx_name(tag) && tag.starts_with(|c: char| c.is_ascii_lowercase())) {
+            return if self.in_svg(id) { "g" } else { "span" }.to_owned();
+        }
+        if !TYPED_TAGS.contains(&tag.as_str()) {
+            self.stats.borrow_mut().custom_elements.insert(tag.clone());
+        }
+        tag.clone()
+    }
+
+    fn in_svg(&self, id: NodeId) -> bool {
+        self.doc
+            .ancestors(id)
+            .any(|a| self.doc.node(a).tag == "svg")
+    }
+
+    /// Each attribute with its captured name, when only elements of this tag take it.
+    fn attributes_impl(
+        &self,
+        id: NodeId,
+        skip: &[&str],
+        drop_state: bool,
+    ) -> Vec<(String, Option<&'a str>)> {
         let n = self.doc.node(id);
         let mut out = Vec::new();
         let mut custom: Vec<String> = Vec::new();
@@ -1038,7 +1702,7 @@ impl<'a> Jsx<'a> {
         }
         let cn = self.translated_class(id, &classes);
         if !cn.is_empty() {
-            out.push(format!("className={}", attr_value(&cn)));
+            out.push((format!("className={}", attr_value(&cn)), None));
         }
         for (name, value) in &n.attrs {
             if matches!(name.as_str(), "class" | "data-component") || skip.contains(&name.as_str())
@@ -1046,87 +1710,98 @@ impl<'a> Jsx<'a> {
                 continue;
             }
             if name == "style" {
-                if self.style.translates_inline_styles() {
+                let own = self.style.inline_style(id);
+                let dashes = if self.draws(id) {
+                    dashes_of(value)
+                } else {
+                    Vec::new()
+                };
+                if self.style.translates_inline_styles() && own.is_none() && dashes.is_empty() {
                     continue;
                 }
-                let (kept, _) = inline_style_props(value);
+                let known = match own.is_none() && self.style.translates_inline_styles() {
+                    true => "",
+                    false => own.as_ref().unwrap_or(value),
+                };
+                let (mut kept, _) = inline_style_props(known);
+                kept.retain(|(name, _)| !dashes.iter().any(|(drawn, _)| drawn == name));
+                kept.extend(dashes);
+                if self.placeless.contains(&id) {
+                    kept.retain(|(name, value)| !is_place(name, value));
+                }
                 if kept.is_empty() {
                     self.stats.borrow_mut().inline_style_attributes_dropped += 1;
                 } else {
                     let body = kept
                         .iter()
-                        .map(|(k, v)| format!("{}: {}", style_key(k), ts_string(v)))
+                        .map(|(k, v)| {
+                            let v = map_css(v, |url| self.urls.and_then(|map| map(url)));
+                            format!("{}: {}", style_key(k), ts_string(&v))
+                        })
                         .collect::<Vec<_>>()
                         .join(", ");
-                    out.push(format!("style={{{{ {body} }} as React.CSSProperties}}"));
+                    out.push((
+                        format!("style={{{{ {body} }} as React.CSSProperties}}"),
+                        None,
+                    ));
                 }
                 continue;
             }
+            let own = Some(name.as_str())
+                .filter(|n| !n.contains('-') && !is_global_attr(n) && !GLOBAL_EXTRA.contains(n));
             if let Some(slot) = self.attr_slots.get(&(id, name.clone())) {
-                out.push(slot.clone());
+                if !slot.is_empty() {
+                    out.push((slot.clone(), own));
+                }
                 continue;
             }
-            let in_svg = n.tag == "svg"
-                || self
-                    .doc
-                    .ancestors(id)
-                    .any(|a| self.doc.node(a).tag == "svg");
-            let Some(js_name) = (if in_svg {
-                svg_attr_name(name)
-            } else {
-                attr_name(name)
-            }) else {
+            let Some(Prop {
+                name: js_name,
+                typed,
+            }) = self.prop(id, name)
+            else {
                 continue;
             };
-            // A name that is neither standard HTML nor hyphenated cannot be typed on an
-            // intrinsic element: carry it through an object spread instead of dropping it.
-            let custom_element = n.tag.contains('-') && !in_svg;
-            let untyped_here = custom_element && !is_global_attr(name);
-            // Names TSX cannot write as an attribute (`:class`, `@click`, `xml:lang` on HTML) and
-            // numeric props whose captured value is not an integer cannot be typed either.
-            let numeric_misfit = NUMERIC_ATTRS.contains(&js_name.as_str())
-                && !in_svg
-                && value.trim().parse::<i64>().is_err();
-            if untyped_here
-                || numeric_misfit
-                || (in_svg && !is_typed_svg_prop(&js_name))
-                || (!in_svg
-                    && (name.starts_with([':', '@'])
-                        || (name.contains(':') && !name.starts_with("xlink:"))
-                        || (!name.contains('-')
-                            && !name.contains(':')
-                            && !is_standard_html_attr(n.tag.as_str(), name))))
-            {
-                custom.push(format!("{}: {}", prop_key(name), ts_string(value)));
+            // Values React's types do not accept cannot be typed, either.
+            let numeric = NUMERIC_ATTRS.contains(&js_name.as_str());
+            let number = value.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+            let misfit = numeric && number.is_none()
+                || accepted_words(&n.tag, &js_name).is_some_and(|w| !w.contains(&value.as_str()));
+            if !typed || misfit {
+                // React leaves out an attribute that is on or off when it is empty, except on a
+                // custom element.
+                let as_it_is = n.tag.contains('-') && !is_global_attr(name);
+                let value = match !as_it_is && BOOLEAN_ATTRS.contains(&name.as_str()) {
+                    true => "true",
+                    false => value,
+                };
+                custom.push(format!("{}: {}", prop_key(&js_name), ts_string(value)));
                 continue;
+            }
+            if matches!(name.as_str(), "command" | "commandfor") {
+                self.stats.borrow_mut().commands = true;
             }
             let value = &self.rewrite_url(n.tag.as_str(), name, value);
-            // A captured form value is the initial value, not a controlled one.
-            let js_name = match (n.tag.as_str(), name.as_str()) {
-                ("input", "value") => "defaultValue".to_owned(),
-                ("input", "checked") => "defaultChecked".to_owned(),
-                _ => js_name,
-            };
-            if BOOLEAN_ATTRS.contains(&name.as_str()) {
-                out.push(js_name);
-            } else if NUMERIC_ATTRS.contains(&js_name.as_str())
-                && value.trim().parse::<i64>().is_ok()
-            {
-                out.push(format!("{js_name}={{{}}}", value.trim()));
+            let written = if BOOLEAN_ATTRS.contains(&name.as_str()) {
+                js_name
+            } else if let Some(number) = number.filter(|_| numeric) {
+                format!("{js_name}={{{number}}}")
             } else {
-                out.push(format!("{js_name}={}", attr_value(value)));
-            }
+                format!("{js_name}={}", attr_value(value))
+            };
+            out.push((written, own));
         }
         if !custom.is_empty() {
             self.stats.borrow_mut().custom_attributes += custom.len();
             // Typed as a string record so a prop React knows with another type cannot clash.
-            out.push(format!(
+            let spread = format!(
                 "{{...({{ {} }} as Record<string, string>)}}",
                 custom.join(", ")
-            ));
+            );
+            out.push((spread, None));
         }
         if let Some(extra) = self.extra_attrs.get(&id) {
-            out.extend(extra.iter().cloned());
+            out.extend(extra.iter().map(|a| (a.clone(), None)));
         }
         out
     }
@@ -1160,11 +1835,91 @@ impl<'a> Jsx<'a> {
         None
     }
 
-    /// Whitespace is significant inside `pre` and `textarea`.
-    fn verbatim(&self, id: NodeId) -> bool {
-        self.doc
-            .ancestors(id)
-            .any(|a| matches!(self.doc.node(a).tag.as_str(), "pre" | "textarea"))
+    /// Does a text node of nothing but spaces and line breaks show? One that keeps them does;
+    /// one that collapses them is a space between two inline neighbours (also in their accessible
+    /// name) and nothing between blocks.
+    fn blank_shows(&self, id: NodeId, text: &str) -> bool {
+        let shown_by = |p| !self.shows_no_blanks(p);
+        !text.is_empty()
+            && self.doc.node(id).parent.is_none_or(shown_by)
+            && match self.doc.whitespace(id) {
+                Whitespace::Keep => true,
+                Whitespace::KeepBreaks if text.contains('\n') => true,
+                _ => self.inline_neighbour(id, false) && self.inline_neighbour(id, true),
+            }
+    }
+
+    /// The text that starts with the text node `id`: scripts often split one text into several
+    /// nodes (`$`, `10`, `.50`), and lines of JSX of their own would put spaces in between.
+    /// `None` for a node that an earlier one already speaks for.
+    fn whole_text(&self, id: NodeId) -> Option<String> {
+        let siblings = match self.doc.node(id).parent {
+            Some(p) => self.doc.node(p).children.as_slice(),
+            None => &[id],
+        };
+        let at = siblings.iter().position(|s| *s == id)?;
+        let text = |s: &NodeId| {
+            let text = self.doc.node(*s).text.as_deref();
+            let own = self.text_slots.contains_key(s) || self.at_times.contains_key(s);
+            text.filter(|_| !own)
+        };
+        let written = |s: &&NodeId| {
+            self.doc.node(**s).text.is_some()
+                || match self.overrides.get(*s) {
+                    Some(jsx) => !jsx.is_empty(),
+                    None => self.dropped(**s).is_none(),
+                }
+        };
+        let before = siblings[..at].iter().rev().find(written);
+        if before.is_some_and(|s| text(s).is_some()) {
+            return None;
+        }
+        Some(
+            siblings[at..]
+                .iter()
+                .filter(written)
+                .map_while(text)
+                .collect(),
+        )
+    }
+
+    /// What a text node writes: its slot, or the text that starts with it. `None` when nothing
+    /// is to be written here.
+    fn text_line(&self, id: NodeId) -> Option<String> {
+        match self.text_slots.get(&id) {
+            Some(slot) => Some(slot.clone()).filter(|s| !s.is_empty()),
+            None => self.text(id, &self.whole_text(id)?),
+        }
+    }
+
+    /// A text as JSX, or `None` when it shows nothing.
+    fn text(&self, id: NodeId, text: &str) -> Option<String> {
+        let whitespace = self.doc.whitespace(id);
+        if is_blank(text) {
+            return self.blank_shows(id, text).then(|| {
+                let shown = whitespace.shown(text);
+                let blank = if shown.is_empty() { " " } else { &shown };
+                format!("{{{}}}", ts_string(blank))
+            });
+        }
+        Some(text_jsx(text, whitespace))
+    }
+
+    /// Let `slot` (`{title}`) stand for the text run that starts at `first`, with the space the
+    /// page shows at either end of it. Kept whitespace is part of the value.
+    pub fn slot_text(&mut self, first: NodeId, slot: &str) {
+        let run = self.doc.text_run(first);
+        let raw = self.doc.run_text(&run);
+        let collapses = self.doc.whitespace(first) == Whitespace::Collapse;
+        let space = |shown: bool| if collapses && shown { "{' '}" } else { "" };
+        let before = raw.starts_with(ascii_ws) && self.inline_neighbour(first, false);
+        let after = raw.ends_with(ascii_ws)
+            && self.inline_neighbour(run.last().copied().unwrap_or(first), true);
+        let jsx = format!("{}{slot}{}", space(before), space(after));
+        for rest in run {
+            self.text_slots.insert(rest, String::new());
+        }
+        self.text_slots.insert(first, jsx);
     }
 
     pub fn render(&self, id: NodeId, indent: usize) -> String {
@@ -1179,11 +1934,109 @@ impl<'a> Jsx<'a> {
 
     /// Children of `id` rendered one per line at `indent`.
     pub fn children(&self, id: NodeId, indent: usize) -> String {
+        let count = self.doc.node(id).children.len();
+        self.some_children(id, 0..count, indent)
+    }
+
+    /// Those of them at these places, with what is inserted around them.
+    pub fn some_children(&self, id: NodeId, places: Range<usize>, indent: usize) -> String {
         let mut out = String::new();
-        for &c in &self.doc.node(id).children {
-            self.node(c, indent, &mut out);
+        let first = self.doc.node(id).children.get(places.start).copied();
+        self.inserted(id, first, indent, &mut out);
+        out + &self.next_children(id, places, indent)
+    }
+
+    /// The same after others that are written with what is inserted behind them.
+    pub fn next_children(&self, id: NodeId, places: Range<usize>, indent: usize) -> String {
+        let mut out = String::new();
+        let children = &self.doc.node(id).children;
+        for at in places {
+            self.node(children[at], indent, &mut out);
+            self.inserted(id, children.get(at + 1).copied(), indent, &mut out);
         }
         out
+    }
+
+    fn inserted(&self, id: NodeId, before: Option<NodeId>, indent: usize, out: &mut String) {
+        for insert in self.inserts.get(&(id, before)).into_iter().flatten() {
+            match insert {
+                Insert::Markup(jsx) => out.push_str(&indented(jsx, indent)),
+                Insert::Node(node) => self.itself(*node, indent, out),
+                Insert::While(is, node) => self.either([is, ""], [Some(*node), None], indent, out),
+            }
+        }
+    }
+
+    /// The first of two nodes while the first of two expressions is true, the other one while the
+    /// second is. A node that shows nothing is as good as none.
+    fn either(
+        &self,
+        [is, is_not]: [&str; 2],
+        [one, other]: [Option<NodeId>; 2],
+        indent: usize,
+        out: &mut String,
+    ) {
+        let of = |node: Option<NodeId>| self.expression(node?, indent);
+        let written = match (of(one), of(other)) {
+            (Some(one), Some(other)) => format!("{is} ? {one} : {other}"),
+            (Some(one), None) => format!("{is} && {one}"),
+            (None, Some(other)) => format!("{is_not} && {other}"),
+            (None, None) => return,
+        };
+        out.push_str(&format!("{}{{{written}}}\n", Self::pad(indent)));
+    }
+
+    /// A node as TypeScript: a text as a string, an element in brackets. `None` when it shows
+    /// nothing.
+    fn expression(&self, id: NodeId, indent: usize) -> Option<String> {
+        if let Some(text) = &self.doc.node(id).text {
+            return match self.text_slots.get(&id) {
+                Some(slot) => (!slot.is_empty()).then(|| format!("<>{slot}</>")),
+                None => Some(self.text_value(id, text)).filter(|t| t != "''"),
+            };
+        }
+        let mut markup = String::new();
+        self.itself(id, indent + 1, &mut markup);
+        let markup = one_element(markup, indent + 1);
+        (!markup.is_empty()).then(|| format!("(\n{markup}{})", Self::pad(indent)))
+    }
+
+    /// Whitespace between table structure, in a flex or grid container, among options or in an svg
+    /// is not rendered, whatever `white-space` says.
+    fn shows_no_blanks(&self, id: NodeId) -> bool {
+        let n = self.doc.node(id);
+        let structure = |d: &str| {
+            d.contains("flex")
+                || d.contains("grid")
+                || (d.starts_with("table") && !matches!(d, "table-cell" | "table-caption"))
+        };
+        n.tag == "svg"
+            || self.in_svg(id)
+            || matches!(
+                n.tag.as_str(),
+                "table" | "tbody" | "thead" | "tfoot" | "tr" | "colgroup" | "select" | "optgroup"
+            )
+            || n.style("display").is_some_and(structure)
+    }
+
+    /// What stands in an element beside `id`, with its place there. One that a control adds stands
+    /// among what the page has then.
+    fn beside(&self, id: NodeId) -> Option<(Cow<'a, [NodeId]>, usize)> {
+        let parent = self.doc.node(id).parent?;
+        let children = &self.doc.node(parent).children;
+        if let Some(at) = children.iter().position(|c| *c == id) {
+            return Some((Cow::Borrowed(children), at));
+        }
+        let state = &self.doc.states()[self.doc.added_by(id)?];
+        let stays = children.iter().filter(|c| !state.removed.contains(c));
+        let mut all: Vec<NodeId> = stays.copied().collect();
+        let here = |n: NodeId| self.doc.node(n).parent == Some(parent);
+        for added in state.added.iter().filter(|a| here(a.node)) {
+            let next = all.iter().position(|c| Some(*c) == added.before);
+            all.insert(next.unwrap_or(all.len()), added.node);
+        }
+        let at = all.iter().position(|c| *c == id)?;
+        Some((Cow::Owned(all), at))
     }
 
     /// Is the sibling before (or after) `id` rendered inline (text, or an element that is not a
@@ -1195,46 +2048,13 @@ impl<'a> Jsx<'a> {
                 return false;
             };
             let p = self.doc.node(parent);
-            // Whitespace between table structure, in a flex or grid container or in an svg is
-            // not rendered.
-            let table_structure = |d: &str| {
-                matches!(
-                    d,
-                    "table"
-                        | "table-row"
-                        | "table-row-group"
-                        | "table-header-group"
-                        | "table-footer-group"
-                        | "table-column"
-                        | "table-column-group"
-                )
-            };
-            if p.tag == "svg"
-                || self
-                    .doc
-                    .ancestors(at_node)
-                    .any(|a| self.doc.node(a).tag == "svg")
-                || matches!(
-                    p.tag.as_str(),
-                    "table"
-                        | "tbody"
-                        | "thead"
-                        | "tfoot"
-                        | "tr"
-                        | "colgroup"
-                        | "select"
-                        | "optgroup"
-                        | "ul"
-                        | "ol"
-                )
-                || p.style("display").is_some_and(|d| {
-                    d.contains("flex") || d.contains("grid") || table_structure(d) || d == "none"
-                })
+            if matches!(p.tag.as_str(), "ul" | "ol")
+                || p.style("display") == Some("none")
+                || self.shows_no_blanks(parent)
             {
                 return false;
             }
-            let kids = &p.children;
-            let Some(at) = kids.iter().position(|k| *k == at_node) else {
+            let Some((kids, at)) = self.beside(at_node) else {
                 return false;
             };
             let mut sibs: Box<dyn Iterator<Item = &NodeId>> = if after {
@@ -1245,9 +2065,12 @@ impl<'a> Jsx<'a> {
             let found = sibs.find_map(|k| {
                 let c = self.doc.node(*k);
                 if let Some(t) = &c.text {
-                    return (!t.trim().is_empty()).then_some(true);
+                    return (!is_blank(t)).then_some(true);
                 }
-                if self.dropped(*k).is_some() {
+                // What has no box, or one outside the flow, does not part the text around it.
+                let apart = c.style("display") == Some("none")
+                    || matches!(c.style("position"), Some("absolute" | "fixed"));
+                if apart || self.dropped(*k).is_some() {
                     return None;
                 }
                 Some(match c.style("display") {
@@ -1278,6 +2101,14 @@ impl<'a> Jsx<'a> {
     }
 
     fn node(&self, id: NodeId, indent: usize, out: &mut String) {
+        match self.at_times.get(&id) {
+            Some(at) => self.either([&at.gone, &at.there], [at.instead, Some(id)], indent, out),
+            None => self.itself(id, indent, out),
+        }
+    }
+
+    /// A node as if it were there all the time.
+    fn itself(&self, id: NodeId, indent: usize, out: &mut String) {
         let n = self.doc.node(id);
         if indent > MAX_DEPTH {
             out.push_str(&format!(
@@ -1287,30 +2118,10 @@ impl<'a> Jsx<'a> {
             return;
         }
         let pad = Self::pad(indent);
-        if let Some(text) = &n.text {
-            if let Some(slot) = self.text_slots.get(&id) {
-                out.push_str(&format!("{pad}{slot}\n"));
-                return;
+        if n.text.is_some() {
+            if let Some(line) = self.text_line(id) {
+                out.push_str(&format!("{pad}{line}\n"));
             }
-            if self.verbatim(id) {
-                if !text.is_empty() {
-                    out.push_str(&format!("{pad}{{{}}}\n", ts_string(text)));
-                }
-                return;
-            }
-            let t = collapse_ws(text);
-            if t.is_empty() {
-                // Whitespace between two inline neighbours is a space in the rendered text (and in
-                // accessible names); between blocks it is nothing.
-                if !text.is_empty()
-                    && self.inline_neighbour(id, false)
-                    && self.inline_neighbour(id, true)
-                {
-                    out.push_str(&format!("{pad}{{' '}}\n"));
-                }
-                return;
-            }
-            out.push_str(&format!("{pad}{}\n", text_with_boundaries(text, &t)));
             return;
         }
         if let Some(o) = self.overrides.get(&id) {
@@ -1318,9 +2129,7 @@ impl<'a> Jsx<'a> {
             if let Some(c) = self.override_component.get(&id) {
                 self.stats.borrow_mut().used_components.insert(c.clone());
             }
-            for line in o.lines() {
-                out.push_str(&format!("{pad}{line}\n"));
-            }
+            out.push_str(&indented(o, indent));
             return;
         }
         if let Some(reason) = self.dropped(id) {
@@ -1336,22 +2145,23 @@ impl<'a> Jsx<'a> {
         if n.tag == "svg" {
             self.stats.borrow_mut().svg_subtrees += 1;
         }
-        // A `<p>` that holds block content (built by script, which allows it) cannot be written
-        // as HTML: the parser closes it at the first block child and hydration fails. It is a
-        // `div` with the paragraph role instead.
-        let misnested = n.tag == "p" && self.holds_block(id);
-        let tag = if misnested { &"div".to_owned() } else { &n.tag };
-        if tag.contains('-')
-            && !self
-                .doc
-                .ancestors(id)
-                .any(|a| self.doc.node(a).tag == "svg")
-        {
-            self.stats.borrow_mut().custom_elements.insert(tag.clone());
-        }
+        let tag = &self.tag(id);
         let mut attrs = self.attributes(id, &[]);
-        if misnested && !n.has_attr("role") {
+        if n.tag == "p" && tag != "p" && !n.has_attr("role") {
             attrs.push("role=\"paragraph\"".to_owned());
+        }
+        // React takes the text of a field as a prop, and every character of it counts.
+        if tag == "textarea" {
+            let value = self.doc.run_text(&n.children);
+            if !value.is_empty() {
+                attrs.push(format!("defaultValue={}", attr_value(&value)));
+            }
+        }
+        if let Some(page) = self.marks {
+            attrs.push(prop(
+                crate::semantic::project::MARK,
+                &format!("{page}:{id}"),
+            ));
         }
         let open = if attrs.is_empty() {
             format!("<{tag}")
@@ -1368,16 +2178,19 @@ impl<'a> Jsx<'a> {
             )
         };
         // An iframe's content document is not part of this document: never descend into it.
-        let kids: Vec<NodeId> = if tag == "iframe" {
+        let kids: Vec<NodeId> = if matches!(tag.as_str(), "iframe" | "textarea") {
             Vec::new()
         } else {
             n.children.clone()
         };
-        let meaningful = kids.iter().any(|k| {
-            let c = self.doc.node(*k);
-            c.text.as_deref().is_some_and(|t| !t.trim().is_empty())
-                || (c.is_element() && self.dropped(*k).is_none())
-        });
+        let has_inserts = self.inserts.keys().any(|(parent, _)| *parent == id);
+        let at_times = kids.iter().any(|k| self.at_times.contains_key(k));
+        let meaningful = has_inserts
+            || at_times
+            || kids.iter().any(|k| match self.doc.node(*k).is_element() {
+                true => self.dropped(*k).is_none(),
+                false => self.text_line(*k).is_some(),
+            });
         if (VOID.contains(&tag.as_str()) || !meaningful)
             && (VOID.contains(&tag.as_str())
                 || tag == "path"
@@ -1388,33 +2201,56 @@ impl<'a> Jsx<'a> {
             out.push_str(&format!("{pad}{open} />\n"));
             return;
         }
-        // Single short text child stays on one line.
-        if kids.len() == 1 {
-            if let Some(slot) = self.text_slots.get(&kids[0])
-                && !open.contains('\n')
+        // A single short text stays on the line of its element.
+        let texts = kids.iter().all(|k| self.doc.node(*k).text.is_some());
+        let only_text = texts && !has_inserts && !at_times;
+        if !open.contains('\n') && only_text {
+            let short = |k: NodeId| match self.whole_text(k) {
+                Some(t) => self.doc.whitespace(k).shown(&t).len() < 60,
+                None => self.text_slots.contains_key(&k),
+            };
+            let lines: Vec<(NodeId, String)> = kids
+                .iter()
+                .filter_map(|k| Some((*k, self.text_line(*k)?)))
+                .collect();
+            if let [(k, line)] = &lines[..]
+                && short(*k)
             {
-                out.push_str(&format!("{pad}{open}>{slot}</{tag}>\n"));
+                out.push_str(&format!("{pad}{open}>{line}</{tag}>\n"));
                 return;
-            }
-            if let Some(t) = &self.doc.node(kids[0]).text
-                && !self.verbatim(kids[0])
-            {
-                let collapsed = collapse_ws(t);
-                if collapsed.len() < 60 && !open.contains('\n') && !collapsed.is_empty() {
-                    out.push_str(&format!(
-                        "{pad}{open}>{}</{tag}>\n",
-                        text_with_boundaries(t, &collapsed)
-                    ));
-                    return;
-                }
             }
         }
         out.push_str(&format!("{pad}{open}>\n"));
-        for k in kids {
-            self.node(k, indent + 1, out);
-        }
+        out.push_str(&self.children(id, indent + 1));
         out.push_str(&format!("{pad}</{tag}>\n"));
     }
+}
+
+/// Markup so many levels further in.
+pub fn indented(markup: &str, levels: usize) -> String {
+    let pad = "  ".repeat(levels);
+    let line = |l: &str| match l.is_empty() {
+        true => "\n".to_owned(),
+        false => format!("{pad}{l}\n"),
+    };
+    markup.lines().map(line).collect()
+}
+
+/// Markup written at an indent as the one element that TypeScript takes for a value: a fragment
+/// goes around several, and around what is an expression itself.
+pub fn one_element(markup: String, indent: usize) -> String {
+    let pad = "  ".repeat(indent);
+    // Lines at its own indent that begin something; the last line of an expression does not.
+    let begins = |l: &&str| {
+        let line = l.strip_prefix(&pad).unwrap_or(l);
+        let ends = ["</", "/>", ">", ")", " "];
+        !line.is_empty() && !ends.iter().any(|e| line.starts_with(e))
+    };
+    let all = markup.lines().filter(begins).count();
+    if all == 0 || all == 1 && markup.trim_start().starts_with('<') {
+        return markup;
+    }
+    format!("{pad}<>\n{}{pad}</>\n", indented(&markup, 1))
 }
 
 /// Props for a document element (`html`, `body`) as JSX property names and string values.
@@ -1448,4 +2284,19 @@ pub fn element_props(
         props.push((js, value.clone()));
     }
     (props, dropped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_class_string_loses_its_place() {
+        assert_eq!(
+            without_place(
+                "fixed left-0 top-0 z-50 [transform:translate(4px,_8px)] min-w-max md:-left-2 md:[left:12px] group-data-[side=top]/note:top-2 flex -translate-x-1/2 hover:underline"
+            ),
+            "z-50 flex hover:underline"
+        );
+    }
 }

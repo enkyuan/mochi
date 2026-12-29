@@ -541,7 +541,7 @@ struct DocumentCapture {
 /// Constructs that hide those from a text check (namespace prefixes, character
 /// references, DTD entities, XSLT, CSS escapes, non-UTF-8 encodings) are refused
 /// too. Such files are refused (and reported) instead of rewritten.
-fn svg_hazard(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn svg_hazard(bytes: &[u8]) -> Option<&'static str> {
     static HAZARDS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         [
             // A namespace prefix (`<svg:script>`, `<h:script>`) names the same element.
@@ -1534,7 +1534,8 @@ fn generate(
             continue;
         }
         let parsed = Url::parse(url)?;
-        let extension = Path::new(parsed.path())
+        let source = asset.local_path.as_ref().context("asset path missing")?;
+        let extension = Path::new(source)
             .extension()
             .and_then(|s| s.to_str())
             .unwrap_or("")
@@ -1559,7 +1560,6 @@ fn generate(
                 .note_detail("asset_not_passive_image_or_font", url.as_str());
             continue;
         }
-        let source = asset.local_path.as_ref().context("asset path missing")?;
         let bytes = read(&root, Path::new(source), 64 * 1024 * 1024)?;
         let digest = fingerprint(&bytes);
         ensure!(

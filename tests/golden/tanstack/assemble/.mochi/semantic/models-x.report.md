@@ -6,7 +6,7 @@
 - controls: 5 (2 bound to a Base UI primitive, 2 of them not `Button`; 3 native links; 0 unrecognized)
 - by primitive: {Collapsible: 1, Toggle: 1}
 - scripts: 1 bundle files loaded, 0 ambiguous DOM<->script links, parse failures: [], skipped: [("app.js", "listed as a resource but not present under site/")]
-- repeated groups: 1 (1 extractable with semantic names); emitted components: 3; patterns skipped: 0
+- repeated groups: 1 (1 extractable with semantic names); emitted components: 2; patterns skipped: 0
 
 ## Recognized patterns
 
@@ -47,7 +47,6 @@ Near-duplicate sibling pairs (small tree edit distance, not extracted): 0
 
 ## Emitted
 
-- `src/components/models-x/person-card.tsx` ← 3 repeated instances of PersonCard; props: href, alt, src, title, description
 - `src/components/models-x/sound-toggle.tsx` ← match 0 (Toggle), no data module; name from root class `sound`
 - `src/components/models-x/plans-collapsible.tsx` ← match 1 (Collapsible), no data module; name from root class `plans`
 

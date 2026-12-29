@@ -3,7 +3,7 @@
 //! `public/`. The asset resolver records what it was asked to copy; this records what the output
 //! actually points at, so a reference that bypassed the resolver is counted as not copied instead
 //! of being reported as complete.
-use super::assets::css_urls;
+use crate::references::css_urls;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::StringLiteral;
 use oxc_ast_visit::{Visit, walk};

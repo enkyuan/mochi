@@ -26,7 +26,7 @@ export function NavSheet() {
       <DialogTrigger
         className="nav-trigger"
         aria-label={open ? 'Close menu' : 'Open menu'}
-       />
+      />
       <DialogPortal keepMounted>
         <DialogPopup
           className="nav-sheet"

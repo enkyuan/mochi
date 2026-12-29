@@ -231,6 +231,35 @@ fn native_markup_import_targets_require_exact_query_response_receipts() {
     );
 }
 
+/// A loader that answers by query string has no file at its path.
+#[test]
+fn a_native_module_is_found_by_the_address_that_answered() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("capture");
+    std::fs::create_dir(&root).unwrap();
+    source_fixture::fixture(&root, 1, 1);
+    let site = root.join("site");
+    for directory in ["catalog", ".mochi-source", ".mochi-responses"] {
+        std::fs::create_dir(site.join(directory)).unwrap();
+    }
+    std::fs::write(
+        site.join("catalog/index.html"),
+        "<x-hi></x-hi><script type=module src='/load.php?m=site'></script>",
+    )
+    .unwrap();
+    let module = "customElements.define('x-hi',class extends HTMLElement{})";
+    std::fs::write(site.join("load.php-0123.js"), module).unwrap();
+    let url = "https://example.test/load.php?m=site";
+    let receipt = format!("{}.blob", mochi::cache::fingerprint(url.as_bytes()));
+    std::fs::write(site.join(".mochi-source").join(receipt), module).unwrap();
+    let index = json!({"schema_version": 1, "responses": {"/load.php?m=site": {
+        "file": "load.php-0123.js", "content_type": "text/javascript", "sha256": ""}}});
+    std::fs::write(site.join(".mochi-responses/index.json"), index.to_string()).unwrap();
+    let model = project::build(&root).unwrap();
+    let recovery = recover::plan(&root, &model, &BTreeSet::from(["/catalog".into()])).unwrap();
+    assert!(recovery.files.values().any(|file| file.contains("x-hi")));
+}
+
 fn files(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     walkdir::WalkDir::new(root)
         .into_iter()

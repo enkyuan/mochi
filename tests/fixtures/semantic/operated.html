@@ -1,0 +1,28 @@
+<body id="page">
+<header>
+<nav id="nav" aria-label="Main"><button type="button" id="products">Products</button><button type="button" id="company">Company</button><a href="/pricing">Prices</a><div class="panel" id="panel" css="position: absolute; height: 0px" box="0 40 1000 0"><div id="inner"></div></div></nav>
+</header>
+<main>
+<div class="sort" id="sort-box"><button type="button" id="sort" aria-haspopup="listbox" aria-expanded="false" aria-label="Sort by"><span>Latest</span></button></div>
+<div role="radiogroup" id="view" aria-label="View"><button type="button" role="radio" aria-checked="true" tabindex="0">Rows</button><button type="button" role="radio" id="tiles" aria-checked="false" tabindex="-1">Tiles</button></div>
+<ol class="list list--rows" id="list"><li>One</li><li>Two</li></ol>
+<div class="actions" id="row">
+<button type="button" id="actions" aria-haspopup="menu" aria-expanded="false">Actions</button>
+<div class="holder" id="holder"><button type="button" id="filter" aria-haspopup="menu" aria-expanded="false" aria-controls="filter-menu">Filter</button><div role="menu" id="filter-menu" hidden css="display: none; position: absolute"><a role="menuitem" href="/new">New</a><button type="button" role="menuitemcheckbox" aria-checked="false">Sold</button><hr role="separator"><button type="button" role="menuitem">Reset</button></div></div>
+<button type="button" id="what" aria-expanded="false" box="100 200 80 40">What is this?</button>
+<button type="button" id="help" aria-label="Help">?</button>
+</div>
+<div role="menubar" id="document" aria-label="Document"><div id="file-box"><button type="button" role="menuitem" id="file" aria-haspopup="menu" aria-expanded="false">File</button></div><div id="edit-box"><button type="button" role="menuitem" id="edit" aria-haspopup="menu" aria-expanded="false">Edit</button></div></div>
+<section id="code" aria-label="Code">
+<div role="tablist" id="frameworks" aria-label="Framework"><button type="button" role="tab" id="react" aria-selected="true" aria-controls="sample">React</button><button type="button" role="tab" id="vue" aria-selected="false" aria-controls="sample" tabindex="-1">Vue</button><button type="button" role="tab" id="solid" aria-selected="false" aria-controls="sample" tabindex="-1">Solid</button></div>
+<div role="tabpanel" id="sample" aria-labelledby="react"><pre><code>import Button from <b id="from">'./Button.jsx'</b></code></pre><button type="button" id="copy" title="Copy to clipboard"><span></span></button><p class="copied" id="copied" data-visible="false" aria-hidden="true">Copied!</p></div>
+</section>
+<form><div id="country-box"><input type="text" role="combobox" id="country" name="country" aria-autocomplete="list" aria-expanded="false" aria-label="Country"></div>
+<div class="row"><label for="email">Email</label><input type="email" id="email" name="email" aria-describedby="hint"><p id="hint">Only for the receipt.</p></div>
+<button type="button" role="checkbox" id="terms" aria-checked="false" aria-label="I accept the terms"></button></form>
+<button type="button" id="profile" aria-haspopup="dialog">Edit profile</button>
+<button type="button" id="delete" aria-haspopup="dialog">Delete account</button>
+<button type="button" id="join" aria-haspopup="dialog" aria-controls="news">Join</button>
+<div role="dialog" aria-modal="true" id="news" aria-labelledby="news-title" inert css="display: flex; position: fixed; opacity: 0"><h2 id="news-title">Newsletter</h2><p>Once a month.</p><button type="button" id="news-close" aria-label="Close">x</button></div>
+</main>
+</body>

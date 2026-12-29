@@ -279,7 +279,8 @@ const UTILITY_WORDS: &[&str] = &[
     "filter",
 ];
 
-fn looks_like_utility(class: &str) -> bool {
+/// A utility class (`mt-4`, `flex`, `hover:underline`): it says how an element looks, not what it is.
+pub fn looks_like_utility(class: &str) -> bool {
     if class.contains([':', '[', ']', '(', ')', '/', '!', '@', '*', '%']) || class.starts_with('-')
     {
         return true;

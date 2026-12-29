@@ -1,5 +1,5 @@
 //! Opt-in asset body reuse. Every reuse is validated with the origin server.
-use crate::{mirror::MAX_BODY, util};
+use crate::{mirror::MAX_BODY, pace, util};
 use anyhow::{Context, Result, ensure};
 use reqwest::{StatusCode, blocking::Client, header};
 use serde::{Deserialize, Serialize};
@@ -112,15 +112,19 @@ impl AssetCache {
         // A URL with embedded credentials must not enter this shared asset cache.
         let eligible_url = url.username().is_empty() && url.password().is_none();
         let cached = eligible_url.then(|| self.load(url)).flatten();
-        let mut request = client.get(url.clone());
-        if let Some((entry, _)) = &cached {
+        let response = pace::shared().send(url, || {
+            let request = client.get(url.clone());
+            let Some((entry, _)) = &cached else {
+                return request;
+            };
             if let Some(etag) = &entry.etag {
-                request = request.header(header::IF_NONE_MATCH, etag);
+                request.header(header::IF_NONE_MATCH, etag)
             } else if let Some(modified) = &entry.last_modified {
-                request = request.header(header::IF_MODIFIED_SINCE, modified);
+                request.header(header::IF_MODIFIED_SINCE, modified)
+            } else {
+                request
             }
-        }
-        let response = request.send()?;
+        })?;
         let same_resource = response.url() == url;
         let forbidden = response.headers().contains_key(header::SET_COOKIE)
             || response.headers().contains_key(header::VARY)

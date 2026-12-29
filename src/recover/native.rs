@@ -46,6 +46,8 @@ fn custom_registration(source: &str) -> bool {
 }
 pub(super) fn candidate(root: &Path, model: &Project, paths: &BTreeSet<String>) -> Result<bool> {
     let mut budget = 0;
+    let site = root.join("site");
+    let responses = Responses::load(&site)?;
     for route in model
         .routes
         .values()
@@ -57,7 +59,7 @@ pub(super) fn candidate(root: &Path, model: &Project, paths: &BTreeSet<String>) 
             return Ok(false);
         }
         for entry in entries(&source, &base)? {
-            let path = mirror::output_path(&root.join("site"), &entry, false)?;
+            let path = responses.file(&site, &entry)?;
             let script = read(root, &path, &mut budget)?;
             if custom_registration(&script) {
                 return Ok(true);

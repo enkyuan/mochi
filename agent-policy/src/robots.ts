@@ -29,6 +29,7 @@ export function parseRobots(text: string): Robots {
     const groups: { agents: string[]; rules: RobotsRule[]; crawlDelay: number | null }[] = [];
     let cur: { agents: string[]; rules: RobotsRule[]; crawlDelay: number | null } | null = null;
     let lastWasAgent = false;
+    let hasRule = false; // an Allow or Disallow line, even an empty one, ends the user-agent lines
     for (const raw of clipped.replace(/^﻿/, "").split(/\r\n|\r|\n/)) {
         const line = raw.replace(/#.*$/, "").trim();
         if (line === "") continue;
@@ -38,16 +39,20 @@ export function parseRobots(text: string): Robots {
         const value = line.slice(i + 1).trim();
         if (field === "user-agent") {
             if (!cur || !lastWasAgent) {
-                cur = { agents: [], rules: [], crawlDelay: null };
+                // After a Crawl-delay alone the rules that follow are for both, the delay is not.
+                cur = { agents: [], rules: cur && !hasRule ? cur.rules : [], crawlDelay: null };
+                hasRule = false;
                 groups.push(cur);
             }
             cur.agents.push(value.toLowerCase().replace(/\/.*$/, "").trim()); // "MochiAgent/1.0" -> "mochiagent"
             lastWasAgent = true;
             continue;
         }
+        // Any other record, such as Sitemap, must not end a group (RFC 9309 2.2.4).
+        if (!cur || !["allow", "disallow", "crawl-delay"].includes(field)) continue;
         lastWasAgent = false;
-        if (!cur) continue;
-        if (field === "allow" || field === "disallow") {
+        if (field !== "crawl-delay") {
+            hasRule = true;
             if (value === "") continue; // empty Disallow allows everything; empty Allow is a no-op
             if (value.length > MAX_PATTERN) {
                 // an over-long Allow is dropped (safe); an over-long Disallow is kept as a prefix
@@ -55,7 +60,7 @@ export function parseRobots(text: string): Robots {
                 continue;
             }
             cur.rules.push({ allow: field === "allow", pattern: value });
-        } else if (field === "crawl-delay") {
+        } else {
             const n = Number(value);
             if (/^\d+(\.\d+)?$/.test(value) && Number.isFinite(n)) cur.crawlDelay = n;
         }

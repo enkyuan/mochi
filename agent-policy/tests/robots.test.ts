@@ -51,6 +51,23 @@ describe("robots.txt (RFC 9309)", () => {
         expect(allowed("", "/x")).toBe(true);
         expect(allowed("User-agent: other\nDisallow: /\n", "/x")).toBe(true);
     });
+    test("other records do not end a group (RFC 9309 2.2.4)", () => {
+        for (const record of ["Sitemap: https://a.test/s.xml", "Host: a.test", "Crawl-delay: 5"]) {
+            const t = `User-agent: mochiagent\n${record}\nUser-agent: *\nDisallow: /a\n\nUser-agent: other\nDisallow: /b\n`;
+            expect(allowed(t, "/a"), record).toBe(false);
+            expect(allowed(t, "/b"), record).toBe(true);
+        }
+        // An empty Disallow is a rule: what follows is another group.
+        expect(allowed("User-agent: mochiagent\nDisallow:\nUser-agent: *\nDisallow: /a\n", "/a")).toBe(true);
+        const later = "User-agent: x\nDisallow: /x\nUser-agent: mochiagent\nCrawl-delay: 5\nUser-agent: *\nDisallow: /a\n";
+        expect(allowed(later, "/x")).toBe(true);
+        expect(allowed(later, "/a")).toBe(false);
+    });
+    test("a crawl-delay is for the agents above it", () => {
+        const t = "User-agent: mochiagent\nSitemap: /s.xml\nUser-agent: other\nCrawl-delay: 5\nUser-agent: *\nCrawl-delay: 9\n";
+        const delay = (ua: string) => evaluateRobots(parseRobots(t), ua, "/").crawlDelay;
+        expect([UA, "other", "third"].map(delay)).toEqual([5, 5, 9]);
+    });
     test("crawl-delay is exposed", () => {
         expect(evaluateRobots(parseRobots("User-agent: *\nCrawl-delay: 7\nDisallow: /z\n"), UA, "/a").crawlDelay).toBe(7);
         expect(evaluateRobots(parseRobots("User-agent: *\nCrawl-delay: abc\n"), UA, "/a").crawlDelay).toBeNull();

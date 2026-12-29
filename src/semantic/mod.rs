@@ -10,12 +10,14 @@ pub mod components;
 pub mod emit;
 pub mod ir;
 pub mod js;
+pub mod motion;
 pub mod patterns;
 pub mod project;
 pub mod report;
+pub mod switches;
 pub mod tokens;
 
-use crate::evidence::{self, Capture};
+use crate::evidence::{self, Capture, operated::Recorded};
 use anyhow::{Context, Result, ensure};
 use std::path::{Path, PathBuf};
 
@@ -94,7 +96,8 @@ pub fn load_js(capture_dir: &Path, capture: &Capture) -> Vec<js::JsFacts> {
     out
 }
 
-/// Analyze an already loaded capture page (`page` labels it in the report).
+/// Analyze an already loaded capture page. `page` is its path in the capture directory, which
+/// labels it in the report and says where the states of its controls are.
 pub fn analyze_capture(
     capture_dir: &Path,
     page: &str,
@@ -105,7 +108,8 @@ pub fn analyze_capture(
         capture.complete,
         "capture is incomplete: issues are recorded in the evidence"
     );
-    let doc = ir::Doc::from_capture(capture)?;
+    let recorded = Recorded::load(capture_dir, Path::new(page), capture)?;
+    let doc = ir::Doc::with_states(capture, recorded.into())?;
     let js = if with_js {
         load_js(capture_dir, capture)
     } else {

@@ -345,8 +345,10 @@ existing process.
 No change to `export` or `semantic` output is required. The shared page model needs
 three additions that benefit both backends: a node-id scheme that is stable across
 captures, interaction traces (event to request/DOM-change association), and cookie and
-storage snapshots tied to requests. Extracting that layer from what `semantic::ir`
-already does must not change `semantic` output; its tests guard that.
+storage snapshots tied to requests. Part of the second exists: `mochi operate` records
+what each control changes in the DOM ([operate.md](operate.md)), but not which request
+brought it. Extracting that layer from what `semantic::ir` already does must not change
+`semantic` output; its tests guard that.
 
 ## 6. What "engineered properly" requires
 

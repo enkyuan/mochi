@@ -144,8 +144,23 @@ const fn con(name: &'static str, weight: f32, pred: Pred) -> Check {
     }
 }
 
+/// The rule for the window that the browser has itself: the project keeps the element.
+pub const NATIVE_DIALOG: &str = "dialog.element";
+
 /// Order matters: an element is claimed by the first rule that accepts it.
 pub static RULES: &[Rule] = &[
+    Rule {
+        id: NATIVE_DIALOG,
+        primitive: Primitive::Dialog,
+        summary: "a <dialog>, which a script tells the browser to open",
+        root: RootSel::Role(&["dialog", "alertdialog"]),
+        checks: &[
+            req("element <dialog>", Pred::TagIs("dialog")),
+            sup("closed in the initial capture", 0.5, Pred::InitiallyClosed),
+            sup("accessible name", 0.2, Pred::Named),
+        ],
+        threshold: 0.5,
+    },
     Rule {
         id: "alert-dialog.role",
         primitive: Primitive::AlertDialog,
@@ -164,7 +179,7 @@ pub static RULES: &[Rule] = &[
     Rule {
         id: "dialog.role",
         primitive: Primitive::Dialog,
-        summary: "role=dialog (or <dialog>) with modal, inert and layering evidence",
+        summary: "role=dialog with modal, inert and layering evidence",
         root: RootSel::Role(&["dialog"]),
         checks: &[
             req("role dialog", Pred::RoleIs("dialog")),
@@ -526,8 +541,12 @@ fn text_is_link_heavy(doc: &Doc, popup: NodeId) -> bool {
     links * 10 >= controls.len() * 7
 }
 
-/// The popup element for a trigger: `aria-controls`, else the next element sibling.
+/// The popup element for a trigger: what operating it was seen to show, `aria-controls`, else
+/// the next element sibling.
 pub fn popup_of(doc: &Doc, trigger: NodeId) -> Option<NodeId> {
+    if let Some(shown) = super::recorded::panel(doc, trigger) {
+        return Some(shown);
+    }
     if let Some(c) = doc.controlled(trigger).into_iter().next() {
         return Some(c);
     }
@@ -606,12 +625,17 @@ pub fn eval(pred: Pred, cx: &Ctx<'_>, cand: &Candidate) -> Option<(EvidenceSourc
                 && cand
                     .panel_via
                     .iter()
-                    .all(|v| matches!(*v, "aria-controls" | "labelledby"));
-            ok.then(|| {
-                (
+                    .all(|v| matches!(*v, "aria-controls" | "labelledby" | "recorded"));
+            let seen = cand.panel_via.contains(&"recorded");
+            ok.then(|| match seen {
+                true => (
+                    Recorded,
+                    "operating the triggers shows the panels".to_owned(),
+                ),
+                false => (
                     Aria,
                     "panels referenced through aria-controls/aria-labelledby".to_owned(),
-                )
+                ),
             })?
         }
         Pred::PanelsClosedAreInert => {

@@ -1,0 +1,26 @@
+<body>
+  <main>
+    <!-- Buttons that say which one is chosen, and pieces beside them that only their place ties to a button. -->
+    <section class="flows" data-component="ProductFlows">
+      <h2>What it does</h2>
+      <div class="flows-stage" aria-hidden="true">
+        <div class="flows-graphic flows-graphic--active" data-flow="hold"><img src="/hold.jpg" alt=""></div>
+        <div class="flows-graphic" data-flow="move" aria-hidden="true"><img src="/move.jpg" alt=""></div>
+      </div>
+      <div class="flows-buttons" id="flows">
+        <button type="button" class="flow flow--active" aria-pressed="true"><span>Hold funds</span></button>
+        <button type="button" class="flow" aria-pressed="false"><span>Move money</span></button>
+      </div>
+    </section>
+    <section class="install" id="install">
+      <div class="install-tabs" role="tablist" aria-label="Install method">
+        <button type="button" role="tab" class="install-tab install-tab--selected" aria-selected="true">npm</button>
+        <button type="button" role="tab" class="install-tab" aria-selected="false">bun</button>
+      </div>
+      <div class="terminal">
+        <pre class="command command--active" aria-hidden="false">npm install mochi</pre>
+        <pre class="command" aria-hidden="true">bun add mochi</pre>
+      </div>
+    </section>
+  </main>
+</body>

@@ -4,7 +4,7 @@ mod esm;
 mod native;
 mod turbopack;
 
-use crate::{cache::fingerprint, mirror, project::Project, util};
+use crate::{cache::fingerprint, mirror, project::Project, responses::Responses, util};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::Value;
@@ -343,6 +343,7 @@ pub fn plan(root: &Path, model: &Project, paths: &BTreeSet<String>) -> Result<Re
     let mut budget = 0;
     let mut recovery = Recovery::default();
     let site = root.join("site");
+    let responses = Responses::load(&site)?;
     for path in paths {
         let routes = model
             .routes
@@ -371,7 +372,7 @@ pub fn plan(root: &Path, model: &Project, paths: &BTreeSet<String>) -> Result<Re
                 {
                     continue;
                 }
-                let file = mirror::output_path(&site, &script, false)?;
+                let file = responses.file(&site, &script)?;
                 let source = read(root, &file, &mut budget)?;
                 let relative = file.strip_prefix(root)?.to_string_lossy().into_owned();
                 registry.add(&relative, &source)?;

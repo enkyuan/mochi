@@ -5,17 +5,29 @@
 //! accepts is reported as unrecognized with the reason.
 mod bind;
 mod link;
+mod linked;
 mod matcher;
+mod recorded;
 mod rules;
+mod turns;
 
-use super::ir::NodeId;
+use super::ir::{Doc, NodeId};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-pub use bind::slug;
+pub use bind::spokesman;
+pub use bind::{UNLINKED, slug};
 pub use link::{Link, Links};
-pub use matcher::recognize;
-pub use rules::{Candidate, Check, CheckKind, Pred, RULES, RootSel, Rule};
+pub use linked::Linked;
+pub use matcher::{places_in, recognize};
+pub use recorded::{
+    Shown, covers, floats, holds_something, is_in_sight, is_shut, placed_by_script,
+    shows_something, told,
+};
+pub use rules::{Candidate, Check, CheckKind, NATIVE_DIALOG, Pred, RULES, RootSel, Rule};
+
+/// The rule of buttons that were seen to take turns: one of them is always on.
+pub const TURNS: &str = "recorded.turns";
 
 /// The Base UI primitive a pattern maps to (`@base-ui/react/<module>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -164,6 +176,7 @@ impl Primitive {
                 "GroupLabel",
                 "SubmenuRoot",
                 "SubmenuTrigger",
+                "Separator",
             ],
             Self::Menubar => &[],
             Self::NavigationMenu => &[
@@ -242,6 +255,8 @@ pub enum EvidenceSource {
     Style,
     Js,
     Structure,
+    /// Operating the control showed it.
+    Recorded,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -302,6 +317,15 @@ pub struct JsBinding {
     pub app_code: Vec<String>,
 }
 
+/// A tip of a control, as it was seen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Tip {
+    pub control: NodeId,
+    pub surface: NodeId,
+    /// Its place in [`Doc::states`].
+    pub state: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Match {
     pub id: usize,
@@ -316,6 +340,59 @@ pub struct Match {
     pub evidence: Vec<Evidence>,
     pub gaps: Vec<String>,
     pub js: Option<JsBinding>,
+    /// The match whose window this button opens as well: that one has a button of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opens: Option<usize>,
+    /// What stands beside a control while the pointer is on it, where a click does something else.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tips: Vec<Tip>,
+    /// What tabs or toggles show, where only its position ties it to them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked: Option<Linked>,
+    /// What operating its controls showed, one state per member at most.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shown: Vec<Shown>,
+}
+
+impl Match {
+    /// What each member of an accordion or of tabs shows, by its key, where that is an element of
+    /// its own.
+    pub fn panels(&self) -> Vec<(Option<&String>, NodeId)> {
+        let named = |name: &'static str| self.parts.iter().filter(move |p| p.part == name);
+        let panels: Vec<&Part> = named("Panel").collect();
+        match self.primitive {
+            Primitive::Accordion => {
+                let keys = named("Item").chain(named("Trigger").filter(|t| t.key.is_some()));
+                let keys = keys.map(|p| p.key.as_ref());
+                keys.zip(panels).map(|(key, p)| (key, p.node)).collect()
+            }
+            Primitive::Collapsible => panels.iter().map(|p| (None, p.node)).collect(),
+            Primitive::Tabs if panels.len() > 1 => {
+                panels.iter().map(|p| (p.key.as_ref(), p.node)).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Is a member of the control on, or open, in the page at rest? Most say so themselves.
+    pub fn is_on(&self, doc: &Doc, member: &Part) -> bool {
+        let said = match self.primitive {
+            Primitive::Tabs => "aria-selected",
+            Primitive::ToggleGroup => "aria-pressed",
+            Primitive::RadioGroup => "aria-checked",
+            _ => "aria-expanded",
+        };
+        let said = doc.node(member.node).aria_bool(said);
+        said.unwrap_or_else(|| match self.primitive {
+            Primitive::Accordion | Primitive::Collapsible => {
+                let named = |name: &'static str| self.parts.iter().filter(move |p| p.part == name);
+                let at = named("Trigger").position(|p| p.node == member.node);
+                let panel = at.and_then(|at| named("Panel").nth(at)).map(|p| p.node);
+                panel.is_some_and(|p| p < doc.at_rest && is_in_sight(doc, p))
+            }
+            _ => self.rule == TURNS && self.props.get("defaultValue") == member.key.as_ref(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

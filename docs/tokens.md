@@ -48,7 +48,7 @@ here, not more.
 2. **Cascade** (`cascade.rs`, `media.rs`): importance, `style=""`, `@layer` order (normal and
    reversed for `!important`), specificity, source order, CSS nesting, `@media`/`@supports`
    evaluated against each snapshot's viewport and color scheme. Anything undecidable
-   (`@container`, `@scope`, vendor `@supports`, unknown pseudo-classes) is `Unknown`: the
+   (`@container` here, `@scope`, vendor `@supports`, unknown pseudo-classes) is `Unknown`: the
    rule never selects, and the properties it declares are marked *uncertain* and excluded
    from equality counts.
    `<link media>` conditions become an explicit `@media` wrapper in the rewritten file and make
@@ -138,6 +138,10 @@ components), `!important`, registered with `@property`, framework-internal (`--t
 `--radix-*`), dependent on `env()`/`attr()`, or referencing such a variable stay in place;
 `tokens.report.md` lists each group with its reason.
 
+The `--tw-*` names of a site made with a Tailwind before 4 are written `--tw-site-*`. Tailwind 4
+registers those names with types of its own, and the browser drops what an older one puts into
+them: a gradient would turn transparent as soon as the project uses any gradient utility.
+
 ### Breakpoints
 
 Collected from `@media` width conditions and named (`--breakpoint-md` for Tailwind's
@@ -204,7 +208,8 @@ Reported by every run (`gaps` in `tokens.report.json`): only the captured color 
 verified; resting states only (no hover/focus/open); lengths inside functions, percentages and
 viewport units are untouched; sRGB colors compare by 8-bit channels and alpha, lengths/line-height/opacity to four decimals, oklab/oklch to three, other numbers to six (merging and the equality check share this precision); inline `style` attributes, script-set styles, `@font-face`
 descriptors and `@property` registrations are not rewritten; shadow DOM and iframe surfaces are
-not covered; `@container`, `@scope` and vendor `@supports` conditions are undecided; hover/
+not covered; `@container` (which the style translation below does evaluate), `@scope` and vendor
+`@supports` conditions are undecided; hover/
 pointer media features assume a desktop capture (listed in the report).
 
 # Style translation: computed author styles to Tailwind utilities
@@ -221,7 +226,9 @@ central `@theme` tokens. `--tailwind-dir` points at a Tailwind v4 package (defau
 | File | Content |
 | --- | --- |
 | `src/styles/tokens.css` | the central tokens (above) |
-| `src/styles/recipes.css` | named recipes: `.name { @apply … }` for utility sets shared by ≥ 2 elements, plain CSS for what utilities cannot order (shorthand + longhand in one variant, unsafe values) and for `::before`/`::after` |
+| `src/styles/base.css` | what the site's rules for every element and tag say (`*`, `h1`, `a:hover`), once, in `@layer base` |
+| `src/styles/names.css` | names for values that a page repeats and neither the site's theme nor Tailwind's has: theme keys, or an `@utility` where a namespace has none |
+| `src/styles/recipes.css` | the few looks that utilities cannot say (`all: unset`, `::marker`), as plain CSS classes |
 | `src/styles/at-rules.css` | `@keyframes`, `@font-face`, `@property` … carried verbatim |
 | `styles.classes.json` | capture node index -> class string (what `emit::StyleBridge` returns) |
 | `styles.report.{json,md}` | counts, equality result, what was not translated, explicit gaps |
@@ -229,22 +236,20 @@ central `@theme` tokens. `--tailwind-dir` points at a Tailwind v4 package (defau
 `StylePlan::bridge()` implements `semantic::emit::StyleBridge` (`tokens::bridge`), keyed by
 capture node index; elements it did not cover keep their original classes and are counted.
 
-Project setup: one Tailwind compilation must see everything, because `@apply` in `recipes.css`
-only resolves inside it. Use a single entry stylesheet and import Tailwind's theme and
-utilities only, **not** preflight (the captured site's own reset is part of the author styles
-that were translated; a second reset would disagree with it):
+Project setup: one Tailwind compilation must see everything, because the
+names in `tokens.css` and `names.css` only make utilities inside it. Use a single entry
+stylesheet and import Tailwind's theme and utilities only, **not** preflight (the captured
+site's own reset is in `base.css`; a second one would disagree with it):
 
 ```css
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities);
 @import "./tokens.css";
 @import "./at-rules.css";
+@import "./names.css";
+@import "./base.css";
 @import "./recipes.css";
 ```
-
-A file that is compiled separately must start with `@reference "<entry>.css";` to use `@apply`.
-The proof in the report compiles utilities with the real Tailwind package; recipes written as
-plain CSS need nothing.
 
 ## How
 
@@ -252,24 +257,51 @@ plain CSS need nothing.
    representative width of every interval between the media thresholds in the sheets, and with
    one of hover / focus / focus-visible / active forced on that element. Box shorthands are
    expanded so layers compare property by property.
-2. **Placement.** Mobile-first deltas: the narrowest layer is the base; each wider interval adds
+2. **Base.** Rules that ask for nothing but a tag or every element stay rules, in `base.css`.
+   What they and the browser give an element is its floor: classes say only what differs from it.
+   A custom property that an element says again, although the next one around it that says it has
+   the same value in every look and at every width, is left out (`styles::inherited`): a rule such
+   as `[class*="Search"] { --search-text: … }` is written on the outermost element it matches. It
+   stays where a variable in the value is another one there, and where `@property` or
+   `@keyframes` name it.
+3. **Placement.** Mobile-first deltas: the narrowest layer is the base; each wider interval adds
    `min-[Wpx]:` utilities for what changed (a declaration that disappears becomes `revert`);
    state layers add `hover:` … utilities for what the state changes, carrying overrides across
-   intervals until a delta cancels them. `focus-visible` builds on `focus`.
-3. **Classes.** Each declaration becomes a named utility only when its Tailwind expansion is
-   exactly that declaration (display, position, flex/align/justify keywords, overflow, text
-   alignment/transform, cursor, spacing and sizing on the `--spacing` scale, token colors,
-   radii, families, opacity, z-index); everything else is an arbitrary property
-   (`[prop:value]`, which Tailwind defines as exactly that declaration) and is counted in the
-   report by property. Utilities that add more than the declaration (`font-*`, `leading-*`,
-   `shadow-*`, `border`, `transition`, `text-<size>`, `select-*`, `px`/`py`, `-z-*`) are never
-   used. A theme that defines `--spacing-0`, `--container-4` … changes what `p-0`/`max-w-4`
-   mean in Tailwind, so those keys fall back to arbitrary properties.
-4. **Recipes.** Elements with identical utility sets and a component class (`nav__link`, not
-   `px-4`, not `is-open`) share a recipe named after it; elements with pseudo-elements or
-   unorderable declarations get a plain-CSS recipe on the same hook. When no component class
-   exists the hook is `styled-<tag>`; name clashes are separated by the parent's component class
-   and, last, a numeric suffix (both counted in the report).
+   intervals until a delta cancels them. `focus-visible` builds on `focus`. What a control changes
+   is written only for the widths at which it does, with an upper bound where it ends
+   (`max-[1200px]:data-open:p-2`), in recipes as well.
+4. **Controls.** `StyleOptions::switches` names the controls of the page that will be operated
+   at run time and which attribute says so on each part (`styles::switches`; `<details>` is found
+   without being named). The original says "open" its own way: a class (`is-open`,
+   `tab--active`), an attribute (`data-state`, `aria-expanded`, `inert`, `hidden`) or an inline
+   style. Where the capture operated the control ([operate.md](operate.md)), what it changes is
+   what was recorded, on every element of the page. A height or width that a script measured in
+   pixels becomes `auto`. Otherwise it is read from members of the same control captured in both
+   states and from the stylesheets (a rule for `.faq-item[data-open]` says what the open item
+   carries). It is then read on the parts themselves, not on what is inside a panel, and not from
+   what tells one member from all others in either state (its icon, its place in the row). Each
+   element is then resolved with that edit applied, and the difference from its resting look goes
+   behind the new attribute: `data-open:`, `group-data-open/faq-item:` for an element inside the
+   part, `open:` and `group-open/details:` for `<details>`. An element that holds the control, or
+   stands beside it, asks for the attribute of what was operated: `has-data-popup-open:`,
+   `group-has-data-popup-open/page:`, and `group-has-data-[value=tiles]/articles:` for one member
+   of several; the emitters write that attribute only where a look asks for it, and as
+   `data-choice` or another name where the page itself uses `data-value`. When other controls carry the same attribute and do something else, the name of the
+   component's class is part of the question
+   (`group-has-[:where(.search-dialog)[data-popup-open]]/page:`). How the other members look while
+   one is on asks for both: `group-has-data-open/faq-list:group-not-data-open/faq-item:` greys the
+   closed questions while one is open.
+5. **Classes.** Both sides of the proof are brought to one normal form first (`styles::normal`):
+   shorthands are their longhands, `var()`s an element sets itself are what they hold, colours
+   and lengths of the same value are the same, and a value that does nothing is left out. An
+   element's looks are then written with the fewest utilities (`styles::compose`) that expand to
+   exactly those declarations: `px-4`, `text-lg`, `border-b`, `transition-colors`. A value gets
+   the name that the site's theme has for it, then Tailwind's, then a number on the spacing
+   scale, then a name in `names.css` when a page uses it at least twice; only what is left is
+   written in brackets (`w-[37.5%]`). A declaration of a `style` attribute that nothing changes
+   and that would need brackets stays in the `style` attribute (`styles::attribute`).
+6. **Recipes.** What utilities cannot say is a plain CSS class, named after the element's own
+   component class (`nav__link`, not `px-4`, not `is-open`), else `styled-<tag>`.
 
 ## Equality
 
@@ -280,6 +312,8 @@ threshold and the pixel before it, the captured width) and each forced state (ho
 styles change in some state are re-checked per state, pseudo-elements only at rest), with the elements
 carrying their new class names and no inline `style`. The result must equal the declarations the
 original tokenized stylesheets resolve to in the same environment, value by normalized signature.
+Every element of a control is checked in both of its looks, with the attributes the original's
+script would have set on one side and the ones the rebuilt part carries on the other.
 Without a Tailwind package the same check runs against this crate's model of the utilities, and
 the report says so. The model itself is tested against a real Tailwind build for every utility
 it renders (`utilities_expand_exactly_like_a_real_tailwind`).
@@ -300,9 +334,9 @@ The 375×812 capture follows for widths 374–418 (Natural), 361–760 (Garden) 
 the run of width intervals that activate the same rules as the captured width; other widths use the
 primary capture's cascade.
 
-Translation time on the same machine under heavy load (load average 20–50 on 8 cores, 4
-threads): Natural 83 s, Infinite Garden 3.5 s, Microsoft AI 84 s (was about 2, 0.1 and 4
-minutes). `MOCHI_TOKENS_THREADS=n` sets the worker count, `MOCHI_TOKENS_TIMING=1` prints the
+Assembling whole projects on 4 cores, controls included: Natural (3 pages) 113 s, astro.build
+(3 pages) 124 s, both at the same time. Before the overlap of two property names was remembered these took 4m27s and
+about 16 minutes. `MOCHI_TOKENS_THREADS=n` sets the worker count, `MOCHI_TOKENS_TIMING=1` prints the
 phases.
 
 The check found real problems while it was built (Tailwind's `-z-1` is `calc(1 * -1)`,
@@ -311,22 +345,70 @@ The check found real problems while it was built (Tailwind's `-z-1` is `calc(1 *
 
 ## Explicit gaps (also in every report)
 
-- Pseudo-elements other than `::before`/`::after`, and state selectors on an ancestor
-  (`.card:hover .title`) or on a pseudo-element, are not translated (counted, with examples).
-- Only one state at a time is forced, on the element itself; combinations and states set by
-  script (open, selected, `aria-*`/`data-state` toggled at runtime) exist only as the capture
-  shows them. Tailwind orders state variants in its own fixed order, not the author's source
+- `transition-transform` of Tailwind 4 also moves `translate`, `scale` and `rotate`. It is used for
+  a transition of `transform` alone, so an element that changes one of the three as well moves
+  there where the original jumped.
+- Pseudo-elements other than `::before`, `::after`, `::placeholder`, `::marker` and `::backdrop`
+  (`::selection`, `::file-selector-button`), and state selectors on an ancestor
+  (`.card:hover .title`), on a sibling (`.field:focus ~ .hint`) or on a pseudo-element, are not
+  translated (counted, with examples).
+- Only one pointer or focus state at a time is forced, on the element itself; combinations of two
+  are not. Tailwind orders state variants in its own fixed order, not the author's source
   order, so when two states are on at once (pressed + hovered, focused + hovered) a property
   they both set can resolve differently from the original; the check cannot see it.
   `:has(<state>)` selectors are counted with the ancestor-state rules and not translated.
-- Attribute selectors (`[data-state=open]`, `[aria-expanded=true]`, `[data-pressed]`) are resolved
-  against the attributes as captured and baked into each element's classes; styles that depend on
-  an attribute a script toggles later (open/pressed menus, Base UI's `data-open`/`data-popup-open`
-  in place of the original's `data-state`) are only as captured, never re-evaluated in the build.
+- **Controls.** The check proves that the other state of a control is translated as it was
+  recorded, or, without a record, as it was worked out from the stylesheets. In the second case it
+  does not prove that the original looks so, because both sides of the comparison use the same
+  reading of the control.
+  - A control nobody named in `StyleOptions::switches` keeps the captured state.
+  - What a control changes elsewhere on the page is left out where nothing tells it from another
+    control of its kind, or where it would change too much of the page (`left_out_elsewhere`).
+    It also ends when the control leaves the page, as a switch in a menu does when the menu shuts.
+  - Two controls that change the same thing each have their own look; the look of both at once is
+    not worked out when the original has a rule for just that.
+  - A stylesheet that arrives only when something opens, as libraries that write their styles from
+    a script do, is not captured. What it styles keeps the styles of the page around it.
+  - When neither the stylesheets nor another member say how a hidden part looks when shown, what
+    hides it is dropped and the report lists the part (`shown_by_assumption`). A part for which
+    nothing changes is listed too (`without_a_second_look`).
+  - A closed panel that no rule takes out of sight (the page used `hidden="until-found"`, only
+    something around it clips it, or it was captured open and nothing tells how it looks closed)
+    gets what hides the other closed panels of its control, else `display: none`
+    (`closed_by_assumption`; `content-visibility: hidden` where its room has to stay). One that is
+    in sight in the capture, like a text cut after three lines, is left alone. Where the open panel
+    would move without the boxes of the closed ones before it, as in a row of slides, the control
+    stays as captured, and choosing another member does not bring its panel into view
+    (`closed_in_place`).
+  - A word that can mean something else (`.active`, `.show`) counts on the trigger of a closed item
+    only when its rule brings the panel into view or nothing else on the page fits the selector.
+    A trigger that shares such a class with the links of a menu keeps its closed look.
+  - Without a record, a state class on an element around a tab (`<li class="active"><a role="tab">`)
+    is not read, and no field of the report says so: every tab keeps its captured look, whichever
+    is selected. Nor is what a control does to elements that are not part of it (the prices next to
+    a switch): they keep the captured look in both of its states. And a member looks as if the
+    others were off (the other questions dimmed by `:has(.item[data-open])` are not dimmed). Where
+    the capture shows such an effect, the elements are counted (`changed_by_another_member`).
+  - Several nested controls that are on at once are taken to add up.
 - `hover:` utilities and hover recipe states are wrapped in `@media (hover: hover)`; the
   original's sticky `:hover` on touch devices is not reproduced.
-- Viewport height, orientation, resolution, color scheme other than the captured one and
-  container queries are not varied; properties behind undecidable conditions are skipped.
+- Viewport height, orientation, resolution and color scheme are those of the capture and are not
+  varied.
+- **Container queries.** Every element is resolved once for each size of its container that its
+  `@container` rules tell apart, at every width and in every state. The narrowest size gives the
+  classes without a variant, each wider one those behind `@min-[448px]:` (`@min-[448px]/name:` for
+  a named container), before any `min-[W]:` or `data-open:`; a plain-CSS recipe gets an
+  `@container` block. The container itself is `@container` or `@container/name`. The check compares
+  every size. A query without a container around it never holds, `not (…)` included, nor one whose
+  container has no block of its own (`display: contents`, an inline element). Widths are in `rem`
+  where the site has them in `rem` (`@min-[28rem]:`), and `max-width: 458px` ends just after 458
+  (`@min-[458.02px]:`), since a container can be 458.67 pixels wide. Not evaluated: conditions on
+  anything but the width (`min-height`, `style()`) or in units other than `px` and `rem`, the
+  second container of an element that asks two, a container that is only one while a control is on,
+  `calc()`, names that begin with `_` or have escapes, `rem` beside pixels on one element where the
+  font size of the page depends on the window, the `::before` of an element that is its own
+  container, and elements that only another captured size has. Those are *undecidable conditions*
+  (below).
 - **Motion.** `@media (prefers-reduced-motion: reduce)` is translated as a state: every element is
   resolved under reduced motion at each width interval and the difference becomes `motion-reduce:`
   utilities (or an `@media` block in a plain-CSS recipe), checked like the hover states. Tailwind
@@ -395,23 +477,22 @@ The check found real problems while it was built (Tailwind's `-z-1` is `calc(1 *
   (`recovered_from_computed`, `recovered_in_states`) and **not counted as verified** (the output
   carries the same text, so equality would be a self-comparison; `recovered_unverified`).
   Without a computed value the declaration is listed and omitted.
-- Properties behind conditions a capture cannot decide (container queries, unknown
-  pseudo-classes) are removed from the output, including their unconditional value; the report
-  status is then `static_check_incomplete`. A custom property the site reads but never defines
-  is listed (`undefined_in_original`) and carried unchanged.
-- Properties that share a longhand with a shorthand, or are spelled `<shorthand>-…`
-  (`background`/`background-position`, `font`/`font-variant-numeric`, `grid-row`/`grid-row-start`)
-  stay in plain CSS in the author's order, because Tailwind sorts arbitrary properties by its own
-  table and would put a shorthand after the longhand it resets.
-- The emitter integration asks the bridge only for elements that already carry a class attribute;
-  classless elements and `html`/`body` styled by tag or descendant selectors are not asked, so
-  their translated classes must be applied by the emitter, and JS hook classes (`js-*`,
-  `is-open`) are replaced along with the rest unless the emitter keeps them.
-- `@keyframes` and friends are carried verbatim; `animation`/`transition`/`mask`/
-  `animation-timeline` declarations are translated as exact arbitrary properties but their
-  behavior is not verified. SVG presentation attributes and canvas/WebGL drawing are not CSS.
-- Flattening the cascade puts the whole reset on every element, so classes per element are
-  high (see `average_per_element`); recipes absorb repeats only where a component class names them.
+- **Undecidable conditions.** Rules behind a condition a capture cannot decide (the container queries
+  named above, `:lang()`, unknown pseudo-classes) are not translated. Their properties keep the value they have
+  without the rule. Where the capture shows that the rule applied, they get its value instead: the
+  element has that value, or it has a size although it has none without the rule. Either way the
+  look no longer changes with the condition. Two cases are not recognized: a property that only
+  such a rule sets is not written, and the tracks of a grid, which
+  are captured as lengths, stay those without the rule. The properties are listed
+  (`undecidable_properties`), the check skips them, and the report status is then
+  `static_check_incomplete`.
+- A custom property the site reads but never defines is listed (`undefined_in_original`) and
+  carried unchanged.
+- What the site's scripts look for (`js-*`, `is-open`) is replaced with the other class names unless
+  the emitter keeps it.
+- `@keyframes` and friends are carried verbatim; `animation`, `transition` and
+  `animation-timeline` are translated but how they move is not verified. SVG presentation
+  attributes and canvas/WebGL drawing are not CSS.
 - The browser harness has not been run against a translated project in a real browser.
   `tokens.equality-harness.js` evaluates like the parity collector (Playwright `evaluate`,
   Browser pane `javascript_tool`) and is idempotent; compare an original page and the generated
